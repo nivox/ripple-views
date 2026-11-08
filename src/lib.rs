@@ -1,0 +1,29 @@
+//! Durable demand, replayable execution, and backend-neutral scenario tooling.
+pub mod engine;
+pub mod journal;
+pub mod model;
+pub mod scenario;
+pub mod storage;
+pub mod traits;
+
+pub use engine::Engine;
+pub use model::*;
+pub use traits::*;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("SQLite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("serialization: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("runtime: {0}")]
+    Join(#[from] tokio::task::JoinError),
+    #[error("invalid operation: {0}")]
+    Invalid(String),
+    #[error("backend unavailable: {0}")]
+    Backend(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

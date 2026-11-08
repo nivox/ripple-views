@@ -4,6 +4,10 @@ The engine separates durable **demand and coverage** from recoverable **executio
 
 The structures below are logical contracts, not a finalized database schema or wire format. This document consolidates [engine-spec.md](../specs/engine-spec.md), [storage-requirements.md](../specs/storage-requirements.md), and [price-flow-example.md](../specs/price-flow-example.md). Assignment authority and journal version filtering are detailed in [partitioing.md](partitioing.md).
 
+See the [implemented SQLite/file-journal profile](prototype.md) and its
+[provisional decisions](prototype-decisions.md) for concrete schema, framing,
+recovery, and scenario-testing boundaries.
+
 ## Three state layers
 
 | Layer | Contents | Recovery responsibility |
@@ -142,7 +146,14 @@ A nonfinal resolver page needs a usable continuation; a final page must have non
 
 Promotion pauses local transitions and queues concurrent answers while capturing a consistent bounded snapshot. Prefer a fully applied page boundary; otherwise include the accepted partial page for replay. Preserve captured claim IDs and absolute expiries. Commit promotion before recording transitions that depend on it. If promotion is lost or filtered out at reassignment, unfinished work restarts. Preserve original task creation age so repeated crashes cannot indefinitely defer promotion. Policies may use duration, fan-out, memory, backoff/blocking, or a planned move; thresholds remain unqualified.
 
-An append timeout is not rollback. Resolve by stable entry identity/readback and deduplicate retries before making dependent decisions. Group commit is allowed, but dependent acknowledgment or dispatch waits for known durability. Precise framing and ambiguity-resolution mechanisms remain implementation choices.
+An append timeout is not rollback. Resolve the surviving history before making
+dependent decisions; do not blindly resend an uncertain transition. The exclusive
+single-writer file profile stops and reconstructs state through sequential replay,
+so it needs no historical lookup or append-deduplication index. Other journal
+backends must qualify their own ambiguity-resolution protocol. Group commit is
+allowed, but dependent acknowledgment or dispatch waits for known durability.
+Independent complete records may share a synchronization without an atomic batch
+envelope: every surviving prefix must be safe to replay.
 
 ## Completion reconciliation
 
@@ -258,6 +269,15 @@ Retries need not return the same relationship snapshot. For example, first findi
 ## Storage layer contracts and deployment profiles
 
 **Coordination/control storage** must support conditional creation, authoritative point reads, atomic single-record CAS, and lifetime/version-checked deletion. Control reads beginning after a completed update must observe it or newer state; per-session read-your-writes is insufficient. Demand indexes may be eventually visible only if discovery remains complete and candidates are revalidated. Cross-record transactions and ownership-conditioned entity writes are not required.
+
+Batch CAS preserves that per-record contract and reports an ordered outcome for
+each mutation: known durable application, conflict, or uncertain application.
+Independent successes may survive other items' failures. Conflicting and
+uncertain mutations are recomputed from authoritative current state; callers
+retain each input's obligation until its required effects are satisfied. Native
+bulk commits are an adapter optimization, and the portable fallback may issue
+individual CAS calls. [The explicit batching contract](batching.md) defines the
+prototype's bounds, partial-result handling, and durability phases.
 
 **Journal storage** must provide durable complete-record append and total order within each partition, including overlapping stale appends. Replay sees a consistent committed prefix: an append racing adoption must appear before the marker in its prefix or after it, never retroactively in an already-consumed prefix. Stable IDs, bounded payloads, safe snapshot lookup, and explicit append-ambiguity handling are required. No global cross-partition order or ownership-conditioned append is necessary.
 

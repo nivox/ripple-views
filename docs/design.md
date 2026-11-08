@@ -4,6 +4,10 @@ Ripple Views coordinates source changes so multiple materialized views eventuall
 
 Read this document first, then [the data model and recovery trace](data-model.md) and [partitioning and cooperative reassignment](partitioing.md). These documents consolidate the repository specifications; they describe the intended contracts, not evidence that every protocol is implemented or qualified. Unresolved decisions are called out explicitly.
 
+The [single-instance prototype](prototype.md) implements a bounded subset of
+these contracts. Its [decision log](prototype-decisions.md) records provisional
+implementation choices and the validation needed before extending that scope.
+
 ## Entities, relationships, and responsibilities
 
 A **source entity** is an identifiable upstream object, such as `Price/123`. Its **entity type** defines its category. An **entity reference** locates it within `(projectId, incarnationId, sourceSystem, entityType, entityId)`. IDs are opaque. A project incarnation distinguishes successive registrations using the same external project ID.

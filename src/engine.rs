@@ -1,0 +1,1260 @@
+//! Serialized single-partition owner. Mutating calls require `&mut self` so a
+//! caller can place the engine behind one Tokio mutex or drive it as an actor.
+use crate::{
+    CasOutcome, CasWrite, CoordinationStore, Error, Journal, MAX_CAS_BATCH_BYTES,
+    MAX_CAS_BATCH_ITEMS, MAX_JOURNAL_BATCH_BYTES, MAX_JOURNAL_BATCH_ITEMS, Result, model::*,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const DISCOVERY_WINDOW: usize = 256;
+const RECOVERY_PAGE_ENTRIES: usize = 64;
+pub const MAX_ACTIVE_TASKS: usize = 1024;
+pub const MAX_PAGE_TARGETS: usize = 1024;
+pub const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_METADATA_BYTES: usize = 1024 * 1024;
+const MUTATION_ATTEMPTS: usize = 3;
+
+/// Worker results remain reusable until this coordinator durably accepts them.
+#[derive(Clone, Debug)]
+pub enum TaskResult {
+    Resolution {
+        task_id: String,
+        page: ResolutionPage,
+    },
+    Refresh {
+        task_id: String,
+        covered_through: Timestamp,
+    },
+}
+
+impl TaskResult {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Resolution { task_id, .. } | Self::Refresh { task_id, .. } => task_id,
+        }
+    }
+
+    pub fn estimated_bytes(&self) -> Result<usize> {
+        let mut bytes = self.id().len().saturating_add(64);
+        if let Self::Resolution { page, .. } = self {
+            bytes = bytes.saturating_add(page.continuation.as_ref().map_or(0, String::len));
+            for target in &page.targets {
+                bytes = bytes
+                    .saturating_add(target.entity.key().len())
+                    .saturating_add(serde_json::to_vec(&target.metadata)?.len());
+            }
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Debug)]
+pub enum ApplyResult {
+    Applied {
+        finished: bool,
+    },
+    /// Keep this original worker result and resubmit it; do not repeat the worker.
+    Deferred {
+        reason: Error,
+    },
+}
+
+enum Mutation {
+    Demand {
+        bounds: Bounds,
+        metadata: Metadata,
+        subscriptions: Arc<BTreeSet<String>>,
+    },
+    Reconcile {
+        lifetime: String,
+        kind: WorkKind,
+        outcome: Outcome,
+    },
+}
+
+struct MutationGroup {
+    entity: EntityRef,
+    mutations: Vec<Mutation>,
+    inputs: BTreeSet<usize>,
+}
+
+enum MutationStatus {
+    Pending(Option<Error>),
+    Done,
+    Failed(Error),
+}
+
+struct PreparedResult {
+    bounds: Bounds,
+    subscriptions: Option<Arc<BTreeSet<String>>>,
+    continuation: Option<String>,
+    outcome: Option<Outcome>,
+    already_completed: bool,
+}
+
+#[derive(Clone)]
+struct Execution {
+    task: Task,
+    continuation: Option<String>,
+    outcome: Option<Outcome>,
+}
+
+pub struct Engine {
+    store: Arc<dyn CoordinationStore>,
+    journal: Arc<dyn Journal>,
+    configuration: Configuration,
+    executions: BTreeMap<String, Execution>,
+    discovery_cursor: Option<String>,
+    poisoned: bool,
+}
+
+impl Engine {
+    /// Validate pairing/configuration, rebuild in-flight slots, and settle
+    /// journaled outcomes before admitting or dispatching any fresh work.
+    pub async fn open(
+        store: Arc<dyn CoordinationStore>,
+        journal: Arc<dyn Journal>,
+        configuration: Configuration,
+    ) -> Result<Self> {
+        validate_configuration(&configuration)?;
+        let storage_id = store.initialize(&configuration).await?;
+        let journal_len = journal.len().await?;
+        let mut engine = Self {
+            store,
+            journal,
+            configuration,
+            executions: BTreeMap::new(),
+            discovery_cursor: None,
+            poisoned: false,
+        };
+        if journal_len == 0 {
+            engine
+                .append(JournalEvent::Initialized {
+                    storage_id,
+                    configuration: engine.configuration.clone(),
+                })
+                .await?;
+        } else {
+            let expected = JournalEvent::Initialized {
+                storage_id,
+                configuration: engine.configuration.clone(),
+            };
+            // The exclusive writer never retries an ambiguous append. Replay
+            // follows frame boundaries and retains only live task identities;
+            // generated IDs are a writer contract, not a historical lookup job.
+            let mut offset = 0;
+            let mut replayed = 0;
+            while replayed < journal_len {
+                let limit = (journal_len - replayed).min(RECOVERY_PAGE_ENTRIES as u64) as usize;
+                let page = engine.journal.read(offset, limit).await?;
+                let entries = page.entries;
+                if entries.is_empty() || entries.len() > limit || page.next_offset <= offset {
+                    return invalid("journal returned an invalid recovery page");
+                }
+                if replayed == 0 && entries[0].event != expected {
+                    return invalid("journal belongs to another database or configuration");
+                }
+                let page_len = entries.len() as u64;
+                for (index, entry) in entries.into_iter().enumerate() {
+                    match entry.event {
+                        JournalEvent::Initialized { .. } if replayed == 0 && index == 0 => {}
+                        JournalEvent::Initialized { .. } => {
+                            return invalid("duplicate initialization");
+                        }
+                        JournalEvent::TaskCreated(task) => {
+                            engine.validate_task(&task)?;
+                            if engine.executions.contains_key(&task.id)
+                                || engine.executions.len() >= MAX_ACTIVE_TASKS
+                                || engine.slot_in_flight(
+                                    &task.entity,
+                                    &task.record_lifetime,
+                                    &task.kind,
+                                )
+                            {
+                                return invalid(
+                                    "duplicate live task identity, recovered capacity exceeded, or occupied execution slot",
+                                );
+                            }
+                            engine.executions.insert(
+                                task.id.clone(),
+                                Execution {
+                                    task,
+                                    continuation: None,
+                                    outcome: None,
+                                },
+                            );
+                        }
+                        JournalEvent::InputCompleted { task_id, outcome } => {
+                            let execution =
+                                engine.executions.get_mut(&task_id).ok_or_else(|| {
+                                    Error::Invalid("completion for unknown task".into())
+                                })?;
+                            if execution.outcome.is_some()
+                                || !outcome_matches(&execution.task.kind, &outcome)
+                            {
+                                return invalid("invalid or repeated completion");
+                            }
+                            execution.outcome = Some(outcome);
+                        }
+                        JournalEvent::Reconciled { task_id } => {
+                            let execution =
+                                engine.executions.remove(&task_id).ok_or_else(|| {
+                                    Error::Invalid("reconciliation for unknown task".into())
+                                })?;
+                            if execution.outcome.is_none() {
+                                return invalid("reconciliation before completion");
+                            }
+                        }
+                    }
+                }
+                replayed += page_len;
+                offset = page.next_offset;
+            }
+        }
+        engine.reconcile().await?;
+        Ok(engine)
+    }
+
+    pub async fn ingest(&mut self, change: Change) -> Result<()> {
+        self.ready()?;
+        self.project(&change.entity)?;
+        self.merge_demand(
+            &change.entity,
+            Bounds::at(change.changed_at),
+            &change.metadata,
+            None,
+        )
+        .await
+    }
+
+    /// One bounded discovery window per call; an empty result does not establish
+    /// global quiescence. Continue polling or consult `is_idle`.
+    pub async fn schedule(&mut self, now: Timestamp, limit: usize) -> Result<Vec<Task>> {
+        self.ready()?;
+        self.reconcile().await?;
+        let capacity = limit.min(MAX_ACTIVE_TASKS.saturating_sub(self.executions.len()));
+        if capacity == 0 {
+            return Ok(Vec::new());
+        }
+        let mut states = self
+            .store
+            .scan_pending(self.discovery_cursor.as_deref(), DISCOVERY_WINDOW)
+            .await?;
+        if states.is_empty() && self.discovery_cursor.is_some() {
+            self.discovery_cursor = None;
+            states = self.store.scan_pending(None, DISCOVERY_WINDOW).await?;
+        }
+        if states.is_empty() {
+            self.discovery_cursor = None;
+            return Ok(Vec::new());
+        }
+        let mut tasks = Vec::new();
+        for candidate in states {
+            // Keyset scans can race demand writes: never freeze a stale candidate.
+            let Some(state) = self.store.get(&candidate.entity).await? else {
+                self.discovery_cursor = Some(candidate.entity.key());
+                continue;
+            };
+            let project = self.project(&state.entity)?.clone();
+            let mut kinds = Vec::new();
+            for rule in &self.configuration.rules {
+                let Some(demand) = state.impacts.get(&rule.id) else {
+                    continue;
+                };
+                if let Some(bounds) = demand.bounds {
+                    kinds.push((
+                        bounds.earliest,
+                        bounds,
+                        WorkKind::Resolve {
+                            rule: rule.clone(),
+                            revision: demand.revision,
+                            subscriptions: demand.subscriptions.clone(),
+                        },
+                    ));
+                }
+            }
+            for subscription in &project.subscriptions {
+                let Some(demand) = state.refreshes.get(&subscription.id) else {
+                    continue;
+                };
+                if let Some(bounds) = demand.bounds {
+                    let eligible_at = bounds
+                        .latest
+                        .saturating_add(subscription.view.stability_period)
+                        .min(
+                            bounds
+                                .earliest
+                                .saturating_add(subscription.view.max_latency),
+                        );
+                    if eligible_at <= now {
+                        kinds.push((
+                            eligible_at,
+                            bounds,
+                            WorkKind::Refresh {
+                                subscription: subscription.clone(),
+                            },
+                        ));
+                    }
+                }
+            }
+            kinds.sort_by_key(|(eligible_at, _, _)| *eligible_at);
+            for (eligible_at, bounds, kind) in kinds {
+                if self.slot_in_flight(&state.entity, &state.version.lifetime, &kind) {
+                    continue;
+                }
+                let task = Task {
+                    id: Uuid::new_v4().to_string(),
+                    entity: state.entity.clone(),
+                    record_lifetime: state.version.lifetime.clone(),
+                    bounds,
+                    metadata: state.metadata.clone(),
+                    kind,
+                    created_at: now,
+                    eligible_at,
+                };
+                tasks.push(task);
+                if tasks.len() == capacity {
+                    break;
+                }
+            }
+            self.discovery_cursor = Some(candidate.entity.key());
+            if tasks.len() == capacity {
+                break;
+            }
+        }
+        for entries in journal_batches(tasks.iter().cloned().map(JournalEvent::TaskCreated))? {
+            self.append_entries(&entries).await?;
+            // No await between the durability acknowledgement and installing
+            // every transition it covers. A cancelled later chunk is fail-stop.
+            for entry in entries {
+                if let JournalEvent::TaskCreated(task) = entry.event {
+                    self.executions.insert(
+                        task.id.clone(),
+                        Execution {
+                            task,
+                            continuation: None,
+                            outcome: None,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(tasks)
+    }
+
+    /// Unfinished inputs only; journaled outcomes awaiting reconciliation are
+    /// deliberately excluded from worker dispatch.
+    pub fn tasks(&self) -> Vec<Task> {
+        if self.poisoned {
+            return Vec::new();
+        }
+        self.executions
+            .values()
+            .filter(|e| e.outcome.is_none())
+            .map(|e| e.task.clone())
+            .collect()
+    }
+
+    /// Includes completed inputs whose reconciliation marker is not durable yet.
+    pub fn has_task(&self, task_id: &str) -> bool {
+        self.executions.contains_key(task_id)
+    }
+
+    pub fn active_task_count(&self) -> usize {
+        self.executions.len()
+    }
+
+    pub fn continuation(&self, task_id: &str) -> Option<String> {
+        self.executions
+            .get(task_id)
+            .and_then(|e| e.continuation.clone())
+    }
+
+    pub async fn apply_resolution_page(
+        &mut self,
+        task_id: &str,
+        page: ResolutionPage,
+    ) -> Result<()> {
+        self.ready()?;
+        self.unfinished(task_id)?;
+        let results = self
+            .apply_results_inner(
+                &[TaskResult::Resolution {
+                    task_id: task_id.into(),
+                    page,
+                }],
+                false,
+            )
+            .await?;
+        match results.into_iter().next().expect("one result") {
+            ApplyResult::Applied { .. } => Ok(()),
+            ApplyResult::Deferred { reason } => Err(reason),
+        }
+    }
+
+    /// The materializer must have already published or verified ordered output.
+    pub async fn complete_refresh(&mut self, task_id: &str, coverage: Timestamp) -> Result<()> {
+        self.ready()?;
+        self.unfinished(task_id)?;
+        let results = self
+            .apply_results_inner(
+                &[TaskResult::Refresh {
+                    task_id: task_id.into(),
+                    covered_through: coverage,
+                }],
+                false,
+            )
+            .await?;
+        match results.into_iter().next().expect("one result") {
+            ApplyResult::Applied { .. } => Ok(()),
+            ApplyResult::Deferred { reason } => Err(reason),
+        }
+    }
+
+    /// Apply independent answers through bounded, serialized durability phases.
+    /// Keep Deferred answers and resubmit them instead of invoking workers again.
+    /// A previously deferred ID can settle during another reconciliation flush;
+    /// use has_task() before resubmitting. Unknown IDs remain protocol errors.
+    pub async fn apply_results(&mut self, results: &[TaskResult]) -> Result<Vec<ApplyResult>> {
+        self.apply_results_inner(results, true).await
+    }
+
+    async fn apply_results_inner(
+        &mut self,
+        results: &[TaskResult],
+        retry_unknown: bool,
+    ) -> Result<Vec<ApplyResult>> {
+        self.ready()?;
+        if results.len() > MAX_CAS_BATCH_ITEMS {
+            return invalid("worker result batch exceeds 256 inputs");
+        }
+        let mut seen = BTreeSet::new();
+        let mut prepared = Vec::with_capacity(results.len());
+        for result in results {
+            if !seen.insert(result.id()) {
+                return invalid("duplicate input in result batch");
+            }
+            let execution = self
+                .executions
+                .get(result.id())
+                .ok_or_else(|| Error::Invalid("unknown or settled task".into()))?;
+            let (subscriptions, continuation, outcome) = match result {
+                TaskResult::Resolution { page, .. } => {
+                    self.validate_page(execution, page)?;
+                    let WorkKind::Resolve { subscriptions, .. } = &execution.task.kind else {
+                        unreachable!()
+                    };
+                    (
+                        Some(Arc::new(subscriptions.clone())),
+                        page.continuation.clone(),
+                        page.continuation.is_none().then_some(Outcome::Resolved),
+                    )
+                }
+                TaskResult::Refresh {
+                    covered_through, ..
+                } => {
+                    if !matches!(execution.task.kind, WorkKind::Refresh { .. }) {
+                        return invalid("coverage supplied for resolver task");
+                    }
+                    (
+                        None,
+                        None,
+                        Some(Outcome::Refreshed {
+                            covered_through: *covered_through,
+                        }),
+                    )
+                }
+            };
+            if let Some(previous) = &execution.outcome
+                && outcome.as_ref() != Some(previous)
+            {
+                return invalid("resubmitted result differs from journaled completion");
+            }
+            prepared.push(PreparedResult {
+                bounds: execution.task.bounds,
+                subscriptions,
+                continuation,
+                outcome,
+                already_completed: execution.outcome.is_some(),
+            });
+        }
+        let mut failures: Vec<Option<Error>> = std::iter::repeat_with(|| None)
+            .take(results.len())
+            .collect();
+        let mut phase = BTreeMap::<EntityRef, MutationGroup>::new();
+        let mut phase_items = 0;
+        let mut phase_bytes = 0usize;
+        for (input, result) in results.iter().enumerate() {
+            if prepared[input].already_completed {
+                continue;
+            }
+            let TaskResult::Resolution { page, .. } = result else {
+                continue;
+            };
+            for target in &page.targets {
+                if failures[input].is_some() {
+                    break;
+                }
+                let bytes = target
+                    .entity
+                    .key()
+                    .len()
+                    .saturating_add(serde_json::to_vec(&target.metadata)?.len());
+                if phase_items == MAX_CAS_BATCH_ITEMS
+                    || phase_bytes.saturating_add(bytes) > MAX_CAS_BATCH_BYTES
+                {
+                    self.apply_target_phase(
+                        std::mem::take(&mut phase),
+                        &mut failures,
+                        retry_unknown,
+                    )
+                    .await?;
+                    phase_items = 0;
+                    phase_bytes = 0;
+                    if failures[input].is_some() {
+                        break;
+                    }
+                }
+                let group = phase
+                    .entry(target.entity.clone())
+                    .or_insert_with(|| MutationGroup {
+                        entity: target.entity.clone(),
+                        mutations: Vec::new(),
+                        inputs: BTreeSet::new(),
+                    });
+                group.inputs.insert(input);
+                group.mutations.push(Mutation::Demand {
+                    bounds: prepared[input].bounds,
+                    metadata: target.metadata.clone(),
+                    subscriptions: prepared[input]
+                        .subscriptions
+                        .as_ref()
+                        .expect("resolver subscriptions")
+                        .clone(),
+                });
+                phase_items += 1;
+                phase_bytes = phase_bytes.saturating_add(bytes);
+            }
+        }
+        self.apply_target_phase(phase, &mut failures, retry_unknown)
+            .await?;
+        let mut completions = Vec::new();
+        for (input, result) in results.iter().enumerate() {
+            if failures[input].is_some() || prepared[input].already_completed {
+                continue;
+            }
+            if let Some(outcome) = &prepared[input].outcome {
+                completions.push((result.id().to_string(), outcome.clone()));
+            } else {
+                self.executions
+                    .get_mut(result.id())
+                    .expect("validated task")
+                    .continuation = prepared[input].continuation.clone();
+            }
+        }
+        for entries in journal_batches(
+            completions
+                .into_iter()
+                .map(|(task_id, outcome)| JournalEvent::InputCompleted { task_id, outcome }),
+        )? {
+            self.append_entries(&entries).await?;
+            for entry in entries {
+                if let JournalEvent::InputCompleted { task_id, outcome } = entry.event {
+                    self.executions
+                        .get_mut(&task_id)
+                        .expect("validated task")
+                        .outcome = Some(outcome);
+                }
+            }
+        }
+        let mut reconciliation = self.reconcile_batch(retry_unknown).await?;
+        Ok(results
+            .iter()
+            .enumerate()
+            .map(|(input, result)| {
+                if let Some(reason) = failures[input]
+                    .take()
+                    .or_else(|| reconciliation.remove(result.id()))
+                {
+                    ApplyResult::Deferred { reason }
+                } else {
+                    ApplyResult::Applied {
+                        finished: prepared[input].outcome.is_some(),
+                    }
+                }
+            })
+            .collect())
+    }
+
+    fn validate_page(&self, execution: &Execution, page: &ResolutionPage) -> Result<()> {
+        let WorkKind::Resolve { rule, .. } = &execution.task.kind else {
+            return invalid("resolver page supplied for refresh task");
+        };
+        if page.targets.len() > MAX_PAGE_TARGETS {
+            return invalid("resolver page exceeds target limit");
+        }
+        if let Some(cursor) = &page.continuation
+            && (cursor.is_empty()
+                || cursor.len() > 64 * 1024
+                || Some(cursor) == execution.continuation.as_ref())
+        {
+            return invalid("nonfinal resolver cursor must be nonempty and advance");
+        }
+        let mut bytes = page.continuation.as_ref().map_or(0, String::len);
+        for target in &page.targets {
+            if target.entity.project_id != execution.task.entity.project_id
+                || target.entity.incarnation_id != execution.task.entity.incarnation_id
+                || target.entity.source_system != execution.task.entity.source_system
+                || target.entity.entity_type != rule.target_type
+            {
+                return invalid("resolver target escapes frozen rule/project/source scope");
+            }
+            validate_metadata(&target.metadata)?;
+            bytes = bytes
+                .saturating_add(target.entity.key().len())
+                .saturating_add(serde_json::to_vec(&target.metadata)?.len());
+            if bytes > MAX_PAGE_BYTES {
+                return invalid("resolver page exceeds 8 MiB limit");
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply_target_phase(
+        &self,
+        groups: BTreeMap<EntityRef, MutationGroup>,
+        failures: &mut [Option<Error>],
+        retry_unknown: bool,
+    ) -> Result<()> {
+        let groups: Vec<_> = groups.into_values().collect();
+        let outcomes = self.apply_mutations(&groups, retry_unknown).await?;
+        for (group, outcome) in groups.into_iter().zip(outcomes) {
+            if let Some(reason) = outcome {
+                let text = reason.to_string();
+                for input in group.inputs {
+                    if failures[input].is_none() {
+                        failures[input] = Some(Error::Backend(text.clone()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn reconcile(&mut self) -> Result<()> {
+        self.ready()?;
+        self.reconcile_batch(true).await?;
+        Ok(())
+    }
+
+    async fn reconcile_batch(&mut self, retry_unknown: bool) -> Result<BTreeMap<String, Error>> {
+        let mut task_ids = Vec::new();
+        let mut groups = BTreeMap::<EntityRef, MutationGroup>::new();
+        for execution in self.executions.values() {
+            let Some(outcome) = &execution.outcome else {
+                continue;
+            };
+            let input = task_ids.len();
+            task_ids.push(execution.task.id.clone());
+            let group = groups
+                .entry(execution.task.entity.clone())
+                .or_insert_with(|| MutationGroup {
+                    entity: execution.task.entity.clone(),
+                    mutations: Vec::new(),
+                    inputs: BTreeSet::new(),
+                });
+            group.inputs.insert(input);
+            group.mutations.push(Mutation::Reconcile {
+                lifetime: execution.task.record_lifetime.clone(),
+                kind: execution.task.kind.clone(),
+                outcome: outcome.clone(),
+            });
+        }
+        let groups: Vec<_> = groups.into_values().collect();
+        let outcomes = self.apply_mutations(&groups, retry_unknown).await?;
+        let mut failures = BTreeMap::new();
+        let mut settled = Vec::new();
+        for (group, outcome) in groups.into_iter().zip(outcomes) {
+            if let Some(reason) = outcome {
+                let text = reason.to_string();
+                for input in group.inputs {
+                    failures.insert(task_ids[input].clone(), Error::Backend(text.clone()));
+                }
+            } else {
+                for input in group.inputs {
+                    settled.push(task_ids[input].clone());
+                }
+            }
+        }
+        for entries in journal_batches(
+            settled
+                .into_iter()
+                .map(|task_id| JournalEvent::Reconciled { task_id }),
+        )? {
+            self.append_entries(&entries).await?;
+            for entry in entries {
+                if let JournalEvent::Reconciled { task_id } = entry.event {
+                    self.executions.remove(&task_id);
+                }
+            }
+        }
+        Ok(failures)
+    }
+
+    async fn apply_mutations(
+        &self,
+        groups: &[MutationGroup],
+        retry_unknown: bool,
+    ) -> Result<Vec<Option<Error>>> {
+        let mut statuses: Vec<_> = groups
+            .iter()
+            .map(|_| MutationStatus::Pending(None))
+            .collect();
+        for _ in 0..MUTATION_ATTEMPTS {
+            let mut writes = Vec::new();
+            let mut indices = Vec::new();
+            let mut bytes = 0usize;
+            for (index, group) in groups.iter().enumerate() {
+                if !matches!(statuses[index], MutationStatus::Pending(_)) {
+                    continue;
+                }
+                let previous = match self.store.get(&group.entity).await {
+                    Ok(state) => state,
+                    Err(error) => {
+                        statuses[index] = MutationStatus::Failed(error);
+                        continue;
+                    }
+                };
+                let write = match self.build_mutation(group, previous) {
+                    Ok(Some(write)) => write,
+                    Ok(None) => {
+                        statuses[index] = MutationStatus::Done;
+                        continue;
+                    }
+                    Err(error) => {
+                        statuses[index] = MutationStatus::Failed(error);
+                        continue;
+                    }
+                };
+                let size = serde_json::to_vec(&write)?.len();
+                if size > MAX_CAS_BATCH_BYTES {
+                    statuses[index] = MutationStatus::Failed(Error::Invalid(
+                        "single conditional write exceeds 8 MiB".into(),
+                    ));
+                    continue;
+                }
+                if writes.len() == MAX_CAS_BATCH_ITEMS
+                    || bytes.saturating_add(size) > MAX_CAS_BATCH_BYTES
+                {
+                    self.flush_mutations(&writes, &indices, &mut statuses, retry_unknown)
+                        .await?;
+                    writes.clear();
+                    indices.clear();
+                    bytes = 0;
+                }
+                writes.push(write);
+                indices.push(index);
+                bytes += size;
+            }
+            self.flush_mutations(&writes, &indices, &mut statuses, retry_unknown)
+                .await?;
+            if !statuses
+                .iter()
+                .any(|status| matches!(status, MutationStatus::Pending(_)))
+            {
+                break;
+            }
+        }
+        Ok(statuses
+            .into_iter()
+            .map(|status| match status {
+                MutationStatus::Done => None,
+                MutationStatus::Pending(error) => Some(error.unwrap_or_else(|| {
+                    Error::Backend("conditional write retry budget exhausted".into())
+                })),
+                MutationStatus::Failed(error) => Some(error),
+            })
+            .collect())
+    }
+
+    async fn flush_mutations(
+        &self,
+        writes: &[CasWrite],
+        indices: &[usize],
+        statuses: &mut [MutationStatus],
+        retry_unknown: bool,
+    ) -> Result<()> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+        let outcomes = self.store.compare_and_set_batch(writes).await;
+        if outcomes.len() != writes.len() {
+            return invalid("backend returned the wrong number of CAS outcomes");
+        }
+        for (index, outcome) in indices.iter().copied().zip(outcomes) {
+            statuses[index] = match outcome {
+                CasOutcome::Applied => MutationStatus::Done,
+                CasOutcome::Conflict => MutationStatus::Pending(Some(Error::Backend(
+                    "conditional write conflict; retry budget exhausted".into(),
+                ))),
+                CasOutcome::Unknown(error) if retry_unknown => MutationStatus::Pending(Some(error)),
+                CasOutcome::Unknown(error) => MutationStatus::Failed(error),
+            };
+        }
+        Ok(())
+    }
+
+    fn build_mutation(
+        &self,
+        group: &MutationGroup,
+        previous: Option<EntityState>,
+    ) -> Result<Option<CasWrite>> {
+        let mut state = previous.clone();
+        for mutation in &group.mutations {
+            match mutation {
+                Mutation::Demand {
+                    bounds,
+                    metadata,
+                    subscriptions,
+                } => {
+                    if state.is_none() {
+                        state = Some(new_state(&group.entity));
+                    }
+                    let current = state.as_mut().expect("target state");
+                    self.merge_into(current, *bounds, metadata, Some(subscriptions))?;
+                    if previous.is_none() && !current.has_pending() {
+                        state = None;
+                    }
+                }
+                Mutation::Reconcile {
+                    lifetime,
+                    kind,
+                    outcome,
+                } => {
+                    if let Some(current) = state.as_mut()
+                        && &current.version.lifetime == lifetime
+                    {
+                        reconcile_into(current, kind, outcome)?;
+                    }
+                }
+            }
+        }
+        if state == previous {
+            return Ok(None);
+        }
+        let Some(mut replacement) = state else {
+            return Ok(None);
+        };
+        let expected = previous.map(|record| record.version);
+        replacement.version.sequence = next(
+            expected.as_ref().map_or(0, |version| version.sequence),
+            "storage version",
+        )?;
+        Ok(Some(CasWrite {
+            expected,
+            replacement,
+        }))
+    }
+
+    /// Check live tasks and the durable pending-demand projection.
+    /// Concurrent upstream ingestion can of course create new work afterwards.
+    pub async fn is_idle(&mut self) -> Result<bool> {
+        self.ready()?;
+        self.reconcile().await?;
+        if !self.executions.is_empty() {
+            return Ok(false);
+        }
+        Ok(self.store.scan_pending(None, 1).await?.is_empty())
+    }
+
+    async fn append(&mut self, event: JournalEvent) -> Result<()> {
+        for entries in journal_batches(std::iter::once(event))? {
+            self.append_entries(&entries).await?;
+        }
+        Ok(())
+    }
+
+    async fn append_entries(&mut self, entries: &[JournalEntry]) -> Result<()> {
+        self.ready()?;
+        // Cancellation or an ambiguous append must not permit fresh decisions
+        // against a journal prefix which this process has not reconstructed.
+        self.poisoned = true;
+        let positions = self.journal.append_batch(entries).await?;
+        if positions.len() != entries.len() || positions.windows(2).any(|pair| pair[0] >= pair[1]) {
+            return invalid("journal returned invalid batch positions; reopen required");
+        }
+        self.poisoned = false;
+        Ok(())
+    }
+
+    fn ready(&self) -> Result<()> {
+        if self.poisoned {
+            invalid("engine requires reopen after interrupted or failed journal append")
+        } else {
+            Ok(())
+        }
+    }
+
+    fn unfinished(&self, task_id: &str) -> Result<&Execution> {
+        let execution = self
+            .executions
+            .get(task_id)
+            .ok_or_else(|| Error::Invalid("unknown or settled task".into()))?;
+        if execution.outcome.is_some() {
+            return invalid("task already completed");
+        }
+        Ok(execution)
+    }
+
+    fn project(&self, entity: &EntityRef) -> Result<&Project> {
+        self.configuration
+            .projects
+            .iter()
+            .find(|p| p.id == entity.project_id && p.incarnation_id == entity.incarnation_id)
+            .ok_or_else(|| Error::Invalid("unknown project or incarnation".into()))
+    }
+
+    fn slot_in_flight(&self, entity: &EntityRef, lifetime: &str, kind: &WorkKind) -> bool {
+        self.executions.values().any(|e| {
+            &e.task.entity == entity
+                && e.task.record_lifetime == lifetime
+                && same_slot(&e.task.kind, kind)
+        })
+    }
+
+    fn validate_task(&self, task: &Task) -> Result<()> {
+        let project = self.project(&task.entity)?;
+        if task.bounds.earliest > task.bounds.latest
+            || task.record_lifetime.is_empty()
+            || task.id.is_empty()
+        {
+            return invalid("invalid frozen task identity/bounds");
+        }
+        validate_metadata(&task.metadata)?;
+        match &task.kind {
+            WorkKind::Resolve {
+                rule,
+                revision,
+                subscriptions,
+            } => {
+                if *revision == 0
+                    || rule.source_type != task.entity.entity_type
+                    || !self.configuration.rules.contains(rule)
+                    || subscriptions.is_empty()
+                    || subscriptions
+                        .iter()
+                        .any(|s| !project.subscriptions.iter().any(|p| &p.id == s))
+                {
+                    return invalid("unknown frozen resolver contract/subscription");
+                }
+            }
+            WorkKind::Refresh { subscription } => {
+                if subscription.view.entity_type != task.entity.entity_type
+                    || !project.subscriptions.contains(subscription)
+                {
+                    return invalid("unknown frozen refresh contract/subscription");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn merge_demand(
+        &self,
+        entity: &EntityRef,
+        bounds: Bounds,
+        metadata: &Metadata,
+        captured_subscriptions: Option<&BTreeSet<String>>,
+    ) -> Result<()> {
+        validate_metadata(metadata)?;
+        loop {
+            let previous = self.store.get(entity).await?;
+            let mut state = previous.clone().unwrap_or_else(|| new_state(entity));
+            self.merge_into(&mut state, bounds, metadata, captured_subscriptions)?;
+            if previous.as_ref() == Some(&state) || (previous.is_none() && !state.has_pending()) {
+                return Ok(());
+            }
+            state.version.sequence = next(state.version.sequence, "storage version")?;
+            if self
+                .store
+                .compare_and_set(previous.as_ref().map(|record| &record.version), &state)
+                .await?
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    fn merge_into(
+        &self,
+        state: &mut EntityState,
+        bounds: Bounds,
+        metadata: &Metadata,
+        captured_subscriptions: Option<&BTreeSet<String>>,
+    ) -> Result<()> {
+        validate_metadata(metadata)?;
+        let project = self.project(&state.entity)?;
+        let selected: Vec<_> = project
+            .subscriptions
+            .iter()
+            .filter(|subscription| {
+                captured_subscriptions.is_none_or(|ids| ids.contains(&subscription.id))
+            })
+            .collect();
+        let mut scopes = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut direct = Vec::new();
+        for subscription in selected {
+            if subscription.view.entity_type == state.entity.entity_type {
+                direct.push(subscription.id.clone());
+            }
+            let reachable =
+                reverse_reachable(&self.configuration.rules, &subscription.view.entity_type);
+            for rule in &self.configuration.rules {
+                if rule.source_type == state.entity.entity_type
+                    && reachable.contains(&rule.target_type)
+                {
+                    scopes
+                        .entry(rule.id.clone())
+                        .or_default()
+                        .insert(subscription.id.clone());
+                }
+            }
+        }
+        if scopes.is_empty() && direct.is_empty() {
+            return Ok(());
+        }
+        let old_metadata = state.metadata.clone();
+        for (key, values) in metadata {
+            state
+                .metadata
+                .entry(key.clone())
+                .or_default()
+                .extend(values.iter().cloned());
+        }
+        validate_metadata(&state.metadata)?;
+        let metadata_changed = state.metadata != old_metadata;
+        for (rule, subscriptions) in &scopes {
+            let demand = state
+                .impacts
+                .entry(rule.clone())
+                .or_insert_with(|| ImpactDemand {
+                    revision: 0,
+                    bounds: None,
+                    subscriptions: BTreeSet::new(),
+                });
+            let merged = demand
+                .bounds
+                .map_or(bounds, |current| current.merge(bounds));
+            let old_subscriptions = demand.subscriptions.clone();
+            demand.subscriptions.extend(subscriptions.iter().cloned());
+            if demand.bounds != Some(merged)
+                || old_subscriptions != demand.subscriptions
+                || metadata_changed
+            {
+                demand.revision = next(demand.revision, "pending revision")?;
+            }
+            demand.bounds = Some(merged);
+        }
+        for subscription in &direct {
+            let demand = state
+                .refreshes
+                .entry(subscription.clone())
+                .or_insert(RefreshDemand {
+                    bounds: None,
+                    covered_through: None,
+                });
+            if demand
+                .covered_through
+                .is_none_or(|coverage| coverage <= bounds.latest)
+            {
+                let mut merged = demand
+                    .bounds
+                    .map_or(bounds, |current| current.merge(bounds));
+                if let Some(coverage) = demand.covered_through {
+                    merged.earliest = merged.earliest.max(coverage);
+                }
+                demand.bounds = Some(merged);
+            }
+        }
+        if metadata_changed {
+            for (rule, demand) in &mut state.impacts {
+                if !scopes.contains_key(rule) && demand.bounds.is_some() {
+                    demand.revision = next(demand.revision, "pending revision")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn new_state(entity: &EntityRef) -> EntityState {
+    EntityState {
+        entity: entity.clone(),
+        version: Version {
+            lifetime: Uuid::new_v4().to_string(),
+            sequence: 0,
+        },
+        metadata: Metadata::new(),
+        impacts: BTreeMap::new(),
+        refreshes: BTreeMap::new(),
+    }
+}
+
+fn reconcile_into(state: &mut EntityState, kind: &WorkKind, outcome: &Outcome) -> Result<()> {
+    match (kind, outcome) {
+        (
+            WorkKind::Resolve {
+                rule,
+                revision,
+                subscriptions,
+            },
+            Outcome::Resolved,
+        ) => {
+            if let Some(demand) = state.impacts.get_mut(&rule.id)
+                && demand.revision == *revision
+                && &demand.subscriptions == subscriptions
+            {
+                demand.bounds = None;
+                demand.subscriptions.clear();
+            }
+        }
+        (WorkKind::Refresh { subscription }, Outcome::Refreshed { covered_through }) => {
+            if let Some(demand) = state.refreshes.get_mut(&subscription.id) {
+                let coverage = demand.covered_through.unwrap_or(0).max(*covered_through);
+                demand.covered_through = Some(coverage);
+                if let Some(bounds) = demand.bounds {
+                    demand.bounds = if coverage > bounds.latest {
+                        None
+                    } else {
+                        Some(Bounds {
+                            earliest: bounds.earliest.max(coverage),
+                            latest: bounds.latest,
+                        })
+                    };
+                }
+            }
+        }
+        _ => return invalid("outcome does not match frozen work"),
+    }
+    Ok(())
+}
+
+fn journal_batches(
+    events: impl IntoIterator<Item = JournalEvent>,
+) -> Result<Vec<Vec<JournalEntry>>> {
+    let mut batches = Vec::new();
+    let mut batch = Vec::new();
+    let mut bytes = 0usize;
+    for event in events {
+        let entry = JournalEntry {
+            id: Uuid::new_v4().to_string(),
+            event,
+        };
+        let size = serde_json::to_vec(&entry)?.len();
+        if size > MAX_JOURNAL_BATCH_BYTES {
+            return invalid("single journal entry exceeds 8 MiB");
+        }
+        if batch.len() == MAX_JOURNAL_BATCH_ITEMS
+            || bytes.saturating_add(size) > MAX_JOURNAL_BATCH_BYTES
+        {
+            batches.push(std::mem::take(&mut batch));
+            bytes = 0;
+        }
+        batch.push(entry);
+        bytes += size;
+    }
+    if !batch.is_empty() {
+        batches.push(batch);
+    }
+    Ok(batches)
+}
+
+fn same_slot(left: &WorkKind, right: &WorkKind) -> bool {
+    match (left, right) {
+        (WorkKind::Resolve { rule: l, .. }, WorkKind::Resolve { rule: r, .. }) => l.id == r.id,
+        (WorkKind::Refresh { subscription: l }, WorkKind::Refresh { subscription: r }) => {
+            l.id == r.id
+        }
+        _ => false,
+    }
+}
+
+fn outcome_matches(kind: &WorkKind, outcome: &Outcome) -> bool {
+    matches!(
+        (kind, outcome),
+        (WorkKind::Resolve { .. }, Outcome::Resolved)
+            | (WorkKind::Refresh { .. }, Outcome::Refreshed { .. })
+    )
+}
+
+fn reverse_reachable(rules: &[Rule], target: &str) -> BTreeSet<String> {
+    let mut reachable = BTreeSet::from([target.to_string()]);
+    loop {
+        let before = reachable.len();
+        for rule in rules {
+            if reachable.contains(&rule.target_type) {
+                reachable.insert(rule.source_type.clone());
+            }
+        }
+        if reachable.len() == before {
+            return reachable;
+        }
+    }
+}
+
+fn validate_metadata(metadata: &Metadata) -> Result<()> {
+    if serde_json::to_vec(metadata)?.len() > MAX_METADATA_BYTES {
+        return invalid("routing metadata exceeds 1 MiB limit");
+    }
+    Ok(())
+}
+
+fn validate_configuration(configuration: &Configuration) -> Result<()> {
+    let mut rules = BTreeSet::new();
+    for rule in &configuration.rules {
+        if rule.id.is_empty()
+            || rule.contract.is_empty()
+            || rule.source_type.is_empty()
+            || rule.target_type.is_empty()
+            || !rules.insert(&rule.id)
+        {
+            return invalid("rules need unique IDs and nonempty contracts/types");
+        }
+    }
+    let mut projects = BTreeSet::new();
+    for project in &configuration.projects {
+        if project.id.is_empty()
+            || project.incarnation_id.is_empty()
+            || !projects.insert(&project.id)
+        {
+            return invalid("projects need unique IDs and nonempty incarnations");
+        }
+        let mut subscriptions = BTreeSet::new();
+        let mut views = BTreeSet::new();
+        for subscription in &project.subscriptions {
+            if subscription.id.is_empty()
+                || !subscriptions.insert(&subscription.id)
+                || subscription.view.id.is_empty()
+                || !views.insert(&subscription.view.id)
+                || subscription.view.version == 0
+                || subscription.view.contract.is_empty()
+                || subscription.view.entity_type.is_empty()
+            {
+                return invalid("invalid or duplicate subscription/view contract");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn next(value: u64, label: &str) -> Result<u64> {
+    value
+        .checked_add(1)
+        .ok_or_else(|| Error::Invalid(format!("{label} exhausted")))
+}
+
+fn invalid<T>(message: &str) -> Result<T> {
+    Err(Error::Invalid(message.into()))
+}
