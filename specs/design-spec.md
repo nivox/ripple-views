@@ -1,12 +1,22 @@
 # Ripple Views — design requirements
 
+Status: background design draft. The authoritative requirements and invariants
+are consolidated in [system design](../docs/design.md),
+[data model](../docs/data-model.md), and
+[partitioning](../docs/partitioing.md). Follow those documents if this draft
+differs. The [prototype guide](../docs/prototype.md) and
+[multi-input task guide](../docs/multi-input-tasks.md) describe implemented APIs
+and limits. Runtime project lifecycle, remote claims/leases, checkpoint
+promotion, bootstrap, and distributed reassignment below are broader design
+targets, not implemented prototype features.
+
 ## Scope and boundaries
 
 Ripple Views records source-entity changes, propagates their impact through a directed change-propagation graph, schedules view refreshes, and records view coverage. External impact resolvers identify affected source entities. External materializers fetch source data, assemble view documents, and publish them into materialized views.
 
 The change-propagation graph describes change propagation, not document assembly. The coordinator does not interpret entity-role trees, field projections, or source API queries. Entity types can have multiple outgoing impact resolutions and dependent view definitions, or none.
 
-This document defines requirements and invariants. [engine-spec.md](engine-spec.md) defines the engine and protocols. [storage-requirements.md](storage-requirements.md) defines storage guarantees, deployment profiles, and backend candidates. [price-flow-example.md](price-flow-example.md) traces the entity/task lifecycle; [example-model.md](example-model.md) describes example source entities and view documents.
+This draft records broader requirements and invariants. Related background drafts describe [engine protocols](engine-spec.md), [storage requirements and candidates](storage-requirements.md), [an illustrative lifecycle trace](price-flow-example.md), and [example source/view shapes](example-model.md). Their consolidation into `docs/` takes precedence.
 
 The target is eventual consistency. Intermediate outputs may combine data read at different times. Once changes stop and pending work completes, outputs converge to current source data, subject to the deletion limitation below. Upstream queue consumption and acknowledgment remain external to the coordinator. The engine uses database-backed scheduling; an internal message broker is not required.
 
@@ -14,13 +24,13 @@ The target is eventual consistency. Intermediate outputs may combine data read a
 
 A **source entity** is an upstream object with a stable **entity reference** and an **entity type**, such as Price/123. An **entity coordination record** persists our **entity coordination state** for that object; it does not store the object's business data. **Impact resolution** follows a change-propagation rule to find affected entity references; propagation marks potential impact, not a physical change to the target entity.
 
-A **view definition** specifies a derived representation. A **materialized view** is the persisted collection of derived records; a **view document** is one member. A **view refresh** is the operation that updates a document. A **materializer** fetches inputs, assembles, and publishes it. An enabled view definition creates a **view subscription** for one continuous project enablement. [CONTEXT.md](../CONTEXT.md) is the canonical glossary.
+A **view definition** specifies a derived representation. A **materialized view** is the persisted collection of derived records; a **view document** is one member. A **view refresh** is the operation that updates a document. A **materializer** fetches inputs, assembles, and publishes it. An enabled view definition creates a **view subscription** for one continuous project enablement. [CONTEXT.md](../CONTEXT.md) provides background vocabulary; the authoritative documents define the contracts.
 
 ## Projects and view subscriptions
 
 The SaaS platform defines entity types, graph edges, impact resolver capabilities, and view definitions. An external management system dynamically registers/deregisters projects and selects their view definitions through the engine API. Project membership is runtime state, not startup configuration.
 
-Projects share definitions, not source entities, relationships, or entity coordination state. Entity identity is `(projectId, sourceSystem, entityType, entityId)`. A project incarnation distinguishes registration lifetimes when the same external project ID is reused. Events, tasks, and outputs must be isolated across incarnations.
+Projects share definitions, not source entities, relationships, or entity coordination state. Entity identity is `(projectId, incarnationId, sourceSystem, entityType, entityId)`. A project incarnation distinguishes registration lifetimes when the same external project ID is reused. Events, tasks, and outputs must be isolated across incarnations.
 
 Each continuous enablement of a view definition creates a subscription with a unique identity. Coverage and pending state are scoped to that subscription and definition version. Re-enablement cannot reuse old coverage or accept old task results. Unchanged subscriptions retain their identities and progress when other subscriptions change.
 

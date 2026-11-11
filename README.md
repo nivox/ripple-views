@@ -1,59 +1,62 @@
 # Ripple Views
 
-Ripple Views maintains materialized views of source data by propagating the impact of incoming changes through affected entities and scheduling view refreshes.
+Ripple Views maintains materialized views by propagating incoming changes through
+affected entities and scheduling view refreshes. **Ripple** names that propagation;
+**Views** names the derived representations.
 
-**Ripple** names the rippling effect of changes through those entities. **Views** names the derived representations the system keeps up to date.
+The Rust/Tokio prototype runs as one process and logical partition, using SQLite
+for durable demand/coverage and an exclusive local append-only execution journal.
+Storage, journal, resolver and materializer traits permit replacement adapters.
 
-A Rust/Tokio single-instance prototype now implements durable demand, impact
-resolution, and view coverage using SQLite and a local journal. Storage, journal,
-resolver, and materializer traits allow replacement backends and workers.
+It now supports durable **multi-entity tasks**, per-input completion/recovery,
+bounded concurrent coordination, and opportunistic CAS/journal write combining.
+The current comparison uses **four task workers**, sequential entity callbacks
+within each task, and zero simulated processing delay. Task size grows with ready
+backlog up to configured count/byte limits; it does not wait for a full batch.
+
+## Run and validate
+
+Use the development shell in `flake.nix` from the repository root:
 
 ```sh
-nix develop --command cargo run --example commerce -- /tmp/ripple-commerce 10
-nix develop --command cargo test
+nix develop --command cargo test --all-targets
+nix develop --command cargo fmt --check
 nix develop --command cargo clippy --all-targets -- -D warnings
-nix develop --command cargo bench --bench backends
+nix develop --command env RIPPLE_TASK_BENCH_BACKLOGS=64 RIPPLE_TASK_BENCH_INPUTS=1,32 RIPPLE_TASK_BENCH_MODES=sequential,concurrent:4 RIPPLE_TASK_BENCH_REPETITIONS=1 cargo bench --bench task_batches
 ```
 
-The example accepts `directory products parallelism worker_delay_ms`. For example,
-`cargo run --example commerce -- /tmp/ripple-parallel 100 8 10` inside the Nix shell
-runs eight workers with a simulated 10 ms source/API delay. The benchmark sweeps
-1, 2, 4, 8, and 16 workers by default and reports worker execution, coordination
-occupancy, result queueing, and speedup. See the guide for environment controls.
+The benchmark checks complete commerce outputs and durable task/input transitions
+outside timing. Its broader defaults and the sustained-load commands are in the
+[prototype guide](docs/prototype.md) and [experiment index](docs/benchmarks/README.md).
+The `commerce` example and `backends` benchmark retain the legacy single-input
+profile for compatibility; their configurable worker sweep is a different experiment.
 
-The example uses fixture source data and an in-memory output destination; engine
-coordination state and task history persist in the supplied directory. Use a new
-directory for a fresh run.
+## Current evidence and limits
 
-See [prototype usage, scenarios, and qualification limits](docs/prototype.md)
-and the [decision log requiring further validation](docs/prototype-decisions.md).
-The [validation record](docs/validation.md) records exercised workloads and limits.
-The [explicit batching contract](docs/batching.md) describes per-record CAS
-outcomes, shared durable writes, and deferred-result retries. The coordinator
-remains sequential; automatic writer queues and concurrent coordination are the
-next measurement stage.
-The [batching results](docs/benchmarks/batching-results.md) compare matched runs
-with the saved baseline and report native commit/synchronization counts.
-The earlier [concurrency comparison](docs/benchmarks/coordination-concurrency.md)
-and [zero-delay control](docs/benchmarks/coordination-zero-delay.md) document the
-pre-batching ceiling. Generate tables from new JSONL reports with
-`cargo run --release --example summarize_benchmark -- results.jsonl` inside the
-Nix shell.
+The regular suite passes **120 tests**. The
+[multi-input comparison](docs/benchmarks/multi-input-four-workers/README.md) shows
+coordination amortization while entity CAS writes stay fixed. The
+[five-minute mixed-source run](docs/benchmarks/sustained-mixed/README.md) validated
+150 changes/s in its configuration: 45,000 changes across Prices, Variants and
+Products, no drops, and a verified final output state after drain.
 
-## Design documentation
+This is not a production capacity or latency guarantee. First-fit task selection
+can starve competing work, and observed oldest-dirty age reached 32 s. Candidate
+revalidation and SQLite read/write coupling are measured follow-up targets;
+those fixes are not implemented. Sources and benchmark outputs are in memory,
+while the file profile persists coordination and execution history.
 
-The authoritative system documentation lives in `docs/`:
+## Documentation
 
-- [System design, time coverage, and invariants](docs/design.md)
-- [Data model, storage, and recovery](docs/data-model.md)
-- [Partitioning and cooperative reassignment](docs/partitioing.md)
+Start with the [documentation map](docs/README.md). The authoritative documents
+in `docs/` distinguish the implemented prototype from the broader system design:
 
-In-progress design work and supporting examples live in `specs/` and are to be
-consolidated into `docs/`. They are not authoritative:
+- [System design and invariants](docs/design.md), [state/recovery model](docs/data-model.md), and [partition ownership](docs/partitioing.md).
+- [Multi-input tasks and four-worker scenarios](docs/multi-input-tasks.md).
+- [Concurrent coordination](docs/concurrency.md) and [independent batching contracts](docs/batching.md).
+- [Decision log](docs/prototype-decisions.md), [validation](docs/validation.md), and [experiment history](docs/benchmarks/README.md).
 
-- [Domain vocabulary](CONTEXT.md)
-- [Design requirements](specs/design-spec.md)
-- [Engine architecture](specs/engine-spec.md)
-- [Storage and task journal contract](specs/storage-requirements.md)
-- [Example entities and views](specs/example-model.md)
-- [Price change execution example](specs/price-flow-example.md)
+`specs/` contains draft or consolidated historical work, not authoritative
+implementation documentation. The prototype implements restartable execution;
+checkpoint promotion, distributed claims/reassignment, lifecycle changes and
+snapshot/GC protocols remain separate work.

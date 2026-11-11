@@ -1,0 +1,362 @@
+[
+  {
+    "workers": 16,
+    "arrival_rate": 0,
+    "mode": "concurrent",
+    "operations": 8,
+    "n": 2,
+    "elapsed_seconds": 4.431020414,
+    "range_seconds": [
+      4.419719647,
+      4.442321181
+    ],
+    "cas_writes": 896,
+    "cas_commits": 544,
+    "journal_syncs": 607
+  },
+  {
+    "workers": 16,
+    "arrival_rate": 0,
+    "mode": "concurrent",
+    "operations": 32,
+    "n": 2,
+    "elapsed_seconds": 2.9172205525,
+    "range_seconds": [
+      2.9021270660000003,
+      2.932314039
+    ],
+    "cas_writes": 896,
+    "cas_commits": 312.5,
+    "journal_syncs": 408.5
+  },
+  {
+    "workers": 16,
+    "arrival_rate": 0,
+    "mode": "sequential",
+    "operations": 1,
+    "n": 2,
+    "elapsed_seconds": 2.278692075,
+    "range_seconds": [
+      2.249604892,
+      2.307779258
+    ],
+    "cas_writes": 889.5,
+    "cas_commits": 251,
+    "journal_syncs": 189
+  },
+  {
+    "workers": 16,
+    "arrival_rate": 25,
+    "mode": "concurrent",
+    "operations": 8,
+    "n": 2,
+    "elapsed_seconds": 5.281706455,
+    "range_seconds": [
+      5.269512297,
+      5.293900613
+    ],
+    "cas_writes": 896,
+    "cas_commits": 701,
+    "journal_syncs": 793
+  },
+  {
+    "workers": 16,
+    "arrival_rate": 25,
+    "mode": "concurrent",
+    "operations": 32,
+    "n": 2,
+    "elapsed_seconds": 5.27031777,
+    "range_seconds": [
+      5.261231474,
+      5.279404066
+    ],
+    "cas_writes": 896,
+    "cas_commits": 692,
+    "journal_syncs": 795.5
+  },
+  {
+    "workers": 16,
+    "arrival_rate": 25,
+    "mode": "sequential",
+    "operations": 1,
+    "n": 2,
+    "elapsed_seconds": 5.2727800545,
+    "range_seconds": [
+      5.271813109,
+      5.273747
+    ],
+    "cas_writes": 768.5,
+    "cas_commits": 549,
+    "journal_syncs": 678.5
+  },
+  {
+    "workers": 16,
+    "arrival_rate": 100,
+    "mode": "concurrent",
+    "operations": 8,
+    "n": 2,
+    "elapsed_seconds": 4.482633499,
+    "range_seconds": [
+      4.481664031,
+      4.483602967
+    ],
+    "cas_writes": 896,
+    "cas_commits": 579,
+    "journal_syncs": 629.5
+  },
+  {
+    "workers": 16,
+    "arrival_rate": 100,
+    "mode": "concurrent",
+    "operations": 32,
+    "n": 2,
+    "elapsed_seconds": 3.169540834,
+    "range_seconds": [
+      3.143344383,
+      3.195737285
+    ],
+    "cas_writes": 896,
+    "cas_commits": 387,
+    "journal_syncs": 426
+  },
+  {
+    "workers": 16,
+    "arrival_rate": 100,
+    "mode": "sequential",
+    "operations": 1,
+    "n": 2,
+    "elapsed_seconds": 1.610319546,
+    "range_seconds": [
+      1.600305847,
+      1.6203332449999999
+    ],
+    "cas_writes": 842.5,
+    "cas_commits": 216,
+    "journal_syncs": 137.5
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 0,
+    "mode": "concurrent",
+    "operations": 8,
+    "n": 2,
+    "elapsed_seconds": 3.5472414595,
+    "range_seconds": [
+      3.512193414,
+      3.582289505
+    ],
+    "cas_writes": 896,
+    "cas_commits": 506.5,
+    "journal_syncs": 487
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 0,
+    "mode": "concurrent",
+    "operations": 32,
+    "n": 5,
+    "elapsed_seconds": 1.243680701,
+    "range_seconds": [
+      1.169999505,
+      1.2600732350000001
+    ],
+    "cas_writes": 896,
+    "cas_commits": 161,
+    "journal_syncs": 175
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 0,
+    "mode": "sequential",
+    "operations": 1,
+    "n": 5,
+    "elapsed_seconds": 1.432899542,
+    "range_seconds": [
+      1.416344327,
+      1.5327649810000001
+    ],
+    "cas_writes": 874,
+    "cas_commits": 192,
+    "journal_syncs": 99
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 25,
+    "mode": "concurrent",
+    "operations": 8,
+    "n": 2,
+    "elapsed_seconds": 5.2699563695,
+    "range_seconds": [
+      5.243815828,
+      5.296096911
+    ],
+    "cas_writes": 896,
+    "cas_commits": 691,
+    "journal_syncs": 791.5
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 25,
+    "mode": "concurrent",
+    "operations": 32,
+    "n": 2,
+    "elapsed_seconds": 5.288609860999999,
+    "range_seconds": [
+      5.286706325,
+      5.290513397
+    ],
+    "cas_writes": 896,
+    "cas_commits": 688,
+    "journal_syncs": 784.5
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 25,
+    "mode": "sequential",
+    "operations": 1,
+    "n": 2,
+    "elapsed_seconds": 5.275099256,
+    "range_seconds": [
+      5.261263893,
+      5.288934619
+    ],
+    "cas_writes": 768.5,
+    "cas_commits": 547.5,
+    "journal_syncs": 670.5
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 100,
+    "mode": "concurrent",
+    "operations": 8,
+    "n": 2,
+    "elapsed_seconds": 3.740661728,
+    "range_seconds": [
+      3.6741026359999998,
+      3.80722082
+    ],
+    "cas_writes": 896,
+    "cas_commits": 541.5,
+    "journal_syncs": 526
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 100,
+    "mode": "concurrent",
+    "operations": 32,
+    "n": 2,
+    "elapsed_seconds": 1.711844767,
+    "range_seconds": [
+      1.7002788450000001,
+      1.723410689
+    ],
+    "cas_writes": 896,
+    "cas_commits": 232.5,
+    "journal_syncs": 232
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 100,
+    "mode": "sequential",
+    "operations": 1,
+    "n": 2,
+    "elapsed_seconds": 1.4972928335,
+    "range_seconds": [
+      1.4638540789999999,
+      1.530731588
+    ],
+    "cas_writes": 833.5,
+    "cas_commits": 211,
+    "journal_syncs": 129.5
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 200,
+    "mode": "concurrent",
+    "operations": 32,
+    "n": 5,
+    "elapsed_seconds": 1.566130995,
+    "range_seconds": [
+      1.476935905,
+      1.6002524679999999
+    ],
+    "cas_writes": 896,
+    "cas_commits": 213,
+    "journal_syncs": 207
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 200,
+    "mode": "sequential",
+    "operations": 1,
+    "n": 5,
+    "elapsed_seconds": 1.461158304,
+    "range_seconds": [
+      1.414090144,
+      1.51701495
+    ],
+    "cas_writes": 874,
+    "cas_commits": 196,
+    "journal_syncs": 106
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 400,
+    "mode": "concurrent",
+    "operations": 32,
+    "n": 5,
+    "elapsed_seconds": 1.382877748,
+    "range_seconds": [
+      1.350023212,
+      1.393772215
+    ],
+    "cas_writes": 896,
+    "cas_commits": 195,
+    "journal_syncs": 181
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 400,
+    "mode": "sequential",
+    "operations": 1,
+    "n": 5,
+    "elapsed_seconds": 1.458389015,
+    "range_seconds": [
+      1.44860682,
+      1.510557572
+    ],
+    "cas_writes": 876,
+    "cas_commits": 194,
+    "journal_syncs": 102
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 800,
+    "mode": "concurrent",
+    "operations": 32,
+    "n": 5,
+    "elapsed_seconds": 1.316398781,
+    "range_seconds": [
+      1.313756127,
+      1.330574116
+    ],
+    "cas_writes": 896,
+    "cas_commits": 176,
+    "journal_syncs": 181
+  },
+  {
+    "workers": 128,
+    "arrival_rate": 800,
+    "mode": "sequential",
+    "operations": 1,
+    "n": 5,
+    "elapsed_seconds": 1.444696658,
+    "range_seconds": [
+      1.408894719,
+      1.4945096420000001
+    ],
+    "cas_writes": 876,
+    "cas_commits": 191,
+    "journal_syncs": 98
+  }
+]

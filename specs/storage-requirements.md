@@ -1,6 +1,14 @@
 # Ripple Views — storage and task journal contract
 
-This contract supports [design-spec.md](design-spec.md) and [engine-spec.md](engine-spec.md). Durable coordination consists of entity demand, project/assignment control state, and partition task journals with snapshots. There are no task reservations on entity coordination records, durable per-task ownership records, or separate execution tables.
+Status: background full-system storage draft and historical backend assessment.
+The authoritative storage/recovery contracts are in
+[the data model](../docs/data-model.md); current adapter interfaces and limits
+are in [the prototype guide](../docs/prototype.md) and
+[batching](../docs/batching.md). Distributed assignment, promoted execution,
+remote claims, snapshots, and history reclamation below remain design targets.
+Vendor notes are historical candidates, not qualification of implemented adapters.
+
+This draft supports the background [requirements](design-spec.md) and [engine](engine-spec.md) drafts. The broader durable-coordination design consists of entity demand, project/assignment control state, and partition task journals with snapshots. There are no task reservations on entity coordination records, durable per-task ownership records, or separate execution tables.
 
 ## Profiles and responsibility
 
@@ -27,8 +35,8 @@ Cross-record transactions, partition-head CAS on every append, and per-entity ow
 - Independent logical journal per stable partition, accessible to its replacement owner. Host-local history needs explicit transfer/reattachment and does not by itself tolerate host loss.
 - Durable complete-record append with a well-defined total order within a partition, including overlapping late requests from old owners. No global order across partitions is required.
 - Consistent replay of the committed prefix. After an adoption marker commits, previously uncommitted appends must become ordered before it and visible in its prefix, or after it; they cannot appear later at an already-consumed position.
-- Stable entry identities and explicit ambiguous-outcome handling. An append timeout is not rollback. Resolve/deduplicate retries without applying a transition twice.
-- Every entry carries assignmentVersion and instanceId. Validate adoption authorization; ignore stale-version events after a newer marker, retain valid earlier history, and reject conflicting same-version adoption or events missing their newer marker.
+- Stable entry identities and explicit ambiguous-outcome handling. An append timeout is not rollback. The prototype stops and reopens to reconstruct the surviving prefix, without historical ID lookup or arbitrary append deduplication. Any future retry/readback protocol must prevent duplicate transitions and be qualified separately.
+- In the proposed distributed profile, every entry carries assignmentVersion and instanceId. Validate adoption authorization; ignore stale-version events after a newer marker, retain valid earlier history, and reject conflicting same-version adoption or events missing their newer marker. The current exclusive local journal has no assignment/adoption protocol.
 - Bounded creation/promotion/page payloads. Promotion is one atomic event initially. Group commit can amortize durability costs; dependent dispatch/acknowledgment waits for commit.
 - Recoverable snapshots and suffix replay. Snapshot state includes journal position, active assignment, unfinished tasks, modes, durable progress/claims, and unreconciled outcomes.
 - Snapshot publication and deletion cannot be controlled by stale writers. Immutable tagged uploads alone do not authorize selection or garbage collection. Defer truncation until the maintenance protocol is qualified.

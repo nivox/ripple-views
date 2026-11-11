@@ -1,4 +1,13 @@
-This example describes platform-defined entity types, view definitions, and view document shapes. Every collection instance belongs to one project; IDs and references are resolved within that project's source namespace. Projects select enabled view definitions dynamically as specified in [design-spec.md](design-spec.md). The illustrative `version` fields below are output data versions, not engine `storageVersion` or impact resolution `pendingRevision`; production output ordering also includes the view definition version and project/subscription namespace.
+# Commerce domain example (background draft)
+
+Status: illustrative source/view shapes. The authoritative entity, subscription,
+and coverage contracts are in [system design](../docs/design.md) and
+[data model](../docs/data-model.md). The executable commerce fixture is described
+in [the prototype guide](../docs/prototype.md); it exercises a smaller set of
+entities and fields than this example. Dynamic project/view selection remains
+a full-system design target; the prototype uses immutable configuration.
+
+This example describes platform-defined entity types, view definitions, and view document shapes. Every collection instance belongs to one project; IDs and references are resolved within that project's source namespace. The broader project-selection design is discussed in [design-spec.md](design-spec.md). The illustrative `version` fields below are output data versions, not engine `storageVersion` or impact resolution `pendingRevision`; production output ordering also includes the view definition version and project/subscription namespace.
 
 # Source entities:
 

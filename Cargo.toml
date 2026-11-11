@@ -22,3 +22,7 @@ plotters = { version = "0.3", default-features = false, features = ["svg_backend
 [[bench]]
 name = "backends"
 harness = false
+
+[[bench]]
+name = "task_batches"
+harness = false

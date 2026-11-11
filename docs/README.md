@@ -1,0 +1,70 @@
+# Documentation map
+
+`docs/` is authoritative. `specs/` contains draft or historical design material;
+accepted decisions must be reflected here. General design documents describe the
+system contract, including future distributed/checkpointed capabilities. The
+implementation guides identify the subset that exists in the Rust prototype.
+
+## Current implementation
+
+| Topic | Document |
+| --- | --- |
+| Deployment, adapter traits, storage and legacy APIs | [Prototype guide](prototype.md) |
+| Durable multi-entity tasks and four-worker scenarios | [Multi-input tasks](multi-input-tasks.md) |
+| Owner reservations, concurrent I/O, bounded queues, cancellation and shutdown | [Concurrent coordination](concurrency.md) |
+| Independent CAS outcomes, result groups and append groups | [Batching contracts](batching.md) |
+| Accepted prototype choices and items needing validation | [Decision log](prototype-decisions.md) |
+| Verified behavior, current measurements and unresolved defects | [Validation](validation.md) |
+| Measurement chronology and raw-data navigation | [Experiment index](benchmarks/README.md) |
+
+The current deployment is one process and one logical partition. SQLite stores
+current durable entity demand/coverage with an atomic pending projection. An
+exclusive local journal is read sequentially on recovery and then appended to;
+it keeps no historical lookup index or full recovered history in the file
+profile's RAM. No snapshots or journal GC are implemented, so disk use and
+startup time grow with execution history.
+
+A durable task is a bounded group of compatible inputs. Each input has its own
+frozen identity, bounds, scopes, lifetime/revision, progress and completion.
+The legacy Rust `Task` type represents an input inside `TaskBatch`; singleton
+APIs remain available. Current execution is restartable: cursors are volatile,
+while creation, completion and reconciliation are durable.
+
+The concurrent owner serializes short memory transitions while independent
+backend operations overlap. Per-record CAS remains the portable storage
+requirement. Task grouping, result mutation coalescing, and backend commit/sync
+batching are different mechanisms; sharing a commit does not imply a cross-record
+transaction guarantee.
+
+## Profile settings are not interchangeable
+
+| Setting | Current scope |
+| --- | --- |
+| `BatchScenarioRunner` | Four task slots; sequential input callbacks; zero injected processing delay; defaults 32 inputs/1 MiB per task |
+| `ConcurrentOptions` | General actor defaults 8 active operations/64 mailbox entries; independent of worker count |
+| Sustained mixed-source campaign | Four workers, cap 32/1 MiB, 16 actor operations, 128 actor mailbox entries, 64 ingress jobs, 4096 generator queue entries |
+| Legacy `ScenarioRunner`/`ConcurrentScenarioRunner` and `backends` benchmark | Single-input tasks, configurable worker counts and simulated delay; retained for compatibility and historical controls |
+
+A maximum of 1024 live input responsibilities applies, including completed but
+unreconciled inputs; it is not a limit of 1024 multi-input task envelopes.
+Other count/byte limits and exact API semantics are in the implementation guides.
+The memory backend loses its state on process exit. The file backend makes
+coordination and journal state durable; fixture source/output memory is separate.
+
+Known issues remain: first-fit admission can starve competing work classes,
+candidate revalidation creates substantial read amplification, and SQLite reads
+share the connection/mutex used by writes. The measured 150 changes/s five-minute
+point is conditional evidence, with publication lag reaching 32 s, not a capacity
+or latency guarantee. Fixes proposed in the report have not been implemented.
+
+## Broader system contract
+
+- [Design, time coverage and invariants](design.md).
+- [State model, storage responsibilities and recovery](data-model.md).
+- [Partition ownership and cooperative reassignment](partitioing.md).
+
+Those documents retain future protocols for promoted/checkpointed execution,
+remote worker claims, project/definition lifecycle, assignment/adoption and
+snapshots/GC. Their presence is not an implementation claim. Bootstrap coverage,
+destination deletion ordering and distributed qualification retain the explicit
+limitations recorded there.

@@ -1,16 +1,26 @@
-# Explicit batching with a sequential coordinator
+# Storage and result batching
 
-This stage groups work already visible to one serialized engine owner. It
-reduces repeated coordination-store commits and journal synchronizations while
-preserving the per-record CAS contract and the durability ordering in
-[data-model.md](data-model.md). It does not introduce a concurrent coordinator,
-an automatic background CAS writer queue, or a cross-record transaction
-requirement for future backends. Those remain a separate stage.
+Explicit batching reduces repeated coordination-store commits and journal
+synchronizations while preserving the per-record CAS contract and durability ordering in
+[data-model.md](data-model.md). The same primitives support the sequential engine
+and the implemented [concurrent coordinator and automatic write combiners](concurrency.md).
+They introduce no cross-record transaction requirement for future backends.
 
 The [prototype guide](prototype.md) describes the surrounding engine and scenario
 framework. The [decision log](prototype-decisions.md) records the provisional
-choices. A task still contains one frozen input; an explicit batch groups
-operations on several such inputs without changing task identity or ownership.
+choices. Three different groupings now coexist:
+
+- A durable `TaskBatch` owns compatible frozen inputs, journals one creation,
+  and preserves each input's progress and completion. This is the current
+  [worker-task API](multi-input-tasks.md), not just a transport optimization.
+- An explicit CAS or journal append batch shares backend call/commit costs.
+  Journal appends can contain several independent complete event frames.
+- A result batch applies ready per-input worker answers together. Its members
+  retain their input IDs and may come from one or several admitted tasks.
+
+The legacy `Task` type remains the input snapshot; old singleton APIs treat one
+such input as a task. Combining backend calls alone does not turn those legacy
+singletons into a durable multi-input task.
 
 ## Storage batches
 
@@ -77,7 +87,7 @@ Workers return a reusable `TaskResult`:
 use ripple_views::engine::TaskResult;
 
 let refresh = TaskResult::Refresh {
-    task_id: "admitted-task-id".into(),
+    task_id: "admitted-input-id".into(),
     covered_through: 100,
 };
 ```
@@ -86,9 +96,12 @@ let refresh = TaskResult::Refresh {
 `TaskResult::Refresh { task_id, covered_through }` carries coverage already
 established by publication or destination verification. Coverage remains a
 trusted worker contract, not evidence created by batching.
+The retained field name `task_id` addresses the frozen input's `Task.id`, not its
+containing `TaskBatch.id`. Completion and reconciliation records use that same
+input identity.
 
 `Engine::apply_results(&[TaskResult]) -> Result<Vec<ApplyResult>>` applies a
-set of at most 256 distinct task results through the same serialized owner.
+set of at most 256 distinct input results through the same serialized owner.
 All inputs are validated before effects. Each resolver page retains its existing
 1,024-target and 8 MiB limits. On a successful call,
 outcomes correspond to inputs in the original order:
@@ -109,7 +122,7 @@ multiple result inputs, but each input advances only after all its own target
 merges are known durable. Successful independent siblings can settle while
 others remain deferred. A whole-call error is different from a deferred item;
 in particular, journal uncertainty requires stopping and reopening the engine.
-Duplicate task IDs, unknown or settled inputs, invalid pages/scopes, and invalid
+Duplicate input IDs, unknown or settled inputs, invalid pages/scopes, and invalid
 protocol transitions are whole-call errors rather than storage deferrals.
 
 The existing `apply_resolution_page` and `complete_refresh` methods remain
@@ -130,8 +143,9 @@ attempted deferred inputs through that path.
 
 The ordering remains:
 
-1. `schedule` journals grouped `TaskCreated` records before returning work for
-   dispatch. Every input retains its own frozen metadata, original bounds,
+1. `schedule_batches` journals `TaskBatchCreated` with full frozen membership
+   before returning a task for dispatch. Legacy `schedule` journals singleton
+   `TaskCreated` records. Every input retains its own metadata, original bounds,
    subscription scope, resolver/definition contract, revision, and lifetime.
 2. Resolver target merges become durable before advancing that input's cursor
    or journaling its exhaustion. Partial success repeats merges instead of
@@ -148,7 +162,21 @@ These steps use separate coordination-store and journal commits. A crash between
 them may repeat work; batching does not promise exactly-once execution or an
 atomic multi-entity output snapshot.
 
-## Scenario driver
+## Current task driver and legacy result collection
+
+The current `BatchScenarioRunner` reserves four task-worker slots and executes
+each task's inputs sequentially with zero mocked processing time. One pass
+produces a page or materialization result for each still-unfinished input, then
+submits those ready results together. Deferred outputs remain with that task;
+accepted nonfinal inputs alone get another callback. Successful final inputs
+are removed independently, while the worker slot remains until every member
+settles. The sequential mode uses explicit native backend batches; concurrent
+mode additionally installs the actor and async write combiners. Both use the
+same task selection and four-worker capacity. See
+[multi-input-tasks.md](multi-input-tasks.md) for its options and reports.
+
+The following `RunOptions` behavior belongs to the older singleton
+`ScenarioRunner` control rather than that four-task-worker profile.
 
 `RunOptions.result_batch` defaults to 16 and must be within `1..=256`. The driver
 waits for a first worker result only when it has no deferred result to retry,
@@ -161,8 +189,8 @@ always allowed so a valid maximum-size page can progress; this estimate is
 separate from the exact serialized byte limits enforced by storage/journal
 requests and from each page's validation limit.
 
-The coordinator applies one explicit result batch at a time. Deferred results
-remain in its bounded ready queue and their task IDs remain in-flight, blocking
+The sequential coordinator applies one explicit result batch at a time. Deferred results
+remain in its bounded ready queue and their input IDs remain in-flight, blocking
 worker redispatch. A retry submits their original pages/coverage while the engine
 rereads current coordination records. Running workers, completed results, and
 deferred inputs share the configured invocation-capacity accounting; paging
@@ -189,10 +217,16 @@ async fn drain(runner: &mut ScenarioRunner) -> ripple_views::Result<()> {
 
 The step budget still bounds a scenario that repeatedly defers. It fails with
 the latest deferred reason instead of claiming convergence. The driver does not
-add an automatic backend writer, timer-based collection, or a new retry backoff
-policy.
+install automatic backend writers or a new retry backoff policy. The concurrent
+scenario profile does install the combiners; neither profile waits on a
+timer to collect a full write batch.
 
 ## Metrics and comparison controls
+
+The following `RunReport` definitions describe the legacy sequential control;
+the current task runner has a separate `BatchRunReport`, and the
+[concurrent owner metrics](concurrency.md#scenario-and-measurement-api) distinguish
+overlapping operation time from short ownership transitions.
 
 `result_apply` measures each accepted invocation from its first application
 attempt until settlement, including deferred retries. Inputs sharing a batch
@@ -220,16 +254,24 @@ exclude startup or tail-repair synchronization. The memory profile reports zero
 physical journal syncs, with file-specific append counters absent. Optional
 diagnostics do not extend the backend correctness traits.
 
-`RIPPLE_BENCH_RESULT_BATCH` controls the benchmark result cap and defaults to 16.
-`RIPPLE_BENCH_REVISION` labels saved rows; it defaults to `explicit-batching`.
+For the legacy `backends` benchmark, `RIPPLE_BENCH_RESULT_BATCH` controls the
+result cap and defaults to 16. `RIPPLE_BENCH_REVISION` labels saved rows; its
+current default is `concurrent-coordinator`.
 Keep all workload, worker-delay, and parallelism settings identical when
 comparing controls. Preserve earlier baseline artifacts. A fresh pre-batching
 control using the sequential, index-free journal separates journal-index removal
 from explicit batching; a result-size-one run helps isolate ready-result grouping
 but still includes other explicit batching changes such as task admission.
+The current `task_batches` benchmark instead varies durable task input/byte
+limits with four sequential workers and zero injected callback delay. Its
+[saved experiment](benchmarks/multi-input-four-workers/README.md) is a separate
+comparison; earlier singleton-delay results are not its baseline.
 
 This document records protocols and comparison controls, not benchmark results.
 See [the validation record](validation.md) for runs actually performed. A
-concurrent coordinator actor or automatic CAS writer queue would introduce
-additional ordering and cancellation questions and remains deferred to the next
-stage.
+concurrent coordinator actor and automatic writer queues are now implemented;
+their ordering, ownership, cancellation, and measurement rules are in
+[concurrency.md](concurrency.md).
+The [sustained mixed-source report](benchmarks/sustained-mixed/README.md)
+documents unresolved first-fit class starvation and selection revalidation read
+amplification. Commit sharing does not by itself fix either selection policy.

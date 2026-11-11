@@ -1,0 +1,598 @@
+//! Open-loop, mixed-level commerce arrivals; four sequential task workers.
+use ripple_views::{
+    batching::{BatchedJournal, BatchedStore},
+    concurrent::{ConcurrentCoordinator, ConcurrentOptions, CoordinatorHandle},
+    engine::{ApplyResult, TaskResult},
+    scenario::{BackendFactory, SqliteFileBackend, commerce_configuration, commerce_entity},
+    telemetry::{Telemetry, TimedJournal, TimedStore},
+    *,
+};
+use serde::Serialize;
+use std::{
+    collections::BTreeSet,
+    io::Write,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use tokio::{sync::mpsc, task::JoinSet};
+
+struct Span {
+    calls: AtomicU64,
+    nanos: AtomicU64,
+    max: AtomicU64,
+    bins: [AtomicU64; 64],
+}
+impl Default for Span {
+    fn default() -> Self {
+        Self {
+            calls: AtomicU64::new(0),
+            nanos: AtomicU64::new(0),
+            max: AtomicU64::new(0),
+            bins: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+}
+impl Span {
+    fn record(&self, d: Duration) {
+        let n = d.as_nanos().min(u64::MAX as u128) as u64;
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.nanos.fetch_add(n, Ordering::Relaxed);
+        self.max.fetch_max(n, Ordering::Relaxed);
+        let bin = if n == 0 {
+            0
+        } else {
+            (64 - n.leading_zeros() as usize).min(63)
+        };
+        self.bins[bin].fetch_add(1, Ordering::Relaxed);
+    }
+    fn snapshot(&self) -> serde_json::Value {
+        let calls = self.calls.load(Ordering::Relaxed);
+        let nanos = self.nanos.load(Ordering::Relaxed);
+        let threshold = calls.saturating_mul(95).div_ceil(100);
+        let mut seen = 0;
+        let mut p95 = 0_u64;
+        if calls > 0 {
+            for (i, bin) in self.bins.iter().enumerate() {
+                seen += bin.load(Ordering::Relaxed);
+                if seen >= threshold {
+                    p95 = 1_u64 << i;
+                    break;
+                }
+            }
+        }
+        serde_json::json!({"calls":calls,"total_seconds":nanos as f64/1e9,"mean_ms":if calls>0{nanos as f64/calls as f64/1e6}else{0.0},"p95_upper_ms":p95 as f64/1e6,"max_ms":self.max.load(Ordering::Relaxed) as f64/1e6})
+    }
+}
+#[derive(Default)]
+struct Stats {
+    offered: AtomicU64,
+    enqueued: AtomicU64,
+    dropped: AtomicU64,
+    started: AtomicU64,
+    acked: AtomicU64,
+    ingest_active: AtomicUsize,
+    worker_active: AtomicUsize,
+    worker_peak: AtomicUsize,
+    inputs: AtomicU64,
+    tasks: AtomicU64,
+    callbacks: AtomicU64,
+    resolves: AtomicU64,
+    refreshes: AtomicU64,
+    resolve_by_rule: [AtomicU64; 2],
+    refresh_by_view: [AtomicU64; 2],
+    ingest_by_type: [AtomicU64; 3],
+    ingest: Span,
+    selection: Span,
+    snapshot: Span,
+    apply: Span,
+    worker: Span,
+}
+struct State {
+    tick: u64,
+    versions: Vec<[u64; 3]>,
+    price: Vec<u64>,
+    product: Vec<[u64; 3]>,
+    dirty_price: Vec<Option<Instant>>,
+    dirty_product: Vec<Option<Instant>>,
+}
+impl State {
+    fn new(n: usize) -> Self {
+        Self {
+            tick: 1,
+            versions: vec![[1; 3]; n],
+            price: vec![0; n],
+            product: vec![[0; 3]; n],
+            dirty_price: vec![Some(Instant::now()); n],
+            dirty_product: vec![Some(Instant::now()); n],
+        }
+    }
+    fn change(&mut self, ordinal: u64) -> Change {
+        let index = ordinal as usize % self.versions.len();
+        let kind = ordinal as usize % 3;
+        self.tick += 1;
+        self.versions[index][kind] += 1;
+        let now = Instant::now();
+        if kind == 0 {
+            self.dirty_price[index].get_or_insert(now);
+        }
+        self.dirty_product[index].get_or_insert(now);
+        Change {
+            entity: entity(kind, index),
+            changed_at: self.tick,
+            metadata: Metadata::new(),
+        }
+    }
+    fn publish(&mut self, input: &Task) -> Result<u64> {
+        let index = index(&input.entity)?;
+        let WorkKind::Refresh { subscription } = &input.kind else {
+            return Err(Error::Invalid("refresh contract".into()));
+        };
+        match subscription.id.as_str() {
+            "s-price" => {
+                self.price[index] = self.versions[index][0];
+                self.dirty_price[index] = None;
+            }
+            "s-product" => {
+                self.product[index] = self.versions[index];
+                self.dirty_product[index] = None;
+            }
+            _ => return Err(Error::Invalid("unknown output".into())),
+        }
+        Ok(self.tick + 1)
+    }
+    fn debt(&self) -> Debt {
+        let mut debt = Debt::default();
+        for i in 0..self.versions.len() {
+            let price = self.versions[i][0] - self.price[i];
+            let product = (0..3)
+                .map(|j| self.versions[i][j] - self.product[i][j])
+                .sum::<u64>();
+            debt.stale_outputs += usize::from(price > 0) + usize::from(product > 0);
+            debt.price_stale_outputs += usize::from(price > 0);
+            debt.product_stale_outputs += usize::from(product > 0);
+            debt.missing_versions += price + product;
+            for since in [self.dirty_price[i], self.dirty_product[i]]
+                .into_iter()
+                .flatten()
+            {
+                debt.oldest_dirty_seconds =
+                    debt.oldest_dirty_seconds.max(since.elapsed().as_secs_f64());
+            }
+        }
+        debt
+    }
+}
+#[derive(Default, Serialize)]
+struct Debt {
+    stale_outputs: usize,
+    price_stale_outputs: usize,
+    product_stale_outputs: usize,
+    missing_versions: u64,
+    oldest_dirty_seconds: f64,
+}
+fn entity(kind: usize, i: usize) -> EntityRef {
+    let (ty, prefix) = match kind {
+        0 => ("Price", "price"),
+        1 => ("Variant", "variant"),
+        _ => ("Product", "product"),
+    };
+    commerce_entity(ty, format!("{prefix}-{i:08}"))
+}
+fn index(entity: &EntityRef) -> Result<usize> {
+    entity
+        .entity_id
+        .rsplit('-')
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| Error::Invalid("entity identity".into()))
+}
+async fn execute(
+    batch: TaskBatch,
+    handle: CoordinatorHandle,
+    source: Arc<Mutex<State>>,
+    stats: Arc<Stats>,
+) -> Result<()> {
+    let active = stats.worker_active.fetch_add(1, Ordering::SeqCst) + 1;
+    stats.worker_peak.fetch_max(active, Ordering::SeqCst);
+    struct Guard(Arc<Stats>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.worker_active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let _guard = Guard(stats.clone());
+    let mut pending = Vec::new();
+    for input in batch.inputs {
+        let start = Instant::now();
+        let result = match &input.kind {
+            WorkKind::Resolve { rule, .. } => {
+                let i = index(&input.entity)?;
+                let target = match rule.id.as_str() {
+                    "price-variant" => entity(1, i),
+                    "variant-product" => entity(2, i),
+                    _ => return Err(Error::Invalid("unknown rule".into())),
+                };
+                stats.resolves.fetch_add(1, Ordering::Relaxed);
+                stats.resolve_by_rule[usize::from(rule.id == "variant-product")]
+                    .fetch_add(1, Ordering::Relaxed);
+                TaskResult::Resolution {
+                    task_id: input.id,
+                    page: ResolutionPage {
+                        targets: vec![Target {
+                            entity: target,
+                            metadata: Metadata::new(),
+                        }],
+                        continuation: None,
+                    },
+                }
+            }
+            WorkKind::Refresh { .. } => {
+                let covered_through = source.lock().unwrap().publish(&input)?;
+                stats.refreshes.fetch_add(1, Ordering::Relaxed);
+                if let WorkKind::Refresh { subscription } = &input.kind {
+                    stats.refresh_by_view[usize::from(subscription.id == "s-product")]
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                TaskResult::Refresh {
+                    task_id: input.id,
+                    covered_through,
+                }
+            }
+        };
+        stats.worker.record(start.elapsed());
+        stats.callbacks.fetch_add(1, Ordering::Relaxed);
+        pending.push(result);
+    }
+    for _ in 0..100000 {
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let snapshot_started = Instant::now();
+        let view = handle.snapshot().await?;
+        stats.snapshot.record(snapshot_started.elapsed());
+        pending.retain(|r| view.active_task_ids.contains(r.id()));
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let start = Instant::now();
+        let outcomes = handle.apply_results(pending.clone()).await?;
+        stats.apply.record(start.elapsed());
+        let mut retry = Vec::new();
+        for (input, outcome) in pending.into_iter().zip(outcomes) {
+            match outcome {
+                ApplyResult::Applied { finished: true } => {
+                    stats.inputs.fetch_add(1, Ordering::Relaxed);
+                }
+                ApplyResult::Applied { finished: false } => {
+                    return Err(Error::Invalid("unexpected pagination".into()));
+                }
+                ApplyResult::Deferred { .. } => retry.push(input),
+            }
+        }
+        pending = retry;
+        tokio::task::yield_now().await;
+    }
+    Err(Error::Backend("result retry budget".into()))
+}
+async fn drive(
+    handle: CoordinatorHandle,
+    source: Arc<Mutex<State>>,
+    stats: Arc<Stats>,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    let mut jobs = JoinSet::new();
+    let mut assigned = BTreeSet::new();
+    let mut last_progress = Instant::now();
+    loop {
+        if jobs.len() < 4 {
+            let start = Instant::now();
+            let tasks = handle
+                .schedule_batches(u64::MAX, 4 - jobs.len(), 32, 1024 * 1024)
+                .await?;
+            stats.selection.record(start.elapsed());
+            stats.tasks.fetch_add(tasks.len() as u64, Ordering::Relaxed);
+            let start = Instant::now();
+            let view = handle.snapshot().await?;
+            stats.snapshot.record(start.elapsed());
+            if view.poisoned {
+                return Err(Error::Backend("coordinator fenced".into()));
+            }
+            for batch in view.batches {
+                if jobs.len() >= 4 {
+                    break;
+                }
+                if assigned.insert(batch.id.clone()) {
+                    let h = handle.clone();
+                    let s = source.clone();
+                    let t = stats.clone();
+                    jobs.spawn(async move {
+                        let id = batch.id.clone();
+                        execute(batch, h, s, t).await.map(|()| id)
+                    });
+                }
+            }
+        }
+        if jobs.is_empty() {
+            handle.reconcile().await?;
+            if stop.load(Ordering::SeqCst) && handle.is_idle().await? {
+                return Ok(());
+            }
+            if last_progress.elapsed() > Duration::from_secs(180) {
+                return Err(Error::Backend("driver progress timeout".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        } else {
+            let id = jobs.join_next().await.expect("job present")??;
+            assigned.remove(&id);
+            last_progress = Instant::now();
+            while let Some(result) = jobs.try_join_next() {
+                assigned.remove(&result??);
+            }
+        }
+    }
+}
+#[derive(Serialize)]
+struct Sample {
+    seconds: f64,
+    offered: u64,
+    enqueued: u64,
+    started: u64,
+    acked: u64,
+    dropped: u64,
+    backlog: u64,
+    debt: Debt,
+    completed_inputs: u64,
+    worker_callbacks: u64,
+}
+fn sample(start: Instant, stats: &Stats, source: &Mutex<State>) -> Sample {
+    let enqueued = stats.enqueued.load(Ordering::Relaxed);
+    let acked = stats.acked.load(Ordering::Relaxed);
+    Sample {
+        seconds: start.elapsed().as_secs_f64(),
+        offered: stats.offered.load(Ordering::Relaxed),
+        enqueued,
+        started: stats.started.load(Ordering::Relaxed),
+        acked,
+        dropped: stats.dropped.load(Ordering::Relaxed),
+        backlog: enqueued.saturating_sub(acked),
+        debt: source.lock().unwrap().debt(),
+        completed_inputs: stats.inputs.load(Ordering::Relaxed),
+        worker_callbacks: stats.callbacks.load(Ordering::Relaxed),
+    }
+}
+fn arg(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(default)
+}
+#[tokio::main(flavor = "multi_thread", worker_threads = 4)]
+async fn main() -> Result<()> {
+    let rate = arg("RIPPLE_LOAD_RATE", 400);
+    let seconds = arg("RIPPLE_LOAD_SECONDS", 20);
+    let products = arg("RIPPLE_LOAD_PRODUCTS", 1024) as usize;
+    if products.is_multiple_of(3) {
+        return Err(Error::Invalid(
+            "product count must be coprime with three for this generator".into(),
+        ));
+    }
+    let operations = arg("RIPPLE_LOAD_OPERATIONS", 16) as usize;
+    let parallelism = arg("RIPPLE_LOAD_INGRESS", 64) as usize;
+    if rate == 0 || seconds == 0 || products == 0 || parallelism == 0 {
+        return Err(Error::Invalid("positive load settings required".into()));
+    }
+    let dir = PathBuf::from(
+        std::env::var("RIPPLE_LOAD_DIR").unwrap_or_else(|_| "/tmp/ripple-sustained".into()),
+    );
+    if dir.join("backend").exists() {
+        return Err(Error::Invalid(
+            "load test requires a fresh artifact/backend directory".into(),
+        ));
+    }
+    tokio::fs::create_dir_all(&dir).await?;
+    let backend = SqliteFileBackend::new(dir.join("backend"));
+    let handles = backend.open().await?;
+    let native = Arc::new(Telemetry::default());
+    let logical = Arc::new(Telemetry::default());
+    let store = BatchedStore::new(
+        Arc::new(TimedStore::new(handles.store.clone(), native.clone())),
+        64,
+    )?;
+    let journal = BatchedJournal::new(
+        Arc::new(TimedJournal::new(handles.journal.clone(), native.clone())),
+        64,
+    )?;
+    let mut config = commerce_configuration();
+    for project in &mut config.projects {
+        for subscription in &mut project.subscriptions {
+            subscription.view.stability_period = 0;
+        }
+    }
+    let owner = ConcurrentCoordinator::open(
+        Arc::new(TimedStore::new(Arc::new(store.clone()), logical.clone())),
+        Arc::new(TimedJournal::new(
+            Arc::new(journal.clone()),
+            logical.clone(),
+        )),
+        config.clone(),
+        ConcurrentOptions {
+            max_operations: operations,
+            mailbox_capacity: 128,
+        },
+    )
+    .await?;
+    let handle = owner.handle();
+    let source = Arc::new(Mutex::new(State::new(products)));
+    let boot_stats = Arc::new(Stats::default());
+    let boot_stop = Arc::new(AtomicBool::new(false));
+    let boot = tokio::spawn(drive(
+        handle.clone(),
+        source.clone(),
+        boot_stats,
+        boot_stop.clone(),
+    ));
+    let mut jobs = JoinSet::new();
+    for i in 0..products {
+        if jobs.len() >= parallelism {
+            jobs.join_next().await.unwrap()??;
+        }
+        let h = handle.clone();
+        jobs.spawn(async move {
+            h.ingest(Change {
+                entity: entity(0, i),
+                changed_at: 1,
+                metadata: Metadata::new(),
+            })
+            .await
+        });
+    }
+    while let Some(result) = jobs.join_next().await {
+        result??;
+    }
+    boot_stop.store(true, Ordering::SeqCst);
+    boot.await??;
+    if source.lock().unwrap().debt().missing_versions != 0 {
+        return Err(Error::Invalid("bootstrap oracle".into()));
+    }
+    handle.reset_metrics().await?;
+    let native_before = native.snapshot();
+    let logical_before = logical.snapshot();
+    let writes_before = if let Some(d) = &handles.diagnostics {
+        Some(d.write_metrics().await?)
+    } else {
+        None
+    };
+    let stats = Arc::new(Stats::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let driver = tokio::spawn(drive(
+        handle.clone(),
+        source.clone(),
+        stats.clone(),
+        stop.clone(),
+    ));
+    let (tx, mut rx) = mpsc::channel::<u64>(4096);
+    let ingest_stats = stats.clone();
+    let ingest_handle = handle.clone();
+    let ingest_source = source.clone();
+    let dispatcher = tokio::spawn(async move {
+        let mut jobs = JoinSet::new();
+        while let Some(ordinal) = rx.recv().await {
+            if jobs.len() >= parallelism {
+                jobs.join_next().await.unwrap()??;
+            }
+            let h = ingest_handle.clone();
+            let s = ingest_source.clone();
+            let t = ingest_stats.clone();
+            jobs.spawn(async move {
+                t.started.fetch_add(1, Ordering::Relaxed);
+                t.ingest_active.fetch_add(1, Ordering::Relaxed);
+                let change = s.lock().unwrap().change(ordinal);
+                let kind = ordinal as usize % 3;
+                let start = Instant::now();
+                let result = h.ingest(change).await;
+                t.ingest.record(start.elapsed());
+                t.ingest_active.fetch_sub(1, Ordering::Relaxed);
+                result?;
+                t.acked.fetch_add(1, Ordering::Relaxed);
+                t.ingest_by_type[kind].fetch_add(1, Ordering::Relaxed);
+                Ok::<_, Error>(())
+            });
+        }
+        while let Some(result) = jobs.join_next().await {
+            result??;
+        }
+        Ok::<_, Error>(())
+    });
+    let start = Instant::now();
+    let mut rows = std::fs::File::create(dir.join("samples.jsonl"))?;
+    let total = rate
+        .checked_mul(seconds)
+        .ok_or_else(|| Error::Invalid("load volume overflow".into()))?;
+    let mut ordinal = 0;
+    let mut next_sample = 1.0;
+    let mut samples = Vec::new();
+    while ordinal < total {
+        let due = ((start.elapsed().as_secs_f64() * rate as f64) as u64).min(total);
+        while ordinal < due {
+            stats.offered.fetch_add(1, Ordering::Relaxed);
+            match tx.try_send(ordinal) {
+                Ok(()) => {
+                    stats.enqueued.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    stats.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(_) => return Err(Error::Backend("ingress dispatcher closed".into())),
+            }
+            ordinal += 1;
+        }
+        if start.elapsed().as_secs_f64() >= next_sample {
+            let row = sample(start, &stats, &source);
+            writeln!(
+                rows,
+                "{}",
+                serde_json::json!({"sample":&row,"native":native.snapshot().delta(&native_before),"logical":logical.snapshot().delta(&logical_before),"phases":{"ingestion":stats.ingest.snapshot(),"selection":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"application":stats.apply.snapshot()}})
+            )?;
+            rows.flush()?;
+            samples.push(row);
+            next_sample += 1.0;
+        }
+        if driver.is_finished() {
+            return Err(Error::Backend(
+                "worker driver stopped during arrivals".into(),
+            ));
+        }
+        if ordinal < total {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let at_stop = sample(start, &stats, &source);
+    let phases_at_stop = serde_json::json!({"ingestion":stats.ingest.snapshot(),"task_selection":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()});
+    let owner_at_stop = handle.snapshot().await?.metrics;
+    let native_at_stop = native.snapshot().delta(&native_before);
+    let logical_at_stop = logical.snapshot().delta(&logical_before);
+    drop(tx);
+    tokio::time::timeout(Duration::from_secs(120), dispatcher)
+        .await
+        .map_err(|_| Error::Backend("ingress drain timeout".into()))???;
+    stop.store(true, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(120), driver)
+        .await
+        .map_err(|_| Error::Backend("task drain timeout".into()))???;
+    let drained = sample(start, &stats, &source);
+    if drained.acked != drained.enqueued
+        || drained.debt.missing_versions != 0
+        || drained.debt.stale_outputs != 0
+    {
+        return Err(Error::Invalid("final source/output oracle mismatch".into()));
+    }
+    let native_final = native.snapshot().delta(&native_before);
+    let logical_final = logical.snapshot().delta(&logical_before);
+    let metrics = owner.shutdown().await?;
+    store.shutdown().await?;
+    journal.shutdown().await?;
+    let mut engine = Engine::open(handles.store.clone(), handles.journal.clone(), config).await?;
+    if !engine.is_idle().await? {
+        return Err(Error::Invalid("reopen not idle".into()));
+    }
+    drop(engine);
+    let first = samples.iter().find(|s| s.seconds >= seconds as f64 * 0.25);
+    let last = samples.last();
+    let trend=first.zip(last).map(|(a,b)|{let span=(b.seconds-a.seconds).max(0.001);serde_json::json!({"ack_per_second":(b.acked-a.acked) as f64/span,"ingress_backlog_growth_per_second":(b.backlog as f64-a.backlog as f64)/span,"missing_version_growth_per_second":(b.debt.missing_versions as f64-a.debt.missing_versions as f64)/span,"oldest_dirty_growth_seconds_per_second":(b.debt.oldest_dirty_seconds-a.debt.oldest_dirty_seconds)/span})});
+    let writes_after = if let Some(d) = &handles.diagnostics {
+        Some(d.write_metrics().await?)
+    } else {
+        None
+    };
+    let summary = serde_json::json!({"rate":rate,"duration_seconds":seconds,"products":products,"entity_keyspace":products*3,"worker_slots":4,"worker_delay_ms":0,"entities_per_task_cap":32,"coordinator_operations":operations,"ingress_parallelism":parallelism,"queue_capacity":4096,"at_arrival_stop":at_stop,"after_drain":drained,"drain_seconds":drained.seconds-at_stop.seconds,"trend":trend,"oracle_verified":true,"native_during_arrivals":native_at_stop,"logical_during_arrivals":logical_at_stop,"native_including_drain":native_final,"logical_including_drain":logical_final,"owner_during_arrivals":owner_at_stop,"owner_including_drain":metrics,"phases_during_arrivals":phases_at_stop,"phases":{"ingestion":stats.ingest.snapshot(),"task_selection":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()},"completed_inputs":stats.inputs.load(Ordering::Relaxed),"admitted_tasks":stats.tasks.load(Ordering::Relaxed),"resolver_by_rule":stats.resolve_by_rule.each_ref().map(|c|c.load(Ordering::Relaxed)),"refresh_by_view":stats.refresh_by_view.each_ref().map(|c|c.load(Ordering::Relaxed)),"resolver_callbacks":stats.resolves.load(Ordering::Relaxed),"refresh_callbacks":stats.refreshes.load(Ordering::Relaxed),"worker_peak":stats.worker_peak.load(Ordering::SeqCst),"acknowledged_by_source_type":stats.ingest_by_type.each_ref().map(|c|c.load(Ordering::Relaxed)),"write_metrics_before":writes_before,"write_metrics_after":writes_after});
+    std::fs::write(
+        dir.join("summary.json"),
+        serde_json::to_vec_pretty(&summary)?,
+    )?;
+    println!("{summary}");
+    Ok(())
+}

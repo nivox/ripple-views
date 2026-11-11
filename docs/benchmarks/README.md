@@ -1,0 +1,64 @@
+# Experiment index
+
+Results are scoped to the source version, task model, backend promises, workload
+and timing boundaries recorded in each report. Later experiments changed those
+conditions. Do not pool revisions or treat an old ceiling/crossover as a current
+capacity limit. Raw JSONL, source checksums and accepted measurement tables are
+preserved; generated tables have not been rewritten to suggest new timings.
+
+## Current task model
+
+| Experiment | Fixed conditions | Evidence |
+| --- | --- | --- |
+| [Sustained mixed-source load](sustained-mixed/README.md) | Real durable multi-input tasks; four sequential workers; zero simulated delay; all three source levels | Calibration plus 300 s at 150 changes/s, full source-version oracle after drain. Includes phase telemetry, oldest-dirty age, backlog and a deterministic admission-starvation probe. This is the latest end-to-end qualification. |
+| [Multi-input four-worker comparison](multi-input-four-workers/README.md) | Four sequential workers; zero simulated delay; task caps 1/8/32/128; 64/256 products | 84 verified runs distinguish entity writes from task envelopes, CAS commits and journal syncs. Shows actual task sizes growing with backlog. Finite cases do not establish sustained fairness. |
+
+The sustained run used 1024 product chains and ideal in-memory source/publication
+versions. Its highest validated point was 150 changes/s; 200/s failed publication
+stability although acknowledgements kept up. The run observed 32 s publication lag.
+Backend-call time includes queueing and overlap; it is not additive CPU or pure
+fsync time. Consult the report before interpreting percentages or capacity.
+
+## Historical singleton-task iterations
+
+These experiments used one input per task. Explicit result/write groups did not
+turn those inputs into multi-entity tasks. Their results were valid for their
+recorded implementations and protocols, but do not answer the current fixed-four-
+worker task-amortization question.
+
+| Stage | Report | What changed or was learned |
+| --- | --- | --- |
+| Initial prototype | [Historical validation](../validation-history.md) | Early smoke results overlapped a scale test and are explicitly not an isolated baseline. |
+| Indexed-journal worker sweep | [Interpretation](interpretation.md), [table](coordination-concurrency.md), [zero-delay control](coordination-zero-delay.md) | Demonstrated a serialized coordination ceiling in that revision. The historical journal lookup index was subsequently removed. |
+| Index-free journal control | [Main table](pre-batch-sequential-journal.md), [zero-delay table](pre-batch-sequential-zero.md) | Fresh control separated index removal from later write/result batching. |
+| Explicit batching | [Comparison](batching-results.md) | 87-test stage; grouped independent CAS/results and journal appends under a sequential owner. |
+| Concurrent owner and combiners | [62-run report](concurrent-results.md) | 101-test stage; low worker counts fragmented ready-result groups and regressed relative to explicit sequential batching. |
+| Operation-limit doubling | [70-run report](coordinator-doubling/README.md) | Fixed 16 workers; limits 1–32. The new singleton actor at limit 1 did not reproduce the old driver's performance. |
+| Arrival/backlog pressure | [104-run report](load-pressure/README.md) | Singleton streamed/preloaded comparisons with larger worker pools showed workload-specific crossovers. Worker-count changes and driver protocols prevent transplanting its thresholds to the fixed-four-worker task model. |
+
+For the current status and 120-test scope, see [validation](../validation.md).
+The historical 38/87/101/116 test counts describe earlier stages, not separate
+current configurations. Timing artifacts are evidence, not performance tests
+that should run implicitly during `cargo test`.
+
+## Entry points and units
+
+| Entry point | Purpose |
+| --- | --- |
+| `cargo bench --bench task_batches` | Current multi-input task comparison. Rows identify `worker_slots`, `task_input_limit`, `coordination_operations`, source count and arrival model. |
+| `sustained` example / `sustained-mixed/run-stage.sh` | Open-loop mixed-source qualification; use a fresh artifact directory. Includes one-second metrics and final source-version/replay oracles. |
+| `cargo bench --bench backends` | Legacy singleton worker-concurrency comparison. Rows use `parallelism` for worker capacity and `coordination_parallelism` for actor operation limit. |
+| `admission_fairness_probe` example | Intentionally demonstrates the known selection defect. Successful execution confirms the bad behavior, not a fairness qualification. |
+
+Run developer commands through `nix develop --command` from the repository root.
+Use the matching report's scripts/filters, including source provenance, for a
+reproduction. Neither worker parallelism nor active coordinator operations means
+that same number of entity operations occurs inside each task: the current four-
+worker profile executes members sequentially.
+
+A change is an incoming source event; an input is a frozen entity/work-slot
+responsibility; a task is a compatible group of inputs. Logical mutations,
+applied entity CAS writes, physical CAS commits, journal records and journal
+syncs are distinct counts. SQLite commits are not filesystem fsync counters.
+Phase intervals can overlap and contain backend intervals; adding their totals
+cannot reconstruct wall time or CPU consumption.

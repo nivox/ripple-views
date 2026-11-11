@@ -7,6 +7,12 @@ Read this document first, then [the data model and recovery trace](data-model.md
 The [single-instance prototype](prototype.md) implements a bounded subset of
 these contracts. Its [decision log](prototype-decisions.md) records provisional
 implementation choices and the validation needed before extending that scope.
+The implemented profile includes durable multi-input tasks, SQLite coordination
+state, an exclusive local journal, and both a sequential coordinator and an owner
+that overlaps independent I/O operations. Checkpoint promotion, distributed
+assignment, and dynamic project/view lifecycle remain design targets. Concrete
+interfaces and limits are described in [multi-input tasks](multi-input-tasks.md),
+[concurrency](concurrency.md), and [batching](batching.md).
 
 ## Entities, relationships, and responsibilities
 
@@ -105,7 +111,31 @@ Task creation fixes the input snapshot and ends coalescing for that input, even 
 
 A task is a bounded batch of compatible inputs sharing execution ownership. Batches stay within a partition and project incarnation and share source system, work kind, and contract. Resolver inputs share a rule ID; refresh inputs share view definition/version and entity type. Bounds, subscriptions, progress, and completion remain per input. Bound input count, bytes, batch assembly time, and worker concurrency; do not wait indefinitely for a full batch.
 
-All tasks durably record creation and per-input completion. They begin **restartable**: unfinished inputs may lose intermediate execution progress and restart. Expensive or long-lived work may be **promoted** once to **checkpointed** execution, preserving authoritative progress and valid claims. The [data model](data-model.md) explains why both modes retain durable responsibility for work.
+Task batching is distinct from combining storage writes or journal appends. A
+task's membership and worker ownership survive recovery; sharing one CAS request
+or journal synchronization does not give unrelated inputs shared completion or
+an atomic commit. A successful input can settle while a sibling remains pending.
+The implemented `TaskBatch` retains its identity and remaining input identities
+through that partial progress; legacy singleton creation records remain readable.
+
+One owner serializes short transitions that reserve admission capacity, validate
+input ownership, and install committed results. Independent ingestion, discovery,
+target application, and reconciliation may perform I/O concurrently within one
+partition. Operations on the same input remain serialized, and overlapping writes
+to the same entity use authoritative reads and CAS. Ownership serialization does
+not require holding an owner lock across an entire database or journal operation.
+Every input still obeys its own target-durability, publication, completion, and
+reconciliation barriers.
+
+All tasks durably record creation and per-input completion. They begin
+**restartable**: unfinished inputs may lose intermediate execution progress and
+restart. This mode is implemented by the prototype. The broader design permits
+expensive or long-lived work to be **promoted** once to **checkpointed** execution,
+preserving authoritative progress and valid claims; that extension is not yet
+implemented. The [data model](data-model.md) explains why both modes retain
+durable responsibility for work. Scheduling fairness and performance remain
+qualification requirements; the [implementation guide](prototype.md) and
+[validation guide](validation.md) describe current behavior and known limits.
 
 ## Invariants and the rules that preserve them
 
@@ -118,7 +148,7 @@ All tasks durably record creation and per-input completion. They begin **restart
 | Coverage cannot move backward within its scope | Reconcile with `max`, and order destination updates independently of executor claims. Keep subscription/definition scopes distinct. |
 | Projects and enablement lifetimes remain isolated | Carry incarnation, subscription, and contract identities through events, frozen inputs, reconciliation, cache keys, and outputs. Never repurpose old work. |
 | Recovery cannot reinterpret historical work | Freeze inputs and contracts at task creation, preserve task/input identity across retries and promotion, and reject obsolete claims. Graph changes need a migration protocol. |
-| Only the authorized partition owner makes fresh execution decisions | Serialize local admission/transitions, reconstruct the in-flight index before serving, and apply versioned adoption boundaries during reassignment. Cross-partition demand merges remain allowed. |
+| Only the authorized partition owner makes fresh execution decisions | Serialize local reservations and transition installation, reconstruct the in-flight index before serving, and apply versioned adoption boundaries during reassignment. Independent I/O may overlap; cross-partition demand merges remain allowed. |
 | Cleanup cannot remove the last work obligation | Delete only fulfilled entity demand using lifetime/version CAS; retain needed journal history and protect snapshot selection/GC against stale owners. |
 
 These are conditional guarantees: storage, source, lifecycle, and destination contracts are part of the proof. In particular, monotonic update ordering alone does not solve deletion resurrection.
@@ -150,6 +180,11 @@ Project `shop-a`, incarnation `i1`, enables `prices` as subscription `s-price` a
 
 ## Lifecycle, bootstrap, and remaining design boundaries
 
+The lifecycle protocols in this section describe the full system. The current
+prototype opens with fixed project, subscription, graph, and contract identities
+and rejects incompatible persisted configuration. It does not implement runtime
+registration changes, bootstrap scans, retirement, or distributed reassignment.
+
 Project updates durably record desired configuration and reconciliation responsibility. Reads starting after a completed update must see it or newer state across engines. An unchanged selection is a no-op; events never implicitly register unknown/deleted projects.
 
 Enable live routing **before** a resumable bootstrap scan. The scan emits refresh work while live events remain accepted. Scan exhaustion and completion of emitted work are distinct observable facts. Bootstrap must not fabricate source change timestamps; its exact demand/coverage protocol remains open. A definition change increments `definitionVersion` and requires a new scan independent of old coverage; destination rollout/cutover is external.
@@ -160,7 +195,7 @@ Important unresolved boundaries:
 
 - **Source deletion resurrection:** a materializer deletes output when its source is confirmed absent, but deletion can remove the version information that rejects an older late write. A destination deletion-ordering protocol is still needed; subscription isolation does not solve this within an active subscription.
 - Generic metadata merge/conflict rules, payload limits, bootstrap coverage, graph/resolver migrations, definition rollout, cancellation/quiescence, and multi-reference output grouping need concrete contracts.
-- Automatic reassignment, clock margins, process-slot authorization, snapshot publication/GC, and journal ambiguity handling need implementation and race testing. Static assignment is the baseline.
+- Automatic reassignment, clock margins, process-slot authorization, and snapshot publication/GC need implementation and race testing. The exclusive local journal resolves append uncertainty by stopping and replaying; ambiguity handling across distributed owners remains to be qualified. Static assignment is the baseline.
 - Batch/promotion/lease/retry policies and distributed capacity need measurement. Local SQLite restart durability is not replicated host-loss tolerance.
 
 ## Specification lineage

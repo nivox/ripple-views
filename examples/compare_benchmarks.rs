@@ -22,12 +22,27 @@ fn integer(value: &Value, path: &str) -> Result<u64> {
 
 fn read(path: &str) -> Result<Groups> {
     let mut groups = Groups::new();
+    let mut experiment = None;
     for line in std::io::BufReader::new(std::fs::File::open(path)?).lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
         }
         let row: Value = serde_json::from_str(&line)?;
+        let identity = (
+            row["revision"].clone(),
+            row["coordinator_mode"].clone(),
+            row["coordination_parallelism"].clone(),
+        );
+        if experiment
+            .as_ref()
+            .is_some_and(|previous| previous != &identity)
+        {
+            return Err(Error::Invalid(
+                "comparison file mixes revisions, modes or operation budgets".into(),
+            ));
+        }
+        experiment = Some(identity);
         if row["workload"] != "preload-and-drain" {
             return Err(Error::Invalid(
                 "comparison requires preload-and-drain workloads".into(),
@@ -80,7 +95,7 @@ fn main() -> Result<()> {
         "Medians within each revision; latency p95 values are per-run histogram upper bounds.\n"
     );
     println!(
-        "| Backend | Products | Delay ms | Workers | Control s | Batched s | Speedup | Result wait p95: control / batched ms | Batched coord % | Mean batch | Append syncs: control / batched | CAS commits: batched |"
+        "| Backend | Products | Delay ms | Workers | Control s | Candidate s | Speedup | Result wait p95: control / candidate ms | Candidate owner % | Mean batch | Append syncs: control / candidate | CAS commits: candidate |"
     );
     println!(
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
@@ -102,11 +117,17 @@ fn main() -> Result<()> {
         let before_seconds = median(&previous, "/execution/elapsed_seconds")?;
         let after_seconds = median(current, "/execution/elapsed_seconds")?;
         let syncs = if backend == "sqlite-file+journal-file" {
-            // The unbatched control synchronizes each appended record. The
-            // after count is measured by the native file journal.
+            // Older unbatched artifacts lack counters; prefer measured counts.
             format!(
                 "{:.0} / {:.0}",
-                median(&previous, "/journal_entries")?,
+                if previous
+                    .iter()
+                    .all(|row| row.pointer("/write_metrics/journal_append_syncs").is_some())
+                {
+                    median(&previous, "/write_metrics/journal_append_syncs")?
+                } else {
+                    median(&previous, "/journal_entries")?
+                },
                 median(current, "/write_metrics/journal_append_syncs")?
             )
         } else {
@@ -123,7 +144,7 @@ fn main() -> Result<()> {
         );
     }
     println!(
-        "\nControl append-sync counts are inferred from its one-sync-per-record implementation; batched sync and CAS commit counts are measured. CAS commits exclude configuration, migration, deletion, and uncertain outcomes. Batch collection adds no intentional delay."
+        "\nAppend syncs use measured counts when present; legacy unbatched controls use their one-sync-per-record count. CAS commits exclude configuration, migration, deletion, and uncertain outcomes. Sequential owner occupancy includes I/O; concurrent owner occupancy counts only synchronous transitions, so those percentages have different meanings. Result wait ends at submission; concurrent actor queueing is included in result application."
     );
     Ok(())
 }

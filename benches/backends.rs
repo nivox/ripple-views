@@ -1,5 +1,5 @@
 //! Repeat the same workload with increasing worker capacity. Coordinator calls
-//! remain serialized; workers overlap those calls and one another.
+//! can be sequential or concurrent; preserve the mode in saved rows.
 use ripple_views::{Error, Result, scenario::*};
 use serde_json::json;
 use std::{
@@ -30,16 +30,19 @@ fn parallelism() -> Result<Vec<usize>> {
         .collect::<Result<Vec<_>>>()?;
     values.sort_unstable();
     values.dedup();
-    if values.first() != Some(&1) || values.last().is_some_and(|value| *value > 1024) {
+    if values.is_empty()
+        || values.first() == Some(&0)
+        || values.last().is_some_and(|value| *value > 1024)
+    {
         return Err(Error::Invalid(
-            "parallelism sweep must include 1 and stay within 1..=1024".into(),
+            "parallelism must stay within 1..=1024".into(),
         ));
     }
     Ok(values)
 }
 
-async fn verify(runner: &ScenarioRunner, products: usize) -> Result<()> {
-    let outputs = runner.workers.outputs().await;
+async fn verify(workers: &FixtureWorkers, products: usize) -> Result<()> {
+    let outputs = workers.outputs().await;
     if outputs.len() != products * 2 {
         return Err(Error::Invalid("benchmark output count mismatch".into()));
     }
@@ -77,7 +80,15 @@ async fn main() -> Result<()> {
     let parallelism = parallelism()?;
     let result_batch = integer("RIPPLE_BENCH_RESULT_BATCH", 16)?;
     let revision =
-        std::env::var("RIPPLE_BENCH_REVISION").unwrap_or_else(|_| "explicit-batching".into());
+        std::env::var("RIPPLE_BENCH_REVISION").unwrap_or_else(|_| "concurrent-coordinator".into());
+    let coordinator_mode =
+        std::env::var("RIPPLE_BENCH_COORDINATOR").unwrap_or_else(|_| "concurrent".into());
+    if coordinator_mode != "concurrent" && coordinator_mode != "sequential" {
+        return Err(Error::Invalid(
+            "coordinator must be sequential or concurrent".into(),
+        ));
+    }
+    let coordination_parallelism = integer("RIPPLE_BENCH_COORDINATION_PARALLELISM", 8)?;
     let delay_ms = std::env::var("RIPPLE_BENCH_WORKER_MS")
         .unwrap_or_else(|_| "10".into())
         .parse::<u64>()
@@ -115,26 +126,49 @@ async fn main() -> Result<()> {
                 let configuration = fixture.configuration.clone();
                 let changes = fixture.changes.clone();
                 let total_started = Instant::now();
-                let mut runner = ScenarioRunner::open(backend.as_ref(), fixture).await?;
-                let startup_seconds = total_started.elapsed().as_secs_f64();
-                let ingest_started = Instant::now();
-                runner.ingest(changes).await?;
-                let ingest_seconds = ingest_started.elapsed().as_secs_f64();
-                let execution = runner
-                    .run_with_options(
-                        100,
-                        RunOptions {
-                            parallelism: capacity,
-                            result_batch,
-                            max_admitted_tasks: 1024,
-                            max_steps: products.saturating_mul(32).saturating_add(1024),
-                            worker_delay: Duration::from_millis(delay_ms),
-                            ..RunOptions::default()
-                        },
-                    )
-                    .await?;
+                let run_options = RunOptions {
+                    parallelism: capacity,
+                    result_batch,
+                    max_admitted_tasks: 1024,
+                    max_steps: products.saturating_mul(32).saturating_add(1024),
+                    worker_delay: Duration::from_millis(delay_ms),
+                    ..RunOptions::default()
+                };
+                let (execution, handles, workers, startup_seconds, ingest_seconds) =
+                    if coordinator_mode == "concurrent" {
+                        let mut runner = ConcurrentScenarioRunner::open(
+                            backend.as_ref(),
+                            fixture,
+                            ripple_views::concurrent::ConcurrentOptions {
+                                max_operations: coordination_parallelism,
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                        let startup = total_started.elapsed().as_secs_f64();
+                        let ingest_started = Instant::now();
+                        runner.ingest(changes).await?;
+                        let ingest = ingest_started.elapsed().as_secs_f64();
+                        let report = runner.run_with_options(100, run_options).await?;
+                        let workers = runner.workers.clone();
+                        let handles = runner.close().await?;
+                        (report, handles, workers, startup, ingest)
+                    } else {
+                        let mut runner = ScenarioRunner::open(backend.as_ref(), fixture).await?;
+                        let startup = total_started.elapsed().as_secs_f64();
+                        let ingest_started = Instant::now();
+                        runner.ingest(changes).await?;
+                        let ingest = ingest_started.elapsed().as_secs_f64();
+                        let report = runner.run_with_options(100, run_options).await?;
+                        let handles = BackendHandles {
+                            store: runner.store.clone(),
+                            journal: runner.journal.clone(),
+                            diagnostics: runner.diagnostics.clone(),
+                        };
+                        (report, handles, runner.workers.clone(), startup, ingest)
+                    };
                 let seconds_including_ingest = total_started.elapsed().as_secs_f64();
-                verify(&runner, products).await?;
+                verify(&workers, products).await?;
                 if execution.tasks_completed != products * 4 {
                     return Err(Error::Invalid("benchmark task volume changed".into()));
                 }
@@ -142,11 +176,11 @@ async fn main() -> Result<()> {
                     baseline = Some(execution.elapsed_seconds);
                 }
                 let speedup = baseline.map(|seconds| seconds / execution.elapsed_seconds);
-                let journal_entries = runner.journal.len().await?;
+                let journal_entries = handles.journal.len().await?;
                 if journal_entries != products as u64 * 12 + 1 {
                     return Err(Error::Invalid("benchmark journal volume changed".into()));
                 }
-                let write_metrics = if let Some(diagnostics) = &runner.diagnostics {
+                let write_metrics = if let Some(diagnostics) = &handles.diagnostics {
                     Some(diagnostics.write_metrics().await?)
                 } else {
                     None
@@ -154,26 +188,22 @@ async fn main() -> Result<()> {
                 let mut records = 0;
                 let mut cursor = None;
                 loop {
-                    let states = runner.store.scan(cursor.as_deref(), 256).await?;
+                    let states = handles.store.scan(cursor.as_deref(), 256).await?;
                     if states.is_empty() {
                         break;
                     }
                     records += states.len();
                     cursor = states.last().map(|state| state.entity.key());
                 }
-                let handles = BackendHandles {
-                    store: runner.store.clone(),
-                    journal: runner.journal.clone(),
-                    diagnostics: None,
-                };
-                drop(runner);
+                let BackendHandles {
+                    store,
+                    journal,
+                    diagnostics,
+                } = handles;
+                drop(diagnostics);
                 let replay_started = Instant::now();
-                let reopened = ripple_views::Engine::open(
-                    handles.store,
-                    handles.journal,
-                    configuration.clone(),
-                )
-                .await?;
+                let reopened =
+                    ripple_views::Engine::open(store, journal, configuration.clone()).await?;
                 let engine_replay_seconds = replay_started.elapsed().as_secs_f64();
                 drop(reopened);
                 let file_restart_seconds = if profile == "file" {
@@ -188,7 +218,8 @@ async fn main() -> Result<()> {
                     None
                 };
                 let row = json!({"backend": backend.name(), "repetition": repetition,
-                    "revision": revision, "result_batch_limit": result_batch,
+                    "revision": revision, "coordinator_mode":coordinator_mode,
+                    "coordination_parallelism":coordination_parallelism, "result_batch_limit": result_batch,
                     "parallelism": capacity, "worker_delay_ms": delay_ms,
                     "workload": "preload-and-drain", "source_changes": products,
                     "outputs": products * 2, "startup_seconds": startup_seconds,

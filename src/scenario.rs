@@ -22,7 +22,13 @@ use std::{
 };
 use tokio::{sync::Mutex, task::JoinSet};
 
+mod batch_driver;
+mod concurrent_driver;
 mod metrics;
+pub use batch_driver::{
+    BATCH_WORKERS, BatchCoordinatorMode, BatchRunOptions, BatchRunReport, BatchScenarioRunner,
+};
+pub use concurrent_driver::ConcurrentScenarioRunner;
 use metrics::Timings;
 pub use metrics::{LatencySummary, RunReport};
 
@@ -551,6 +557,7 @@ impl ScenarioRunner {
     ) -> Result<RunReport> {
         let started = Instant::now();
         let mut report = RunReport {
+            coordinator_mode: "sequential".into(),
             parallelism: options.parallelism,
             result_batch_limit: options.result_batch,
             ..RunReport::default()

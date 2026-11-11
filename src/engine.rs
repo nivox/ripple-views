@@ -95,22 +95,42 @@ struct PreparedResult {
 }
 
 #[derive(Clone)]
-struct Execution {
-    task: Task,
-    continuation: Option<String>,
-    outcome: Option<Outcome>,
+pub(crate) struct Execution {
+    pub(crate) task: Task,
+    pub(crate) continuation: Option<String>,
+    pub(crate) outcome: Option<Outcome>,
+    pub(crate) batch_id: String,
+    pub(crate) input_index: usize,
 }
 
 pub struct Engine {
     store: Arc<dyn CoordinationStore>,
     journal: Arc<dyn Journal>,
     configuration: Configuration,
-    executions: BTreeMap<String, Execution>,
-    discovery_cursor: Option<String>,
-    poisoned: bool,
+    pub(crate) executions: BTreeMap<String, Execution>,
+    pub(crate) discovery_cursor: Option<String>,
+    pub(crate) poisoned: bool,
+    pub(crate) fence: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Engine {
+    pub(crate) fn fragment(&self, executions: BTreeMap<String, Execution>) -> Self {
+        Self {
+            store: self.store.clone(),
+            journal: self.journal.clone(),
+            configuration: self.configuration.clone(),
+            executions,
+            discovery_cursor: self.discovery_cursor.clone(),
+            poisoned: self.poisoned,
+            fence: self.fence.clone(),
+        }
+    }
+
+    pub(crate) async fn pending_exists(&self) -> Result<bool> {
+        self.ready()?;
+        Ok(!self.store.scan_pending(None, 1).await?.is_empty())
+    }
+
     /// Validate pairing/configuration, rebuild in-flight slots, and settle
     /// journaled outcomes before admitting or dispatching any fresh work.
     pub async fn open(
@@ -128,6 +148,7 @@ impl Engine {
             executions: BTreeMap::new(),
             discovery_cursor: None,
             poisoned: false,
+            fence: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         if journal_len == 0 {
             engine
@@ -166,6 +187,10 @@ impl Engine {
                         JournalEvent::TaskCreated(task) => {
                             engine.validate_task(&task)?;
                             if engine.executions.contains_key(&task.id)
+                                || engine
+                                    .executions
+                                    .values()
+                                    .any(|execution| execution.batch_id == task.id)
                                 || engine.executions.len() >= MAX_ACTIVE_TASKS
                                 || engine.slot_in_flight(
                                     &task.entity,
@@ -180,11 +205,50 @@ impl Engine {
                             engine.executions.insert(
                                 task.id.clone(),
                                 Execution {
+                                    batch_id: task.id.clone(),
+                                    input_index: 0,
                                     task,
                                     continuation: None,
                                     outcome: None,
                                 },
                             );
+                        }
+                        JournalEvent::TaskBatchCreated(batch) => {
+                            engine.validate_batch(&batch)?;
+                            if engine
+                                .executions
+                                .values()
+                                .any(|execution| execution.batch_id == batch.id)
+                                || engine.executions.len().saturating_add(batch.inputs.len())
+                                    > MAX_ACTIVE_TASKS
+                            {
+                                return invalid(
+                                    "duplicate active task batch or recovered input capacity exceeded",
+                                );
+                            }
+                            for (input_index, task) in batch.inputs.into_iter().enumerate() {
+                                if engine.executions.contains_key(&task.id)
+                                    || engine.slot_in_flight(
+                                        &task.entity,
+                                        &task.record_lifetime,
+                                        &task.kind,
+                                    )
+                                {
+                                    return invalid(
+                                        "duplicate input identity or occupied batch input slot",
+                                    );
+                                }
+                                engine.executions.insert(
+                                    task.id.clone(),
+                                    Execution {
+                                        task,
+                                        continuation: None,
+                                        outcome: None,
+                                        batch_id: batch.id.clone(),
+                                        input_index,
+                                    },
+                                );
+                            }
                         }
                         JournalEvent::InputCompleted { task_id, outcome } => {
                             let execution =
@@ -234,6 +298,39 @@ impl Engine {
     pub async fn schedule(&mut self, now: Timestamp, limit: usize) -> Result<Vec<Task>> {
         self.ready()?;
         self.reconcile().await?;
+        self.discover_and_admit(now, limit).await
+    }
+
+    // Concurrent admission has an exclusive discovery reservation. Its snapshot
+    // contains every occupied slot; reconciliation belongs to disjoint jobs.
+    pub(crate) async fn discover_and_admit(
+        &mut self,
+        now: Timestamp,
+        limit: usize,
+    ) -> Result<Vec<Task>> {
+        let tasks = self.discover_candidates(now, limit).await?;
+        for entries in journal_batches(tasks.iter().cloned().map(JournalEvent::TaskCreated))? {
+            self.append_entries(&entries).await?;
+            for entry in entries {
+                if let JournalEvent::TaskCreated(task) = entry.event {
+                    self.executions.insert(
+                        task.id.clone(),
+                        Execution {
+                            batch_id: task.id.clone(),
+                            input_index: 0,
+                            task,
+                            continuation: None,
+                            outcome: None,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(tasks)
+    }
+
+    async fn discover_candidates(&mut self, now: Timestamp, limit: usize) -> Result<Vec<Task>> {
+        self.ready()?;
         let capacity = limit.min(MAX_ACTIVE_TASKS.saturating_sub(self.executions.len()));
         if capacity == 0 {
             return Ok(Vec::new());
@@ -257,6 +354,7 @@ impl Engine {
                 self.discovery_cursor = Some(candidate.entity.key());
                 continue;
             };
+            self.ready()?;
             let project = self.project(&state.entity)?.clone();
             let mut kinds = Vec::new();
             for rule in &self.configuration.rules {
@@ -324,24 +422,138 @@ impl Engine {
                 break;
             }
         }
-        for entries in journal_batches(tasks.iter().cloned().map(JournalEvent::TaskCreated))? {
+        Ok(tasks)
+    }
+
+    /// Admit only currently ready compatible inputs, with no batch-fill timer.
+    pub async fn schedule_batches(
+        &mut self,
+        now: Timestamp,
+        max_batches: usize,
+        max_inputs: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<TaskBatch>> {
+        self.ready()?;
+        self.reconcile().await?;
+        self.discover_and_admit_batches(now, max_batches, max_inputs, max_bytes)
+            .await
+    }
+
+    pub(crate) async fn discover_and_admit_batches(
+        &mut self,
+        now: Timestamp,
+        max_batches: usize,
+        max_inputs: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<TaskBatch>> {
+        validate_batch_limits(max_batches, max_inputs, max_bytes)?;
+        if max_batches == 0 {
+            return Ok(Vec::new());
+        }
+        // Bounded lookahead crosses compatibility classes; alternating ready
+        // kinds must not halve a batch when only one worker slot is free.
+        let limit = MAX_ACTIVE_TASKS.saturating_sub(self.executions.len());
+        let candidates = self.discover_candidates(now, limit).await?;
+        let durable_budget = MAX_JOURNAL_BATCH_BYTES.saturating_sub(task_batch_envelope_bytes()?);
+        let mut batches = Vec::<TaskBatch>::new();
+        let mut sizes = Vec::<usize>::new();
+        for task in candidates {
+            let input_bytes = serde_json::to_vec(&task)?.len();
+            let mut chosen = None;
+            for (index, batch) in batches.iter().enumerate() {
+                let next_size = sizes[index]
+                    .saturating_add(input_bytes)
+                    .saturating_add(usize::from(!batch.inputs.is_empty()));
+                if batch.inputs.len() < max_inputs
+                    && compatible_inputs(&batch.inputs[0], &task)
+                    && next_size <= max_bytes
+                    && next_size <= durable_budget
+                {
+                    chosen = Some(index);
+                    break;
+                }
+            }
+            if let Some(index) = chosen {
+                sizes[index] += input_bytes + usize::from(!batches[index].inputs.is_empty());
+                batches[index].inputs.push(task);
+            } else if batches.len() < max_batches {
+                let mut batch = TaskBatch {
+                    id: Uuid::new_v4().to_string(),
+                    inputs: Vec::new(),
+                };
+                let size = serde_json::to_vec(&batch)?
+                    .len()
+                    .saturating_add(input_bytes);
+                if size > max_bytes || size > durable_budget {
+                    return invalid("one frozen task input cannot fit the batch byte limit");
+                }
+                batch.inputs.push(task);
+                sizes.push(size);
+                batches.push(batch);
+            }
+        }
+        for entries in journal_batches(batches.iter().cloned().map(JournalEvent::TaskBatchCreated))?
+        {
             self.append_entries(&entries).await?;
-            // No await between the durability acknowledgement and installing
-            // every transition it covers. A cancelled later chunk is fail-stop.
             for entry in entries {
-                if let JournalEvent::TaskCreated(task) = entry.event {
-                    self.executions.insert(
-                        task.id.clone(),
-                        Execution {
-                            task,
-                            continuation: None,
-                            outcome: None,
-                        },
-                    );
+                if let JournalEvent::TaskBatchCreated(batch) = entry.event {
+                    for (input_index, task) in batch.inputs.into_iter().enumerate() {
+                        self.executions.insert(
+                            task.id.clone(),
+                            Execution {
+                                task,
+                                continuation: None,
+                                outcome: None,
+                                batch_id: batch.id.clone(),
+                                input_index,
+                            },
+                        );
+                    }
                 }
             }
         }
-        Ok(tasks)
+        Ok(batches)
+    }
+
+    pub fn batches(&self) -> Vec<TaskBatch> {
+        if self.ready().is_err() {
+            return Vec::new();
+        }
+        let mut groups = BTreeMap::<String, Vec<&Execution>>::new();
+        for execution in self
+            .executions
+            .values()
+            .filter(|execution| execution.outcome.is_none())
+        {
+            groups
+                .entry(execution.batch_id.clone())
+                .or_default()
+                .push(execution);
+        }
+        groups
+            .into_iter()
+            .map(|(id, mut executions)| {
+                executions.sort_by_key(|execution| execution.input_index);
+                TaskBatch {
+                    id,
+                    inputs: executions
+                        .into_iter()
+                        .map(|execution| execution.task.clone())
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    pub fn active_batch_count(&self) -> usize {
+        self.active_batch_ids().len()
+    }
+
+    pub(crate) fn active_batch_ids(&self) -> BTreeSet<String> {
+        self.executions
+            .values()
+            .map(|execution| execution.batch_id.clone())
+            .collect()
     }
 
     /// Unfinished inputs only; journaled outcomes awaiting reconciliation are
@@ -540,6 +752,7 @@ impl Engine {
         }
         self.apply_target_phase(phase, &mut failures, retry_unknown)
             .await?;
+        self.ready()?;
         let mut completions = Vec::new();
         for (input, result) in results.iter().enumerate() {
             if failures[input].is_some() || prepared[input].already_completed {
@@ -713,6 +926,7 @@ impl Engine {
             .map(|_| MutationStatus::Pending(None))
             .collect();
         for _ in 0..MUTATION_ATTEMPTS {
+            self.ready()?;
             let mut writes = Vec::new();
             let mut indices = Vec::new();
             let mut bytes = 0usize;
@@ -727,6 +941,7 @@ impl Engine {
                         continue;
                     }
                 };
+                self.ready()?;
                 let write = match self.build_mutation(group, previous) {
                     Ok(Some(write)) => write,
                     Ok(None) => {
@@ -789,7 +1004,9 @@ impl Engine {
         if writes.is_empty() {
             return Ok(());
         }
+        self.ready()?;
         let outcomes = self.store.compare_and_set_batch(writes).await;
+        self.ready()?;
         if outcomes.len() != writes.len() {
             return invalid("backend returned the wrong number of CAS outcomes");
         }
@@ -881,16 +1098,26 @@ impl Engine {
         // Cancellation or an ambiguous append must not permit fresh decisions
         // against a journal prefix which this process has not reconstructed.
         self.poisoned = true;
-        let positions = self.journal.append_batch(entries).await?;
+        let positions = match self.journal.append_batch(entries).await {
+            Ok(positions) => positions,
+            Err(error) => {
+                self.fence.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Err(error);
+            }
+        };
         if positions.len() != entries.len() || positions.windows(2).any(|pair| pair[0] >= pair[1]) {
+            self.fence.store(true, std::sync::atomic::Ordering::SeqCst);
             return invalid("journal returned invalid batch positions; reopen required");
+        }
+        if self.fence.load(std::sync::atomic::Ordering::SeqCst) {
+            return invalid("another journal operation failed; reopen required");
         }
         self.poisoned = false;
         Ok(())
     }
 
-    fn ready(&self) -> Result<()> {
-        if self.poisoned {
+    pub(crate) fn ready(&self) -> Result<()> {
+        if self.poisoned || self.fence.load(std::sync::atomic::Ordering::SeqCst) {
             invalid("engine requires reopen after interrupted or failed journal append")
         } else {
             Ok(())
@@ -961,6 +1188,31 @@ impl Engine {
         Ok(())
     }
 
+    fn validate_batch(&self, batch: &TaskBatch) -> Result<()> {
+        if batch.id.is_empty()
+            || batch.inputs.is_empty()
+            || batch.inputs.len() > MAX_CAS_BATCH_ITEMS
+        {
+            return invalid("invalid frozen task batch identity or membership");
+        }
+        let mut ids = BTreeSet::new();
+        let mut slots = BTreeSet::new();
+        for input in &batch.inputs {
+            self.validate_task(input)?;
+            if !ids.insert(&input.id) || !compatible_inputs(&batch.inputs[0], input) {
+                return invalid("task batch has duplicate inputs or incompatible contracts");
+            }
+            let slot = match &input.kind {
+                WorkKind::Resolve { rule, .. } => format!("resolve:{}", rule.id),
+                WorkKind::Refresh { subscription } => format!("refresh:{}", subscription.id),
+            };
+            if !slots.insert((&input.entity, &input.record_lifetime, slot)) {
+                return invalid("task batch repeats an entity work slot");
+            }
+        }
+        Ok(())
+    }
+
     async fn merge_demand(
         &self,
         entity: &EntityRef,
@@ -970,7 +1222,9 @@ impl Engine {
     ) -> Result<()> {
         validate_metadata(metadata)?;
         loop {
+            self.ready()?;
             let previous = self.store.get(entity).await?;
+            self.ready()?;
             let mut state = previous.clone().unwrap_or_else(|| new_state(entity));
             self.merge_into(&mut state, bounds, metadata, captured_subscriptions)?;
             if previous.as_ref() == Some(&state) || (previous.is_none() && !state.has_pending()) {
@@ -1169,6 +1423,57 @@ fn journal_batches(
         batches.push(batch);
     }
     Ok(batches)
+}
+
+fn task_batch_envelope_bytes() -> Result<usize> {
+    let batch = TaskBatch {
+        id: Uuid::nil().to_string(),
+        inputs: Vec::new(),
+    };
+    let body_bytes = serde_json::to_vec(&batch)?.len();
+    let entry = JournalEntry {
+        id: Uuid::nil().to_string(),
+        event: JournalEvent::TaskBatchCreated(batch),
+    };
+    Ok(serde_json::to_vec(&entry)?.len() - body_bytes)
+}
+
+pub(crate) fn validate_batch_limits(
+    max_batches: usize,
+    max_inputs: usize,
+    max_bytes: usize,
+) -> Result<()> {
+    if max_batches > MAX_ACTIVE_TASKS
+        || max_inputs == 0
+        || max_inputs > MAX_CAS_BATCH_ITEMS
+        || max_bytes == 0
+        || max_bytes > MAX_JOURNAL_BATCH_BYTES
+    {
+        return invalid("batch limits require max_batches<=1024, inputs1..=256 and bytes1..=8MiB");
+    }
+    Ok(())
+}
+
+fn compatible_inputs(left: &Task, right: &Task) -> bool {
+    if left.entity.project_id != right.entity.project_id
+        || left.entity.incarnation_id != right.entity.incarnation_id
+        || left.entity.source_system != right.entity.source_system
+        || left.entity.entity_type != right.entity.entity_type
+    {
+        return false;
+    }
+    match (&left.kind, &right.kind) {
+        (WorkKind::Resolve { rule: left, .. }, WorkKind::Resolve { rule: right, .. }) => {
+            left == right
+        }
+        (
+            WorkKind::Refresh { subscription: left },
+            WorkKind::Refresh {
+                subscription: right,
+            },
+        ) => left == right,
+        _ => false,
+    }
 }
 
 fn same_slot(left: &WorkKind, right: &WorkKind) -> bool {

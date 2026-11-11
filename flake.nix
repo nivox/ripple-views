@@ -27,6 +27,7 @@
               clippy
               rust-analyzer
               pkg-config
+              jq
               stdenv.cc
             ];
 

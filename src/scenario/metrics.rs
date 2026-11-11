@@ -92,6 +92,12 @@ pub struct LatencySummary {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct RunReport {
+    /// Concurrent occupancy excludes awaited I/O; sequential occupancy includes it.
+    pub coordinator_mode: String,
+    /// Sum of overlapping coordination operation durations, including I/O.
+    pub coordination_operation_seconds: f64,
+    pub peak_coordination_operations: usize,
+    pub coordination_queue_wait_seconds: f64,
     /// Coordinator loop iterations, not source-time ticks.
     pub rounds: usize,
     pub parallelism: usize,
@@ -107,7 +113,7 @@ pub struct RunReport {
     pub average_result_batch_size: f64,
     pub amortized_result_apply_ms: f64,
     pub elapsed_seconds: f64,
-    /// Includes awaited backend I/O and excludes waiting for worker results.
+    /// Sequential: includes backend I/O. Concurrent: synchronous owner work only.
     pub coordination_busy_seconds: f64,
     pub coordinator_occupancy: f64,
     pub peak_worker_concurrency: usize,
@@ -131,7 +137,7 @@ pub struct RunReport {
     /// Per-invocation settlement after application begins. Inputs in a shared
     /// batch overlap; do not add these totals to obtain coordinator busy time.
     pub result_apply: LatencySummary,
-    /// Actual serialized batch-call durations, including deferred attempts.
+    /// Batch-call durations, including deferred attempts. Concurrent calls overlap.
     pub result_batch_apply: LatencySummary,
     /// First observation after task admission -> final durable reconciliation.
     pub task_lifetime: LatencySummary,

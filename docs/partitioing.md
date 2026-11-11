@@ -4,6 +4,13 @@ Stable source partitions distribute scheduling and execution coordination among 
 
 This document complements [the design](design.md) and [the data model](data-model.md), consolidating the partition protocols in [engine-spec.md](../specs/engine-spec.md), [design-spec.md](../specs/design-spec.md), [storage-requirements.md](../specs/storage-requirements.md), and [price-flow-example.md](../specs/price-flow-example.md). Static assignment with full-stop reassignment is the initial profile. Cooperative versioned reassignment is the selected extension; its exact activation, timing, and maintenance protocols still require qualification.
 
+The implemented [single-instance profile](prototype.md) has one logical partition
+and an exclusive local journal. It supports bounded concurrent I/O under one
+owner, but it does not implement the assignment records, adoption markers,
+distributed claims, or reassignment protocol described below. Those sections
+remain full-system design contracts. See [concurrency](concurrency.md) and
+[multi-input tasks](multi-input-tasks.md) for current local behavior.
+
 ## Placement and load sharing
 
 A deterministic function maps full entity identity—including project incarnation and source namespace—to a stable logical `partitionId`. The partition count/hash does not change merely because engines join or leave. Changing that function or partition count requires a separate migration protocol.
@@ -16,9 +23,29 @@ engine-a: partitions A, B
 engine-b: partitions C, D
 ```
 
-Within an owned partition, the runtime serializes task admission, claims, responses, promotion, and reconciliation. It rebuilds its task map and in-flight index from the journal before serving. Batches never cross partitions or project incarnations; inputs within a batch still finish independently. Parallelism comes from independent partitions and bounded workers, not a global task order.
+Within an owned partition, the runtime serializes the short ownership transitions
+for admission reservations, claims, response acceptance, promotion, and committed
+state installation. It reserves admission capacity or affected input ownership
+before releasing independent operations to perform I/O, then validates and
+installs their outcomes. Ingestion, target application, and reconciliation for
+independent inputs may therefore
+overlap within the same partition. Entity CAS resolves shared-record conflicts;
+the journal establishes append order. Operations on one input and its durability
+barriers remain ordered. An owner mutex spanning an entire storage operation is
+not required.
+
+The owner rebuilds its task map and in-flight index from the journal before
+serving. Batches never cross partitions or project incarnations; their membership
+and identities survive partial completion and restart, while inputs finish
+independently. Parallelism comes from bounded workers and independent I/O within
+an owner as well as from independent partitions. There is no required global
+task-completion order.
 
 Work fairness accounts for inputs and their cost rather than only batch count. Scheduling prioritizes deadlines while maintaining project fairness. Impact resolution and view refresh have separate capacity controls. The specs do not yet choose a load metric, placement optimizer, autoscaling threshold, or hot-partition splitting protocol.
+These are policy requirements, not a claim that the prototype's admission policy
+has qualified fairness or sustained capacity; current behavior and validation
+boundaries belong in the [implementation guide](prototype.md) and
+[validation guide](validation.md).
 
 ## Crossing a partition boundary
 
@@ -26,7 +53,12 @@ Suppose Price `p1` belongs to A, Variant `v1` to B, and Product `product1` to C.
 
 A waits for **durable target demand**, not for B's execution. Any authorized engine may perform such cross-partition merges using ordinary entity CAS. The target owner can be temporarily offline, and lost notifications do not lose work. No internal broker, cross-partition journal order, or atomic transaction across the source task and target records is needed: target durability precedes source continuation/completion, so a crash repeats work rather than skipping targets.
 
-All execution operations—claim, renew, answer, and checkpointed responses—route to the current owner of the task's partition. Worker messages identify partition, task, input, and claim as applicable; an engine address is not a stable task identity. External executor processes need not stop when scheduling ownership moves.
+All execution operations—claim, renew, answer, and checkpointed responses—route
+to the current owner of the task's partition. Worker messages identify partition,
+task batch, input, and claim as applicable; an engine address is not a stable task
+identity. A batch ID does not replace per-input identity or turn a sibling's
+success into coverage for the whole batch. External executor processes need not
+stop when scheduling ownership moves.
 
 ## Assignment authority and adoption
 
@@ -61,19 +93,31 @@ Expiry cannot retract network requests or disk operations already in flight. Cor
 
 ## Journal order defines authoritative history
 
-Each partition journal provides a total physical append order. Every entry has its assignment version and process incarnation. The physical log may contain late old-owner entries that do not affect authoritative execution state.
+For distributed reassignment, each partition journal provides a total physical
+append order and every entry carries its assignment version and process
+incarnation. The physical log may contain late old-owner entries that do not
+affect authoritative execution state. The current exclusive-writer local profile
+does not yet encode these generations; it prevents another live owner from
+opening its journal and reconstructs state before serving after restart.
 
 Replay follows these rules:
 
 1. Restore a qualified snapshot and its physical position and active adoption identity, or start from an authorized initial marker.
 2. For a newer `PartitionAdopted`, validate assignment authorization and unique process ownership, then advance the active version. Reset unfinished restartable execution to fresh-claim recovery; preserve authoritative checkpointed state and still-valid claims.
 3. An equal-version marker is valid only as an idempotent repeat of the same adoption identity. Conflicting ownership is an error. Older markers never move replay backward.
-4. Apply valid task transitions for the active version, deduplicating entry identity. Ignore lower-version task entries after adoption.
+4. Apply valid task transitions for the active version under the backend's qualified entry-identity and append-retry contract. A backend that permits duplicate physical copies of a transition must keep their logical effect idempotent. Ignore lower-version task entries after adoption.
 5. A higher-version task entry without its adoption marker is a protocol error; stop recovery rather than guessing authority.
 
 Do not discard all history except the latest version. Valid entries **before** a later adoption marker still establish tasks, outcomes, progress, and claims.
 
 The new owner appends its marker before serving and replays through it, capturing any old entries ordered ahead of it. A racing append must be ordered before the marker and visible in that prefix or after it. It cannot appear retroactively at a position already consumed. The journal must safely serialize overlapping appends, but need not reject stale writers or perform an ownership-conditioned append.
+
+The exclusive local implementation generates unique transition IDs and never
+blindly retries an ambiguous append. It fences all operation fragments sharing
+that stream and reopens through the surviving sequential prefix. This profile
+needs no historical entry-ID lookup or deduplication index; it does not qualify
+the stale-owner and adoption races above. Group commit still preserves independent
+complete records, and a failed append batch can leave a valid prefix.
 
 ## Cluster invariants and enforcing rules
 
@@ -133,7 +177,16 @@ Finally, an old entity reconciliation CAS may arrive after position 101. If its 
 
 ## Recovery and maintenance across owners
 
-Before accepting answers or dispatching work, reconstruct all tasks and in-flight slots through the adoption marker. Restore checkpointed accepted pages, retries, and valid claims; restart unfinished restartable inputs; reconcile surviving outcomes before releasing their slots. Do not recover only the last active worker or only tasks visible in an entity index.
+Before accepting answers or dispatching work under the distributed protocol,
+reconstruct all tasks and in-flight slots through the adoption marker. Restore
+checkpointed accepted pages, retries, and valid claims; restart unfinished
+restartable inputs; reconcile surviving outcomes before releasing their slots.
+Restore batch ownership and frozen input identities, including batches with
+settled siblings and remaining live obligations. Do not recover only the last
+active worker or only tasks visible in an entity index. The implemented local
+profile performs bounded sequential replay without adoption, snapshots, or
+checkpointed progress; journaled unresolved outcomes remain undispatchable and
+retain their slots until settlement.
 
 Snapshots include physical journal position and active assignment/adoption identity as well as unfinished tasks, durable progress/claims, unreconciled outcomes, and reconciliation position. A late old snapshot upload cannot become current merely because it arrived last. Immutable uploads need a qualified publication/selection protocol; garbage collection additionally needs authorization to prove no needed history is deleted. Defer truncation until that protocol exists.
 
@@ -146,10 +199,15 @@ A worker acknowledgment may mean memory receipt, a durable append under the resp
 - Journals offer ordered durable complete records and consistent prefix replay even with overlapping stale writes. Ambiguous append outcomes are resolved explicitly.
 - Dynamic configuration uses authoritative reads/CAS, unique process-slot authorization, a recoverable coordinator, and qualified release/expiry/activation rules. Polling alone cannot exclude duplicate processes.
 - Clock/freshness bounds and maximum renewal behavior are specified and tested. Source timestamp assumptions alone do not establish lease/control safety.
-- Owners serialize local transitions, stop fresh decisions on authority loss, and do not reissue conflicting entity mutations without renewed authority.
+- Owners serialize local reservations and transition installation while independent I/O may overlap, stop fresh decisions on authority loss, and do not reissue conflicting entity mutations without renewed authority.
 - Source propagation completeness, immutable references, deletion routing, destination ordering, and lifecycle isolation satisfy [the design assumptions](design.md#source-and-operational-assumptions).
 - Work eventually receives capacity and storage/source services recover. No protocol promises bounded completion during permanent failure or overload.
 
 For the initial static profile, validate assignment uniqueness and prevent duplicate processes operationally. Reassignment stops old engines, resolves outstanding writes or applies the versioned late-write rules, publishes a newer assignment, and restarts with access to the journals. Executors may continue, but restartable claims will not survive owner loss.
+The current prototype is narrower: configuration and journal/database pairing are
+fixed, the file journal supplies local process exclusion, and no assignment
+version or moving-owner protocol is implemented. Reopening that local stream
+after process loss is supported; it must not be presented as implemented
+distributed reassignment or host-loss tolerance.
 
 Before enabling automatic cooperative reassignment, qualify delayed/stale control reads, expiry and clock margins, duplicate process claims, restart during transition, coordinator failure, late journal entries on either side of markers, preserved claim expiry, stale entity CAS, and stale snapshot/GC attempts. The specs select the semantics above; they do not yet provide the complete race-tested control-plane implementation or a capacity-certified distributed backend.

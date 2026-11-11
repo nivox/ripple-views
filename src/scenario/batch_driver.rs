@@ -1,0 +1,548 @@
+//! Four worker task slots; each batch executes entity callbacks sequentially.
+use super::*;
+use crate::{
+    batching::{BatchedJournal, BatchedStore},
+    concurrent::{ConcurrentCoordinator, ConcurrentOptions, CoordinatorHandle},
+    engine::{ApplyResult, TaskResult},
+};
+use std::sync::atomic::AtomicU64;
+
+pub const BATCH_WORKERS: usize = 4;
+#[derive(Clone, Debug)]
+pub enum BatchCoordinatorMode {
+    Sequential,
+    Concurrent { operations: usize },
+}
+#[derive(Clone, Debug)]
+pub struct BatchRunOptions {
+    pub max_inputs_per_task: usize,
+    pub max_task_bytes: usize,
+    pub max_steps: usize,
+}
+impl Default for BatchRunOptions {
+    fn default() -> Self {
+        Self {
+            max_inputs_per_task: 32,
+            max_task_bytes: 1024 * 1024,
+            max_steps: 100_000,
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct BatchRunReport {
+    pub completed_inputs: usize,
+    pub admitted_inputs: usize,
+    pub admitted_batches: usize,
+    pub completed_batches: usize,
+    pub batch_input_histogram: BTreeMap<usize, usize>,
+    pub max_batch_inputs: usize,
+    pub worker_peak: usize,
+    pub entity_execution_peak: usize,
+    pub worker_callback_seconds: f64,
+    pub result_application_calls: u64,
+    pub result_application_seconds: f64,
+    pub admission_seconds: f64,
+    pub creation_calls: usize,
+    pub elapsed_seconds: f64,
+    pub ingestion_seconds: f64,
+    pub ingestion_queue_seconds: f64,
+    pub ingested_changes: usize,
+}
+#[derive(Default)]
+struct BatchStats {
+    callbacks: AtomicU64,
+    apply: AtomicU64,
+    apply_calls: AtomicU64,
+    ingestion: AtomicU64,
+    ingestion_queue: AtomicU64,
+    ingested: AtomicUsize,
+    entities: WorkerStats,
+    workers: WorkerStats,
+}
+fn nanos(duration: Duration) -> u64 {
+    duration.as_nanos().min(u64::MAX as u128) as u64
+}
+#[derive(Clone)]
+enum Control {
+    Sequential(Arc<Mutex<Engine>>),
+    Concurrent(CoordinatorHandle),
+}
+struct View {
+    batches: Vec<TaskBatch>,
+    live: BTreeSet<String>,
+    cursors: BTreeMap<String, Option<String>>,
+}
+impl Control {
+    async fn ingest(&self, change: Change, stats: &BatchStats) -> Result<()> {
+        let start = Instant::now();
+        match self {
+            Self::Sequential(engine) => {
+                let mut engine = engine.lock().await;
+                stats
+                    .ingestion_queue
+                    .fetch_add(nanos(start.elapsed()), Ordering::Relaxed);
+                engine.ingest(change).await?;
+            }
+            Self::Concurrent(handle) => handle.ingest(change).await?,
+        }
+        stats
+            .ingestion
+            .fetch_add(nanos(start.elapsed()), Ordering::Relaxed);
+        stats.ingested.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    async fn schedule(&self, options: &BatchRunOptions, slots: usize) -> Result<Vec<TaskBatch>> {
+        match self {
+            Self::Sequential(engine) => {
+                engine
+                    .lock()
+                    .await
+                    .schedule_batches(
+                        100,
+                        slots,
+                        options.max_inputs_per_task,
+                        options.max_task_bytes,
+                    )
+                    .await
+            }
+            Self::Concurrent(handle) => {
+                handle
+                    .schedule_batches(
+                        100,
+                        slots,
+                        options.max_inputs_per_task,
+                        options.max_task_bytes,
+                    )
+                    .await
+            }
+        }
+    }
+    async fn view(&self) -> Result<View> {
+        match self {
+            Self::Sequential(engine) => {
+                let engine = engine.lock().await;
+                let tasks = engine.tasks();
+                Ok(View {
+                    batches: engine.batches(),
+                    live: engine.executions.keys().cloned().collect(),
+                    cursors: tasks
+                        .iter()
+                        .map(|t| (t.id.clone(), engine.continuation(&t.id)))
+                        .collect(),
+                })
+            }
+            Self::Concurrent(handle) => {
+                let snapshot = handle.snapshot().await?;
+                if snapshot.poisoned {
+                    return Err(Error::Backend("coordinator requires reopen".into()));
+                }
+                Ok(View {
+                    batches: snapshot.batches,
+                    live: snapshot.active_task_ids,
+                    cursors: snapshot
+                        .tasks
+                        .into_iter()
+                        .map(|t| (t.task.id, t.continuation))
+                        .collect(),
+                })
+            }
+        }
+    }
+    async fn apply(&self, inputs: Vec<TaskResult>) -> Result<Vec<ApplyResult>> {
+        match self {
+            Self::Sequential(engine) => engine.lock().await.apply_results(&inputs).await,
+            Self::Concurrent(handle) => handle.apply_results(inputs).await,
+        }
+    }
+    async fn idle(&self) -> Result<bool> {
+        match self {
+            Self::Sequential(engine) => engine.lock().await.is_idle().await,
+            Self::Concurrent(handle) => {
+                handle.reconcile().await?;
+                handle.is_idle().await
+            }
+        }
+    }
+}
+
+pub struct BatchScenarioRunner {
+    control: Control,
+    owner: Option<ConcurrentCoordinator>,
+    store_writer: Option<BatchedStore>,
+    journal_writer: Option<BatchedJournal>,
+    pub store: Arc<dyn CoordinationStore>,
+    pub journal: Arc<dyn Journal>,
+    pub workers: Arc<FixtureWorkers>,
+    pub diagnostics: Option<Arc<dyn BackendDiagnostics>>,
+}
+impl BatchScenarioRunner {
+    pub async fn open(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+        mode: BatchCoordinatorMode,
+    ) -> Result<Self> {
+        let handles = backend.open().await?;
+        let (control, owner, store_writer, journal_writer) = match mode {
+            BatchCoordinatorMode::Sequential => (
+                Control::Sequential(Arc::new(Mutex::new(
+                    Engine::open(
+                        handles.store.clone(),
+                        handles.journal.clone(),
+                        scenario.configuration.clone(),
+                    )
+                    .await?,
+                ))),
+                None,
+                None,
+                None,
+            ),
+            BatchCoordinatorMode::Concurrent { operations } => {
+                let store = BatchedStore::new(handles.store.clone(), 64)?;
+                let journal = BatchedJournal::new(handles.journal.clone(), 64)?;
+                let owner = ConcurrentCoordinator::open(
+                    Arc::new(store.clone()),
+                    Arc::new(journal.clone()),
+                    scenario.configuration.clone(),
+                    ConcurrentOptions {
+                        max_operations: operations,
+                        ..Default::default()
+                    },
+                )
+                .await?;
+                (
+                    Control::Concurrent(owner.handle()),
+                    Some(owner),
+                    Some(store),
+                    Some(journal),
+                )
+            }
+        };
+        Ok(Self {
+            control,
+            owner,
+            store_writer,
+            journal_writer,
+            store: handles.store,
+            journal: handles.journal,
+            workers: Arc::new(FixtureWorkers::new(scenario)),
+            diagnostics: handles.diagnostics,
+        })
+    }
+    pub async fn ingest(
+        &self,
+        changes: impl IntoIterator<Item = Change>,
+        parallelism: usize,
+    ) -> Result<()> {
+        feed(
+            self.control.clone(),
+            changes.into_iter().collect(),
+            0,
+            parallelism,
+            Arc::new(BatchStats::default()),
+        )
+        .await
+    }
+    pub async fn run_with_options(&mut self, options: BatchRunOptions) -> Result<BatchRunReport> {
+        self.run(options, None).await
+    }
+    pub async fn run_with_arrivals(
+        &mut self,
+        changes: Vec<Change>,
+        offered_rate: u64,
+        ingestion_parallelism: usize,
+        options: BatchRunOptions,
+    ) -> Result<BatchRunReport> {
+        self.run(
+            options,
+            Some((changes, offered_rate, ingestion_parallelism)),
+        )
+        .await
+    }
+    async fn run(
+        &mut self,
+        options: BatchRunOptions,
+        arrivals: Option<(Vec<Change>, u64, usize)>,
+    ) -> Result<BatchRunReport> {
+        if options.max_inputs_per_task == 0
+            || options.max_inputs_per_task > 256
+            || options.max_task_bytes == 0
+            || options.max_steps == 0
+        {
+            return Err(Error::Invalid("invalid batch driver limits".into()));
+        }
+        let started = Instant::now();
+        let stats = Arc::new(BatchStats::default());
+        let mut feeder = arrivals.map(|(changes, rate, parallelism)| {
+            tokio::spawn(feed(
+                self.control.clone(),
+                changes,
+                rate,
+                parallelism,
+                stats.clone(),
+            ))
+        });
+        let mut jobs = JoinSet::new();
+        let result = self.drive(&options, &stats, &mut jobs, &mut feeder).await;
+        if result.is_err() {
+            jobs.shutdown().await;
+        }
+        // Dropped replies cannot cancel accepted owner operations. Drain producers too.
+        let feeder_result = if let Some(feeder) = feeder {
+            feeder.await?
+        } else {
+            Ok(())
+        };
+        feeder_result?;
+        let mut report = result?;
+        report.elapsed_seconds = started.elapsed().as_secs_f64();
+        report.worker_callback_seconds = stats.callbacks.load(Ordering::Relaxed) as f64 / 1e9;
+        report.result_application_seconds = stats.apply.load(Ordering::Relaxed) as f64 / 1e9;
+        report.result_application_calls = stats.apply_calls.load(Ordering::Relaxed);
+        report.ingestion_seconds = stats.ingestion.load(Ordering::Relaxed) as f64 / 1e9;
+        report.ingestion_queue_seconds = stats.ingestion_queue.load(Ordering::Relaxed) as f64 / 1e9;
+        report.ingested_changes = stats.ingested.load(Ordering::Relaxed);
+        report.worker_peak = stats.workers.peak.load(Ordering::SeqCst);
+        report.entity_execution_peak = stats.entities.peak.load(Ordering::SeqCst);
+        Ok(report)
+    }
+    async fn drive(
+        &self,
+        options: &BatchRunOptions,
+        stats: &Arc<BatchStats>,
+        jobs: &mut JoinSet<Result<(String, usize)>>,
+        feeder: &mut Option<tokio::task::JoinHandle<Result<()>>>,
+    ) -> Result<BatchRunReport> {
+        let mut report = BatchRunReport::default();
+        let mut assigned = BTreeSet::new();
+        for _ in 0..options.max_steps {
+            if jobs.len() < BATCH_WORKERS {
+                let start = Instant::now();
+                let created = self
+                    .control
+                    .schedule(options, BATCH_WORKERS - jobs.len())
+                    .await?;
+                report.admission_seconds += start.elapsed().as_secs_f64();
+                report.creation_calls += 1;
+                report.admitted_batches += created.len();
+                report.admitted_inputs += created.iter().map(|b| b.inputs.len()).sum::<usize>();
+                for batch in created {
+                    report.max_batch_inputs = report.max_batch_inputs.max(batch.inputs.len());
+                    *report
+                        .batch_input_histogram
+                        .entry(batch.inputs.len())
+                        .or_default() += 1;
+                }
+                let view = self.control.view().await?;
+                for batch in view.batches {
+                    if jobs.len() >= BATCH_WORKERS {
+                        break;
+                    }
+                    if assigned.insert(batch.id.clone()) {
+                        let control = self.control.clone();
+                        let workers = self.workers.clone();
+                        let stats = stats.clone();
+                        let steps = options.max_steps;
+                        jobs.spawn(async move {
+                            let id = batch.id.clone();
+                            execute(batch, control, workers, stats, steps)
+                                .await
+                                .map(|count| (id, count))
+                        });
+                    }
+                }
+            }
+            if jobs.is_empty() {
+                if feeder.as_ref().is_none_or(|job| job.is_finished())
+                    && self.control.idle().await?
+                {
+                    return Ok(report);
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                continue;
+            }
+            let (id, count) = jobs.join_next().await.expect("worker present")??;
+            assigned.remove(&id);
+            report.completed_inputs += count;
+            report.completed_batches += 1;
+            while let Some(result) = jobs.try_join_next() {
+                let (id, count) = result??;
+                assigned.remove(&id);
+                report.completed_inputs += count;
+                report.completed_batches += 1;
+            }
+        }
+        Err(Error::Invalid(
+            "batch scenario step budget exhausted".into(),
+        ))
+    }
+    pub async fn close(self) -> Result<BackendHandles> {
+        let outcome = if let Some(owner) = self.owner {
+            owner.shutdown().await.map(|_| ())
+        } else {
+            Ok(())
+        };
+        let store = if let Some(writer) = self.store_writer {
+            writer.shutdown().await
+        } else {
+            Ok(())
+        };
+        let journal = if let Some(writer) = self.journal_writer {
+            writer.shutdown().await
+        } else {
+            Ok(())
+        };
+        outcome?;
+        store?;
+        journal?;
+        Ok(BackendHandles {
+            store: self.store,
+            journal: self.journal,
+            diagnostics: self.diagnostics,
+        })
+    }
+}
+async fn feed(
+    control: Control,
+    changes: Vec<Change>,
+    rate: u64,
+    parallelism: usize,
+    stats: Arc<BatchStats>,
+) -> Result<()> {
+    if parallelism == 0 || parallelism > 1024 {
+        return Err(Error::Invalid(
+            "ingestion parallelism must be 1..=1024".into(),
+        ));
+    }
+    let start = tokio::time::Instant::now();
+    let mut jobs = JoinSet::new();
+    let mut failure = None;
+    for (index, change) in changes.into_iter().enumerate() {
+        if rate > 0 {
+            tokio::time::sleep_until(start + Duration::from_secs_f64(index as f64 / rate as f64))
+                .await;
+        }
+        if jobs.len() >= parallelism
+            && let Err(error) = jobs.join_next().await.expect("ingress present")?
+        {
+            failure = Some(error);
+            break;
+        }
+        let control = control.clone();
+        let stats = stats.clone();
+        jobs.spawn(async move { control.ingest(change, &stats).await });
+    }
+    while let Some(result) = jobs.join_next().await {
+        if let Err(error) = result? {
+            failure.get_or_insert(error);
+        }
+    }
+    if let Some(error) = failure {
+        Err(error)
+    } else {
+        Ok(())
+    }
+}
+
+async fn execute(
+    batch: TaskBatch,
+    control: Control,
+    workers: Arc<FixtureWorkers>,
+    stats: Arc<BatchStats>,
+    max_steps: usize,
+) -> Result<usize> {
+    let active = stats.workers.active.fetch_add(1, Ordering::SeqCst) + 1;
+    stats.workers.peak.fetch_max(active, Ordering::SeqCst);
+    struct Slot(Arc<BatchStats>);
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            self.0.workers.active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let _slot = Slot(stats.clone());
+    let order: Vec<_> = batch.inputs.iter().map(|input| input.id.clone()).collect();
+    let mut remaining: BTreeMap<_, _> = batch
+        .inputs
+        .into_iter()
+        .map(|input| (input.id.clone(), input))
+        .collect();
+    let mut pending = BTreeMap::<String, TaskResult>::new();
+    let mut completed = 0;
+    for _ in 0..max_steps {
+        let view = control.view().await?;
+        // An explicit reconciliation pass may settle an already attempted result.
+        let retired: Vec<_> = pending
+            .keys()
+            .filter(|id| !view.live.contains(*id))
+            .cloned()
+            .collect();
+        for id in retired {
+            pending.remove(&id);
+            remaining.remove(&id);
+            completed += 1;
+        }
+        for id in &order {
+            let Some(input) = remaining.get(id) else {
+                continue;
+            };
+            if pending.contains_key(id) {
+                continue;
+            }
+            let count = stats.entities.active.fetch_add(1, Ordering::SeqCst) + 1;
+            stats.entities.peak.fetch_max(count, Ordering::SeqCst);
+            let start = Instant::now();
+            let result = match input.kind {
+                WorkKind::Resolve { .. } => workers
+                    .resolve(input, view.cursors.get(id).and_then(|c| c.as_deref()))
+                    .await
+                    .map(|page| TaskResult::Resolution {
+                        task_id: id.clone(),
+                        page,
+                    }),
+                WorkKind::Refresh { .. } => {
+                    workers
+                        .materialize(input)
+                        .await
+                        .map(|covered_through| TaskResult::Refresh {
+                            task_id: id.clone(),
+                            covered_through,
+                        })
+                }
+            };
+            stats
+                .callbacks
+                .fetch_add(nanos(start.elapsed()), Ordering::Relaxed);
+            stats.entities.active.fetch_sub(1, Ordering::SeqCst);
+            pending.insert(id.clone(), result?);
+        }
+        if pending.is_empty() {
+            return Ok(completed);
+        }
+        let inputs: Vec<_> = pending.values().cloned().collect();
+        let start = Instant::now();
+        stats.apply_calls.fetch_add(1, Ordering::Relaxed);
+        let outcomes = control.apply(inputs.clone()).await?;
+        stats
+            .apply
+            .fetch_add(nanos(start.elapsed()), Ordering::Relaxed);
+        if outcomes.len() != inputs.len() {
+            return Err(Error::Backend("incomplete batch outcomes".into()));
+        }
+        for (input, outcome) in inputs.into_iter().zip(outcomes) {
+            match outcome {
+                ApplyResult::Applied { finished } => {
+                    pending.remove(input.id());
+                    if finished {
+                        remaining.remove(input.id());
+                        completed += 1;
+                    }
+                }
+                ApplyResult::Deferred { .. } => {}
+            }
+        }
+        if remaining.is_empty() {
+            return Ok(completed);
+        }
+        tokio::task::yield_now().await;
+    }
+    Err(Error::Backend("batch result retry budget exhausted".into()))
+}

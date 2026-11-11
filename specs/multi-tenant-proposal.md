@@ -1,8 +1,14 @@
 # Multi-tenant design: incorporated outcomes
 
-The project/subscription design is now incorporated into [design-spec.md](design-spec.md) and [engine-spec.md](engine-spec.md). This file is a navigation summary rather than a separate competing specification.
+Status: background consolidation summary. The authoritative project/subscription
+design is incorporated into [system design](../docs/design.md),
+[data model](../docs/data-model.md), and [partitioning](../docs/partitioing.md).
+The [prototype guide](../docs/prototype.md) records the implemented subset:
+immutable project/subscription configuration and scoped coordination state.
+Runtime registration, bootstrap, retirement, checkpoint promotion, and
+distributed assignment described below remain full-system design targets.
 
-## Adopted boundaries
+## Consolidated design boundaries
 
 - The platform owns entity types, change-propagation graph, impact resolver capabilities, and view definitions.
 - An external system dynamically registers/deregisters projects and replaces their desired sets of enabled view definitions through the engine API.
@@ -23,6 +29,10 @@ The guarantee is recoverable work and convergence, not unconditional preservatio
 
 ## Further reading
 
+- [Authoritative system design](../docs/design.md)
+- [Authoritative data model and recovery](../docs/data-model.md)
+- [Authoritative partitioning design](../docs/partitioing.md)
+- [Implemented prototype and limits](../docs/prototype.md)
 - [Requirements, invariants, and limitations](design-spec.md)
 - [Records, runtime APIs, and recovery protocols](engine-spec.md)
 - [Storage contract, SQLite local profiles, and distributed candidates](storage-requirements.md)

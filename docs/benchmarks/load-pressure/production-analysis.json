@@ -1,0 +1,192 @@
+[
+  {
+    "workers": 16,
+    "mode": "concurrent",
+    "n": 2,
+    "drain_seconds": 2.7129716625,
+    "drain_range": [
+      2.697436884,
+      2.728506441
+    ],
+    "total_seconds": 2.818419665,
+    "cas_writes": 887,
+    "cas_commits": 307.5,
+    "journal_syncs": 396,
+    "mean_result_batch": 1.0979472140762463,
+    "peak_result_backlog_range": [
+      16,
+      16
+    ]
+  },
+  {
+    "workers": 16,
+    "mode": "sequential",
+    "n": 2,
+    "drain_seconds": 1.3812899515,
+    "drain_range": [
+      1.378610031,
+      1.383969872
+    ],
+    "total_seconds": 1.926189605,
+    "cas_writes": 779,
+    "cas_commits": 240,
+    "journal_syncs": 178,
+    "mean_result_batch": 8,
+    "peak_result_backlog_range": [
+      8,
+      11
+    ]
+  },
+  {
+    "workers": 32,
+    "mode": "concurrent",
+    "n": 2,
+    "drain_seconds": 1.578508263,
+    "drain_range": [
+      1.5276906160000001,
+      1.62932591
+    ],
+    "total_seconds": 1.6816962245,
+    "cas_writes": 891.5,
+    "cas_commits": 193.5,
+    "journal_syncs": 237,
+    "mean_result_batch": 1.0545024600480568,
+    "peak_result_backlog_range": [
+      32,
+      32
+    ]
+  },
+  {
+    "workers": 32,
+    "mode": "sequential",
+    "n": 2,
+    "drain_seconds": 0.7833248589999999,
+    "drain_range": [
+      0.772612439,
+      0.794037279
+    ],
+    "total_seconds": 1.388450792,
+    "cas_writes": 774.5,
+    "cas_commits": 188,
+    "journal_syncs": 95,
+    "mean_result_batch": 15.515151515151516,
+    "peak_result_backlog_range": [
+      22,
+      24
+    ]
+  },
+  {
+    "workers": 64,
+    "mode": "concurrent",
+    "n": 5,
+    "drain_seconds": 0.996986878,
+    "drain_range": [
+      0.981485813,
+      1.061781375
+    ],
+    "total_seconds": 1.105747363,
+    "cas_writes": 852,
+    "cas_commits": 134,
+    "journal_syncs": 154,
+    "mean_result_batch": 1.7716262975778547,
+    "peak_result_backlog_range": [
+      64,
+      64
+    ]
+  },
+  {
+    "workers": 64,
+    "mode": "sequential",
+    "n": 5,
+    "drain_seconds": 0.775238279,
+    "drain_range": [
+      0.749711763,
+      0.784051209
+    ],
+    "total_seconds": 1.4007001749999999,
+    "cas_writes": 788,
+    "cas_commits": 186,
+    "journal_syncs": 93,
+    "mean_result_batch": 15.515151515151516,
+    "peak_result_backlog_range": [
+      51,
+      59
+    ]
+  },
+  {
+    "workers": 128,
+    "mode": "concurrent",
+    "n": 5,
+    "drain_seconds": 0.733268799,
+    "drain_range": [
+      0.663465982,
+      0.757337395
+    ],
+    "total_seconds": 0.840457211,
+    "cas_writes": 824,
+    "cas_commits": 105,
+    "journal_syncs": 108,
+    "mean_result_batch": 3.103030303030303,
+    "peak_result_backlog_range": [
+      128,
+      128
+    ]
+  },
+  {
+    "workers": 128,
+    "mode": "sequential",
+    "n": 5,
+    "drain_seconds": 0.803204265,
+    "drain_range": [
+      0.785285098,
+      0.827796133
+    ],
+    "total_seconds": 1.390743334,
+    "cas_writes": 785,
+    "cas_commits": 187,
+    "journal_syncs": 94,
+    "mean_result_batch": 15.515151515151516,
+    "peak_result_backlog_range": [
+      118,
+      123
+    ]
+  },
+  {
+    "workers": 256,
+    "mode": "concurrent",
+    "n": 2,
+    "drain_seconds": 0.64965644,
+    "drain_range": [
+      0.628477635,
+      0.670835245
+    ],
+    "total_seconds": 0.7596733665,
+    "cas_writes": 829.5,
+    "cas_commits": 94.5,
+    "journal_syncs": 95.5,
+    "mean_result_batch": 3.122415588279042,
+    "peak_result_backlog_range": [
+      175,
+      192
+    ]
+  },
+  {
+    "workers": 256,
+    "mode": "sequential",
+    "n": 2,
+    "drain_seconds": 0.819004373,
+    "drain_range": [
+      0.807938494,
+      0.830070252
+    ],
+    "total_seconds": 1.4251559425,
+    "cas_writes": 812.5,
+    "cas_commits": 186.5,
+    "journal_syncs": 93.5,
+    "mean_result_batch": 15.515151515151516,
+    "peak_result_backlog_range": [
+      233,
+      233
+    ]
+  }
+]

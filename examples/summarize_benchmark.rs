@@ -36,7 +36,7 @@ fn main() -> Result<()> {
             "usage: summarize_benchmark <sweep.jsonl> [...]".into(),
         ));
     }
-    let mut groups = BTreeMap::<(u64, u64, String, u64), Vec<Value>>::new();
+    let mut groups = BTreeMap::<(u64, u64, String, String, u64, String, u64), Vec<Value>>::new();
     for path in paths {
         for line in std::io::BufReader::new(std::fs::File::open(path)?).lines() {
             let line = line?;
@@ -51,6 +51,15 @@ fn main() -> Result<()> {
             let key = (
                 integer(&row, "/source_changes")?,
                 integer(&row, "/worker_delay_ms")?,
+                row["revision"].as_str().unwrap_or("legacy").to_owned(),
+                row["coordinator_mode"]
+                    .as_str()
+                    .unwrap_or("sequential")
+                    .to_owned(),
+                row["coordination_parallelism"]
+                    .as_u64()
+                    .filter(|_| row["coordinator_mode"] == "concurrent")
+                    .unwrap_or(1),
                 backend,
                 integer(&row, "/parallelism")?,
             );
@@ -61,14 +70,22 @@ fn main() -> Result<()> {
         "Medians across repetitions; wait p95 is the median of per-run histogram upper bounds.\n"
     );
     println!(
-        "| Products | Delay ms | Backend | Workers | Samples | Drain s | Tasks/s | Coord % | Worker mean ms | Result wait mean ms | Result wait p95 ms | Apply mean ms | Speedup |"
+        "| Products | Delay ms | Revision | Mode | Ops | Backend | Workers | Samples | Drain s | Tasks/s | Owner % | Worker mean ms | Result wait mean ms | Result wait p95 ms | Apply mean ms | Speedup |"
     );
     println!(
-        "| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        "| ---: | ---: | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
     );
-    for ((products, delay, backend, workers), rows) in groups {
+    for ((products, delay, revision, mode, operations, backend, workers), rows) in groups {
+        let speedup = if rows
+            .iter()
+            .all(|row| row["speedup_vs_one_worker"].is_number())
+        {
+            format!("{:.2}", median(&rows, "/speedup_vs_one_worker")?)
+        } else {
+            "—".into()
+        };
         println!(
-            "| {products} | {delay} | {backend} | {workers} | {} | {:.3} | {:.1} | {:.1} | {:.3} | {:.3} | {:.3} | {:.3} | {:.2} |",
+            "| {products} | {delay} | {revision} | {mode} | {operations} | {backend} | {workers} | {} | {:.3} | {:.1} | {:.1} | {:.3} | {:.3} | {:.3} | {:.3} | {speedup} |",
             rows.len(),
             median(&rows, "/execution/elapsed_seconds")?,
             median(&rows, "/execution/completed_tasks_per_second")?,
@@ -77,8 +94,10 @@ fn main() -> Result<()> {
             median(&rows, "/execution/result_wait/mean_ms")?,
             median(&rows, "/execution/result_wait/p95_ms")?,
             median(&rows, "/execution/result_apply/mean_ms")?,
-            median(&rows, "/speedup_vs_one_worker")?
         );
     }
+    println!(
+        "\nSequential owner occupancy includes awaited I/O; concurrent occupancy excludes it. Concurrent result application includes actor queueing, and batch durations overlap. Rows from different revisions or operation budgets are never pooled."
+    );
     Ok(())
 }

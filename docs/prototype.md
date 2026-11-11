@@ -12,10 +12,26 @@ The implementation choices and items needing review are recorded in the
 prototype; they do not remove the broader contracts or unresolved boundaries
 from the other authoritative documents.
 
-[Explicit batching](batching.md) describes the current grouping of storage
-writes, journal appends, and ready worker results under the same sequential
-coordinator. A concurrent coordinator actor and automatic CAS writer queue are
-deferred to the next stage.
+[Explicit batching](batching.md) defines the storage, journal, and worker-result
+protocols. [Concurrent coordination](concurrency.md) adds bounded overlapping
+operations and automatic write combiners while retaining the sequential profile
+for comparison.
+The [multi-input task API](multi-input-tasks.md) now implements durable compatible
+entity groups with per-input progress. Its `BatchScenarioRunner` fixes four
+worker slots and sequential callbacks with zero simulated delay. The original
+singleton APIs and examples below remain usable for compatibility and controls.
+
+| Profile | Worker unit and execution | Coordination |
+| --- | --- | --- |
+| `BatchScenarioRunner` | Durable `TaskBatch`; four task workers, each processing frozen inputs sequentially, zero injected delay | Selectable sequential `Engine` or concurrent actor with write combiners |
+| `ScenarioRunner` | Legacy singleton inputs; configurable worker count and optional synthetic delay | Sequential `Engine` |
+| `ConcurrentScenarioRunner` | Legacy singleton inputs; configurable worker count and optional synthetic delay | Concurrent actor with write combiners |
+
+The current task experiment uses the first profile. The configurable singleton
+profiles remain controls; their earlier worker-delay settings do not describe
+the current four-worker experiment. The [sustained mixed-source report](benchmarks/sustained-mixed/README.md)
+records the separate repeated-update load test and its unresolved selection
+fairness and read-amplification findings.
 
 ## Components and execution
 
@@ -26,25 +42,36 @@ deferred to the next stage.
 | Impact lookup | `ImpactResolver` | One bounded relationship page using an opaque continuation |
 | Output assembly | `Materializer` | Fetch contributing source data and publish or verify ordered output before returning coverage |
 | Serialized owner | `Engine` | Relevance, demand merging, admission, target application, and completion reconciliation |
-| Scenario framework | `BackendFactory`, `Scenario`, `ScenarioRunner`, `FixtureWorkers` | Reusable inputs, deterministic execution, source freshness evidence, and inspectable outputs |
+| Concurrent owner | `ConcurrentCoordinator`, `CoordinatorHandle` | Short serialized reservations with bounded overlapping I/O operations |
+| Write combining | `BatchedStore`, `BatchedJournal` | Opportunistic native batches and per-caller acknowledgements |
+| Scenario framework | `BackendFactory`, `Scenario`, scenario runners, `FixtureWorkers` | Reusable inputs, explicit source freshness, controlled execution, and inspectable outputs |
 
-`Engine` mutating methods require `&mut self`; callers serialize one owner through
-an actor, a Tokio mutex, or the scenario coordinator. Blocking SQLite and journal I/O
+`Engine` mutating methods require `&mut self`; this API remains the sequential
+profile. `ConcurrentCoordinator` serializes reservations while independent
+ingestion and result operations perform I/O concurrently. Blocking SQLite and journal I/O
 run on Tokio's blocking pool. Worker traits are asynchronous and independent of
 the storage adapters. The scenario driver runs a configurable number of workers
-through a Tokio `JoinSet` while its single coordinator admits work and applies
-results serially. It permits at most one outstanding invocation per task, so a
+through a Tokio `JoinSet`. `ScenarioRunner` applies results serially;
+`ConcurrentScenarioRunner` submits batches concurrently through its result pump.
+Both permit at most one outstanding invocation per task, so a
 resolver's next page starts only after the previous page's targets are durable.
+In those legacy APIs `Task` is the frozen input. In the current API a
+`TaskBatch { id, inputs: Vec<Task> }` is the durable worker task, with independent
+input identities and progress. The four-worker driver owns each batch until all
+its inputs settle; it does not create an extra worker lane for each input.
 
 The explicit phases are:
 
 1. `ingest(change)` merges original change bounds, routing evidence, relevant
    resolver subscriptions, and direct refresh demand using record CAS. Return
    success only after the required state commit.
-2. `schedule(now, limit)` discovers demand and appends a frozen `TaskCreated`
-   before returning an input for execution. Each prototype task has one input.
-3. `tasks()` exposes unfinished inputs. A resolver receives the task and
-   `continuation(task_id)`. `apply_resolution_page` validates the page and commits
+2. `schedule_batches(now, max_batches, max_inputs, max_bytes)` packs eligible
+   compatible inputs and appends `TaskBatchCreated` before returning a worker
+   task. No timer waits for a full batch. The legacy `schedule(now, limit)`
+   appends one `TaskCreated` per frozen input.
+3. `batches()` exposes unfinished inputs under stable batch IDs; `tasks()` is
+   the flat legacy input view. A resolver receives one input and
+   `continuation(input_id)`. `apply_resolution_page` validates the page and commits
    every target's demand before advancing the in-memory cursor. The final page
    journals resolver exhaustion.
 4. A materializer publishes or verifies its destination, then
@@ -53,13 +80,15 @@ The explicit phases are:
    then journals `Reconciled` and releases the input slot. Completion methods
    invoke reconciliation themselves.
 
-`schedule` groups creation appends before dispatch. `apply_results` accepts
+Both scheduling APIs commit creations before dispatch. `apply_results` accepts
 explicit `TaskResult::Resolution` and `TaskResult::Refresh` inputs and returns
 ordered per-input `Applied { finished }` or `Deferred { reason }` outcomes.
 Retain and resubmit a deferred result while the engine recomputes from fresh
 coordination reads; rerunning the worker is unnecessary. Successful siblings can
 settle independently. Completion journaling still precedes entity reconciliation,
 and every resolver target must be durable before its source cursor advances.
+The result field named `task_id` addresses `Task.id`, the input identity, rather
+than `TaskBatch.id`. `InputCompleted` and `Reconciled` also remain per input.
 
 Task creation never changes a pending revision or attaches execution state to an
 entity. Exact duplicates do not advance an already-pending resolver revision;
@@ -80,6 +109,10 @@ pending records; it is
 not the globally deadline-aware, project-fair scheduler described for the full
 system. An empty `schedule` result is not a quiescence guarantee. `is_idle()`
 accounts for admitted work and probes the authoritative pending-demand index.
+The current first-fit compatibility selection can repeatedly choose a
+replenished class while another class waits. Bounded lookahead also revalidates
+candidates that will not be admitted. These are measured, unresolved limitations,
+documented in the [sustained-load analysis](benchmarks/sustained-mixed/README.md#outstanding-bottlenecks-and-recommended-order).
 
 ## Backend contracts and recovery
 
@@ -119,7 +152,8 @@ payload. File and parent-directory synchronization protect journal creation;
 append acknowledgement follows file synchronization. Startup truncates only an
 incomplete final frame. Complete invalid headers, checksums, or JSON fail closed.
 The file adapter retains only its file handle, committed end offset, record
-count, and health status. There is no journal lookup or deduplication index.
+count, health status, and fixed-size append counters. There is no journal lookup
+or deduplication index.
 Reads advance using frame lengths and obey both the requested entry count and an
 8 MiB returned-payload budget. For the current API, file open performs one
 bounded sequential validation/counting pass and engine startup performs a second
@@ -141,8 +175,8 @@ then reconciles completed outcomes before serving new work. Unfinished resolver
 inputs restart from their frozen creation snapshot and first page; intermediate
 progress is deliberately volatile. Repeated target application can cause extra
 work but cannot advance past an unapplied page. Recovery rejects duplicate live
-task IDs, occupied work slots, and invalid transitions. Writers generate fresh
-UUID task and entry identities; the adapter does not maintain a global history
+task/input IDs, occupied work slots, and invalid transitions. Writers generate fresh
+UUID batch, input, and entry identities; the adapter does not maintain a global history
 of retired identities to check or deduplicate arbitrary ID reuse. Consumed
 settled payloads and IDs do not accumulate in the recovered engine's heap.
 
@@ -154,8 +188,14 @@ comparison profile retains framed journal bytes in RAM with the same physical
 cursor and append semantics. Scenario source/output fixtures also use memory
 proportional to their supplied data.
 
-A failed or cancelled journal transition requires reopening the engine before
-fresh decisions. An append can have committed even when its acknowledgement was
+A failed journal transition requires reopening before fresh decisions.
+Cancelling a sequential `Engine` future during its journal await also fails it
+closed. In the actor and writer queues, cancellation of a reply cannot cancel
+an already accepted operation: that work drains and installs its outcome.
+Actual journal uncertainty sets the shared terminal fence across concurrent
+operations. An already issued CAS can finish, but cannot authorize another
+transition or retry after the fence is observed.
+An append can have committed even when its acknowledgement was
 lost; reopening resolves this from the surviving sequential journal prefix.
 An append is not an idempotent historical-ID lookup operation: callers must never
 blindly repeat one whose result is unknown. If a creation survived, recovery
@@ -173,7 +213,44 @@ the correct files. Cloning handles does not authorize an additional scheduler.
 File durability covers local committed-state restart under the documented storage
 assumptions; it does not cover permanent host or disk loss.
 
-## Scenario framework
+## Current scenario framework
+
+Use `BatchScenarioRunner` for durable multi-input tasks with the fixed
+four-worker, sequential-callback, zero-simulated-delay profile:
+
+```rust
+use ripple_views::scenario::*;
+
+async fn commerce_tasks(backend: &dyn BackendFactory) -> ripple_views::Result<()> {
+    let fixture = commerce_scenario(64);
+    let changes = fixture.changes.clone();
+    let mut runner = BatchScenarioRunner::open(backend, fixture,
+        BatchCoordinatorMode::Concurrent { operations: 4 }).await?;
+    runner.ingest(changes, 16).await?;
+    let report = runner.run_with_options(BatchRunOptions {
+        max_inputs_per_task: 32,
+        ..Default::default()
+    }).await?;
+    assert_eq!(report.completed_inputs, 256);
+    assert_eq!(runner.workers.outputs().await.len(), 128);
+    assert!(report.worker_peak <= 4 && report.entity_execution_peak <= 4);
+    runner.close().await?;
+    Ok(())
+}
+```
+
+Select `BatchCoordinatorMode::Sequential` to keep task packing and worker
+capacity identical while serializing coordination through the original engine.
+`run_with_arrivals` overlaps bounded producers with execution; its finite offered
+schedule is distinct from the sustained repeated-update generator. The
+[multi-input task guide](multi-input-tasks.md) explains batching limits,
+per-input recovery, reports, and the two workload forms.
+
+## Legacy singleton scenario APIs
+
+The examples below use the sequential `ScenarioRunner`. Use
+`ConcurrentScenarioRunner` for overlapping coordinator I/O and automatic write
+combining; its options and ownership rules are in [concurrency.md](concurrency.md).
 
 `Scenario::new(configuration)` accepts changes, relationships, source documents,
 and assembly input lists through builder methods or public fields. A relationship
@@ -291,9 +368,11 @@ their `Arc<dyn ImpactResolver>` and `Arc<dyn Materializer>` implementations to
 is in memory and survives an engine reopen only when the worker is retained;
 process-restart destination tests require a durable test destination.
 
-## Reading execution metrics
+## Reading legacy execution metrics
 
-`RunReport` separates worker time from the serialized coordinator's work. Its
+`RunReport` separates worker time from coordination. The definitions below
+describe the sequential profile; [concurrent metrics](concurrency.md#scenario-and-measurement-api)
+distinguish short owner transitions from overlapping operation time. Its
 latency summaries contain count, total seconds, mean, p50, p95, p99, and maximum.
 Fixed-size histograms use eight buckets per power of two in nanoseconds;
 percentiles are approximate bucket upper bounds rather than retained samples.
@@ -366,7 +445,23 @@ Variant sources and two output documents. The qualification workload includes
 deterministically permuted changes and older duplicate arrivals, then validates
 every final output and coverage boundary.
 
-The benchmark defaults to 128 products, three repetitions per profile, a worker
+The current `task_batches` benchmark fixes four Tokio runtime threads and four
+sequential task workers, with no callback sleep. It sweeps actual compatible
+task sizes and verifies the output oracle and per-input journal responsibility
+outside timing:
+
+```sh
+nix develop --command env RIPPLE_TASK_BENCH_BACKLOGS=64 RIPPLE_TASK_BENCH_INPUTS=1,8,32 RIPPLE_TASK_BENCH_MODES=sequential,concurrent:4 RIPPLE_TASK_BENCH_BACKENDS=file cargo bench --bench task_batches
+```
+
+See the [multi-input experiment](benchmarks/multi-input-four-workers/README.md)
+for its saved finite-backlog/arrival controls, and the
+[sustained mixed-source experiment](benchmarks/sustained-mixed/README.md) for
+measured repeated-update stability, output debt, and remaining bottlenecks.
+These results describe their recorded workloads and source revisions; they do
+not remove the scheduler limitations or qualify arbitrary production traffic.
+
+The legacy `backends` benchmark defaults to 128 products, three repetitions per profile, a worker
 parallelism sweep of `1,2,4,8,16`, and 10 ms simulated latency per worker invocation:
 
 ```sh
@@ -377,10 +472,15 @@ nix develop --command env RIPPLE_BENCH_ENTITIES=128 RIPPLE_BENCH_REPETITIONS=3 R
 `memory`, `file`, or both. `RIPPLE_BENCH_WORKER_MS=0` removes synthetic source/API
 latency to expose coordinator/backend costs. `RIPPLE_BENCH_OUTPUT` optionally
 names a JSON-lines artifact path in addition to stdout output. A parallelism
-sweep must include one worker and stay within `1..=1024`. Benchmark runs use the
-engine's 1,024-task admission capacity and the default 128-task admission batch.
+sweep must stay within `1..=1024`; a single fixed worker count is also accepted.
+Without a one-worker sample, normalized worker speedup is null. Benchmark runs use the
+engine's 1,024-input admission capacity and the default 128-input admission batch.
 `RIPPLE_BENCH_RESULT_BATCH` defaults to 16; `RIPPLE_BENCH_REVISION` supplies an
-artifact label and defaults to `explicit-batching`. Preserve earlier artifacts
+artifact label and defaults to `concurrent-coordinator`.
+`RIPPLE_BENCH_COORDINATOR=concurrent` is now the benchmark default; select
+`sequential` for the earlier owner. `RIPPLE_BENCH_COORDINATION_PARALLELISM`
+sets the concurrent operation budget independently of workers (default 8).
+Preserve earlier artifacts
 and compare against a fresh sequential-journal control to distinguish index
 removal from batching. Result-size-one controls still include grouped admission.
 
@@ -410,10 +510,14 @@ device flush counts, bytes written, and exact peak memory are not instrumented.
 
 ## Current limits and extension boundaries
 
-Admission is capped at 1,024 active tasks. Discovery reads at most 256 pending
-records per window. The scenario runner defaults to an admitted-task cap and
-admission batch size of 128, both configurable through `RunOptions`.
-Its ready-result batch defaults to 16 and is capped at 256. Storage and journal
+Admission is capped at 1,024 live inputs, including journal-completed inputs
+whose reconciliation is pending. It is not a cap of 1,024 multi-input tasks.
+`active_batch_count()` separately counts groups with live input responsibility.
+Discovery reads at most 256 pending records per window. `BatchScenarioRunner`
+defaults to at most 32 inputs and 1 MiB per envelope, with four worker slots. The legacy
+singleton scenario runner defaults to an admitted-input cap and admission batch
+size of 128 through `RunOptions`; its ready-result batch defaults to 16 and is
+capped at 256. Storage and journal
 requests independently enforce 256-item and 8 MiB serialized-byte limits.
 Resolver pages permit at most 1,024 targets and 8 MiB of encoded target identity,
 metadata, and continuation data. Routing metadata is limited to 1 MiB per record;
@@ -424,8 +528,8 @@ disk use remain unbounded over the lifetime of the prototype; settled history
 is not retained in the file profile's Rust heap.
 
 The prototype does not implement live project/subscription changes, bootstrap,
-graph/definition migration, multi-input task batches, promoted/checkpointed work,
-remote executor claims or leases, automatic retry policy, dynamic partition
+graph/definition migration, promoted/checkpointed work,
+remote executor claims or leases, a production worker retry/backoff policy, dynamic partition
 assignment, snapshots, or history garbage collection. Fixed configuration is
 checked on reopen rather than reinterpreting old inputs. Instance-level impact
 cycles still require the source-level termination assumptions from the design.

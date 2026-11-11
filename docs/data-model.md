@@ -7,6 +7,10 @@ The structures below are logical contracts, not a finalized database schema or w
 See the [implemented SQLite/file-journal profile](prototype.md) and its
 [provisional decisions](prototype-decisions.md) for concrete schema, framing,
 recovery, and scenario-testing boundaries.
+The current implementation covers fixed configuration, restartable task batches,
+per-input outcomes, and local process recovery. The control-plane lifecycle,
+checkpointed execution, adoption, and snapshot structures below also describe
+future protocols; their presence here does not imply implementation.
 
 ## Three state layers
 
@@ -14,7 +18,7 @@ recovery, and scenario-testing boundaries.
 | --- | --- | --- |
 | Durable coordination/control records | Entity bounds, metadata, revisions, coverage; project subscriptions and lifecycle; dynamic assignment configuration | Preserve unscheduled demand, isolate lifetimes, and condition concurrent changes |
 | Durable partition journal and snapshots | Frozen tasks, completions, promoted execution state, adoption boundaries, reconciliation progress | Reconstruct unfinished work and replay settled effects safely |
-| Partition owner's memory | Task map, in-flight slots, claims, retries, pages, scheduling indexes | Serialize execution and accelerate discovery; reconstruct or discard after loss according to task mode |
+| Partition owner's memory | Task map, in-flight slots, reservations, claims, retries, pages, scheduling indexes | Serialize ownership transitions and accelerate discovery while independent I/O overlaps; reconstruct or discard after loss according to task mode |
 
 No internal broker, separate durable task table, per-task durable ownership record, or entity-to-task attachment is required. The logical journal remains necessary even if a backend stores its entries in a table. Source business data and published view documents live outside these layers.
 
@@ -29,9 +33,9 @@ No internal broker, separate durable task table, per-task durable ownership reco
 | `storageVersion` | Single-record compare-and-set token, protecting concurrent mutations |
 | `pendingRevision` | Monotonically advancing revision of one rule's pending impact demand within a record lifetime |
 | `capturedRevision` | Pending revision frozen into an input; timestamps/storage versions cannot replace it |
-| `taskId`, `inputId` | Stable execution identities across retry, restart, and promotion |
+| `taskId`, `inputId` | Stable batch ownership and per-input identities across retry, restart, and promotion; completion remains per input |
 | `claimId` | Unique worker attempt/page claim, replaced on a new attempt |
-| `entryId` | Journal transition identity for deduplication and ambiguous append resolution |
+| `entryId` | Unique journal transition identity; the backend's append/ambiguity contract determines whether duplicate handling is needed |
 | `partitionId` | Stable source partition, independent of engine count |
 | `assignmentVersion`, `instanceId` | Authorization generation and unique process incarnation |
 
@@ -53,7 +57,10 @@ EntityCoordinationState:
     bootstrapDemand?       # exact bootstrap protocol remains open
 ```
 
-`metadata` contains opaque routing information, including deletion routing where required. It is not business data. Its concrete merge/conflict/size contract is an open prerequisite.
+`metadata` contains opaque routing information, including deletion routing where
+required. It is not business data. The prototype uses bounded additive sets of
+routing values; a general domain merge/conflict/size contract remains an open
+prerequisite. See [the provisional metadata decision](prototype-decisions.md).
 
 Each relevant incoming change merges bounds by minimum earliest and maximum latest, merges routing information and subscription scope, and adds direct view demand unless strictly covered already. Use conditional creation or authoritative read plus atomic CAS. Retry conflicts only while authorized. A change with no relevant enabled subscription needs no entity write.
 
@@ -84,7 +91,7 @@ Dynamic assignment adds a CAS-controlled configuration record containing active/
 
 ## Tasks and memory indexes
 
-A `TaskCreated` snapshot contains fixed bounded membership and complete per-input data:
+A task creation snapshot contains fixed bounded membership and complete per-input data:
 
 ```text
 Task:
@@ -98,9 +105,37 @@ Task:
     eligibility/deadline
 ```
 
-The owner maintains an index `(recordLifetimeId, work slot) -> unfinished input`, scoped to the corresponding entity identity. A work slot identifies the rule or subscription/view/version. Local serialization plus this reconstructed index prevents duplicate local admission. Completed-but-unreconciled inputs retain their slots until settled.
+In the implemented format, `TaskBatch { id, inputs: Vec<Task> }` is the durable
+worker ownership unit and `TaskBatchCreated` records its full membership. The
+compatibility type `Task` holds one frozen input, so its `id` is the logical
+`inputId`; `TaskBatch.id` is the logical `taskId`. The existing `task_id` fields in
+`InputCompleted` and `Reconciled` name that input ID. Legacy `TaskCreated(Task)`
+records recover as singleton batches whose batch ID equals their input ID. This
+mapping preserves old journals without reinterpreting historical inputs.
+
+An input can finish and release its slot independently of its siblings. The
+remaining inputs keep their original batch ID, input IDs, order, frozen bounds,
+and contracts after partial reconciliation or restart. A worker slot belongs to
+the batch; issuing several independent single-input worker calls concurrently
+does not create a multi-input task. See [multi-input tasks](multi-input-tasks.md)
+for the implemented admission and worker interfaces.
+
+The owner maintains an index `(recordLifetimeId, work slot) -> unfinished input`,
+scoped to the corresponding entity identity. A work slot identifies the rule or
+subscription/view/version. Short serialized admission reservations plus this
+reconstructed index prevent duplicate local admission while creation I/O runs.
+Reservations consume bounded capacity, and dispatch waits for known creation
+durability. Completed-but-unreconciled inputs retain their slots until settlement
+is durably recorded.
 
 Other in-memory indexes locate current claims, due retries, blocked work, accepted pages being applied, and outcomes awaiting reconciliation. They need no independently indexed durable task rows. Demand queries discover entities never admitted to a task; notifications only reduce latency. Bounded scans must eventually expose all pending work, and stale candidates must be revalidated.
+
+Independent operation-local state may perform ingestion or result I/O in parallel;
+the owner reserves affected input IDs and installs returned transitions without
+interleaving another operation on those inputs. Shared entity records still use
+CAS, including when two resolver pages reach the same target. The prototype's
+sequential `Engine` remains a baseline, while `ConcurrentCoordinator` implements
+this overlap; neither requires a lock spanning the whole durable operation.
 
 | Execution state | Restartable | Checkpointed |
 | --- | --- | --- |
@@ -111,40 +146,66 @@ Other in-memory indexes locate current claims, due retries, blocked work, accept
 | Recovery | Restart unfinished inputs from frozen creation with fresh claims | Restore authoritative progress, retry state, pending page application, and still-valid claims |
 
 Loss of memory never removes the only work obligation. It may lose progress. Persisting a claim does not persist the worker's computation, and replay never restarts its lease duration.
+Only restartable execution is currently implemented. Checkpointed claims,
+promotion, and restored absolute expiry in the right-hand column are extension
+contracts rather than current worker-lease guarantees. Current workers run in
+process with input reservations; an external claim/renewal/lease protocol is not
+implemented.
 
 ## Journal records and commit ordering
 
-Each stable partition has an ordered stream. Every event carries `entryId`, `partitionId`, physical position, `assignmentVersion`, `instanceId`, type, and payload.
+Each stable partition has an ordered stream. The distributed protocol carries
+`entryId`, `partitionId`, physical position, `assignmentVersion`, `instanceId`,
+type, and payload. The implemented exclusive local stream has a fixed owner and
+does not yet encode assignment/adoption metadata. Its `Initialized` record binds
+the stream to the database identity and immutable configuration; frame positions
+provide replay cursors.
 
-| Event | Required meaning |
-| --- | --- |
-| `PartitionAdopted` | Authorized assignment/owner boundary for replay |
-| `TaskCreated` | Stable task identity, creation age, fixed membership, full frozen inputs |
-| `TaskPromoted` | Atomic bounded snapshot of remaining execution, including preserved claims and any partially applied page |
-| `ClaimGranted`, `ClaimRenewed` | Checkpointed attempt identity and absolute expiry |
-| `PageAccepted` | Checkpointed input/claim/page IDs, bounded targets, continuation, final-page flag |
-| `PageApplied` | All accepted page target merges are durable; continuation may advance |
-| `InputCompleted` | Resolver exhaustion or verified view coverage, in both modes |
-| `InputFailed`, `InputBlocked` | Checkpointed retry and diagnostic state |
-| `InputCanceled` | Terminal cancellation/supersession; no successful coverage, live demand preserved |
-| `ReconciliationCheckpoint` | Fully settled prefix of outcome reconciliation, optionally batched |
+| Event | Required meaning | Implemented profile |
+| --- | --- | --- |
+| `Initialized` | Bind a local stream to its coordination database and configuration | Implemented |
+| `PartitionAdopted` | Authorized assignment/owner boundary for replay | Future distributed protocol |
+| Task creation | Stable task identity, creation age, fixed membership, full frozen inputs | `TaskBatchCreated`; legacy singleton `TaskCreated` remains supported |
+| `TaskPromoted` | Atomic bounded snapshot of remaining execution, including preserved claims and any partially applied page | Future checkpointed protocol |
+| `ClaimGranted`, `ClaimRenewed` | Checkpointed attempt identity and absolute expiry | Future checkpointed protocol |
+| `PageAccepted` | Checkpointed input/claim/page IDs, bounded targets, continuation, final-page flag | Future checkpointed protocol |
+| `PageApplied` | All accepted page target merges are durable; continuation may advance | Future checkpointed protocol |
+| `InputCompleted` | Resolver exhaustion or verified view coverage, in both modes | Implemented per input |
+| `InputFailed`, `InputBlocked` | Checkpointed retry and diagnostic state | Future checkpointed protocol |
+| `InputCanceled` | Terminal cancellation/supersession; no successful coverage, live demand preserved | Future lifecycle protocol |
+| `Reconciled` | One input's outcome is settled; its slot can be released | Implemented per input |
+| `ReconciliationCheckpoint` | Fully settled prefix of outcome reconciliation, optionally batched | Future compact checkpoint protocol |
 
 The essential ordering is:
 
 ```text
 commit entity demand                         → acknowledge ingestion
-commit TaskCreated                           → dispatch work
+commit task creation snapshot                → dispatch work
 restartable page: commit all target merges   → advance memory continuation
 commit TaskPromoted                          → rely on detailed journaling
 checkpointed page: commit PageAccepted       → apply targets durably → commit PageApplied
 publish/verify view output                   → commit InputCompleted
 finish resolver traversal and target merges  → commit InputCompleted
-commit InputCompleted                       → reconcile entity by CAS → release input slot
+commit InputCompleted                       → reconcile entity by CAS → commit settlement → release input slot
 ```
 
 A nonfinal resolver page needs a usable continuation; a final page must have none. Continuation advancement never precedes durable target application. Reapplying a partially applied page is safe under demand merging and revision rules, although it can cause redundant work.
 
-Promotion pauses local transitions and queues concurrent answers while capturing a consistent bounded snapshot. Prefer a fully applied page boundary; otherwise include the accepted partial page for replay. Preserve captured claim IDs and absolute expiries. Commit promotion before recording transitions that depend on it. If promotion is lost or filtered out at reassignment, unfinished work restarts. Preserve original task creation age so repeated crashes cannot indefinitely defer promotion. Policies may use duration, fan-out, memory, backoff/blocking, or a planned move; thresholds remain unqualified.
+These are per-input barriers. Independent inputs can share a CAS batch or journal
+flush without waiting for unrelated siblings to settle. A whole task creation
+snapshot occupies one complete record; an append batch containing several such
+records may leave any complete-record prefix. A surviving `TaskBatchCreated`
+restores its full frozen membership, never a partially decoded batch.
+
+The future promotion protocol reserves the affected task's transitions and queues
+its concurrent answers while capturing a consistent bounded snapshot; independent
+tasks may continue. Prefer a fully applied page boundary; otherwise include the
+accepted partial page for replay. Preserve captured claim IDs and absolute
+expiries. Commit promotion before recording transitions that depend on it. If
+promotion is lost or filtered out at reassignment, unfinished work restarts.
+Preserve original task creation age so repeated crashes cannot indefinitely defer
+promotion. Policies may use duration, fan-out, memory, backoff/blocking, or a
+planned move; thresholds remain unqualified.
 
 An append timeout is not rollback. Resolve the surviving history before making
 dependent decisions; do not blindly resend an uncertain transition. The exclusive
@@ -154,6 +215,16 @@ backends must qualify their own ambiguity-resolution protocol. Group commit is
 allowed, but dependent acknowledgment or dispatch waits for known durability.
 Independent complete records may share a synchronization without an atomic batch
 envelope: every surviving prefix must be safe to replay.
+
+In the implemented concurrent owner, uncertainty fences fresh coordinator work
+across all operation fragments sharing that journal, including append-dependent
+transitions. A successful sibling cannot clear that fence. Already-issued physical
+writes may finish, but fresh decisions require closing and reopening through the
+surviving prefix. Canceling a caller's
+wait after the actor accepts a request is different: the owned operation continues
+and shutdown drains accepted work. The sequential API must likewise stop if an
+actual journal transition future is interrupted. See [concurrency](concurrency.md)
+for acceptance, cancellation, and shutdown boundaries.
 
 ## Completion reconciliation
 
@@ -173,7 +244,21 @@ The completed input can retire even on a revision mismatch: remaining entity dem
 
 For view refresh, merge coverage monotonically and reevaluate **current**, not merely captured, bounds using the formula in [design.md](design.md#time-coverage-why-independently-refreshed-views-converge). A concurrent revision/change does not force another refresh when verified coverage already exceeds it. Equality still leaves demand pending.
 
-Reconciliation is idempotent and follows journal completion in both modes. Keep a slot until its outcome is reconciled or authoritatively inapplicable. A reconciliation watermark may pass only a fully settled prefix, never an unresolved outcome. The prototype can retain history and repeat reconciliation instead.
+Reconciliation is idempotent and follows journal completion in both modes. Keep a
+slot until its outcome is reconciled or authoritatively inapplicable and settlement
+is durably recorded. The prototype writes `Reconciled` before recycling the slot;
+otherwise replay could see two live inputs for it. A reconciliation watermark may
+pass only a fully settled prefix, never an unresolved outcome. The prototype
+retains history rather than implementing snapshot or prefix-checkpoint retention.
+
+CAS batches report success, conflict, or uncertainty per entity. Reconciliation
+can settle successful siblings while retaining journal-backed outcomes for
+unresolved inputs. Retry only unresolved mutations from authoritative current
+state; do not resend stale replacement records or rerun a materializer merely
+because reconciliation conflicted. Several outcomes affecting one entity may be
+merged into one CAS while preserving each input's lifetime, revision, subscription,
+and coverage predicates. Deferred result handling is specified in
+[the batching contract](batching.md).
 
 An already-issued old-owner CAS may safely succeed after reassignment if its original lifetime/version/revision predicates still match. On conflict, the expired owner must stop rather than reread and recompute. Its completion journal entry might be filtered out while the CAS succeeds; this remains safe because target effects/publication preceded completion and the CAS cannot erase newer demand. Recovery may repeat execution.
 
@@ -201,7 +286,12 @@ Only after commit may ingestion acknowledge. A crash before acknowledgment may c
 
 ### 2. Freeze and dispatch propagation
 
-A's owner journals `TaskCreated(T, input p-input)` with `LP`, revision 7, bounds `[10,10]`, SKU, rule contract, and `[s-product]`. It installs the in-flight slot before allowing another local admission and dispatches only after the journal commit is known. Price state has no task pointer and its revision remains 7.
+A's owner reserves the slot and journals a task creation snapshot containing
+`T / p-input`, `LP`, revision 7, bounds `[10,10]`, SKU, rule contract, and
+`[s-product]`. In the implemented multi-input format this is
+`TaskBatchCreated(T, inputs=[p-input])`; a larger compatible batch follows the
+same per-input ordering. Dispatch follows known journal durability. Price state
+has no task pointer and its revision remains 7.
 
 A crash after creation restores the task and index. Since execution is restartable, an old memory-only claim is invalid and a new claim begins from the same snapshot. An ambiguous creation append must be resolved rather than blindly creating another task.
 
@@ -219,7 +309,11 @@ Variant v1, lifetime LV:
 
 Only then may A advance the continuation. B need not be online: shared durable demand is discoverable later. There is no Variant view slot in this example.
 
-After the final page, A commits `InputCompleted(p-input, capturedRevision=7, impactResolutionExhausted)`, then CAS-clears Price's matching impact demand, retaining revision 7. Its independent Price refresh slot remains pending. If a new change already advanced the rule to revision 8, revision 7 completion preserves that demand.
+After the final page, A commits `InputCompleted(p-input, impactResolutionExhausted)`
+against the frozen revision-7 input, then CAS-clears Price's matching impact
+demand, retaining revision 7. A durable `Reconciled(p-input)` releases the slot.
+Its independent Price refresh slot remains pending. If a new change already
+advanced the rule to revision 8, revision 7 completion preserves that demand.
 
 A crash after the target merge but before completion repeats resolution. A crash after journaled completion but before CAS repeats reconciliation only. A delayed duplicate after clearing reopens demand at a revision greater than 7, so replaying the old completion cannot clear it.
 
@@ -259,6 +353,8 @@ When all relevant entity demand is complete, lifetime/version CAS may delete a c
 | Relationship set changes between traversals | A repeated lookup may return different targets | Additions/removals have complete independent events and deletion routing |
 | Missing intermediate entity | End only the path covered independently by its deletion | Confirmed absence and sufficient routing; errors block/retry |
 | Concurrent ingestion and completion | CAS retry under valid authority; revisions or coverage preserve newer demand | Atomic single-record mutations and non-repeating lifetimes/revisions |
+| Partial or uncertain CAS batch | Keep successes; reread and recompute unresolved entities while retaining their input obligations | Ordered independent per-item outcomes; uncertainty is not a failed write guarantee |
+| Uncertain journal append or append batch | Fence fresh dependent decisions and reconstruct the surviving complete-record prefix | One qualified append order; never blindly resend an ambiguous transition |
 | Lost promotion | Restart unfinished inputs | Creation and obligations survive; no transition depends on uncommitted promotion |
 | Owner replacement or late append | Replay around authorized adoption marker; stale post-marker entries ignored | Total partition append order and qualified assignment authorization |
 | Late materializer result | Reject obsolete claim; independently order destination writes | Worker lease is not an output fence; deletion resurrection remains unresolved |
@@ -281,7 +377,21 @@ prototype's bounds, partial-result handling, and durability phases.
 
 **Journal storage** must provide durable complete-record append and total order within each partition, including overlapping stale appends. Replay sees a consistent committed prefix: an append racing adoption must appear before the marker in its prefix or after it, never retroactively in an already-consumed prefix. Stable IDs, bounded payloads, safe snapshot lookup, and explicit append-ambiguity handling are required. No global cross-partition order or ownership-conditioned append is necessary.
 
-**Memory** may disappear on process loss. Local task transitions must be serialized, capacity bounded, and all indexes restored before serving. Do not treat volatile restartable claims as recoverable promises. Derived relevance caches must use graph version/selection keys, and caches containing entity data must be tenant-scoped.
+The implemented exclusive file journal uses sequential frame-boundary replay and
+stops after append uncertainty. It does not maintain historical entry-ID or task-ID
+lookup/deduplication indexes. Writers generate unique identities and do not retry
+ambiguous appends. Recovery streams bounded pages, retains live task/input state
+and unreconciled outcomes, and rejects invalid live transitions; it does not load
+settled history into memory. Assignment-version filtering and snapshots remain
+requirements for a future distributed profile.
+
+**Memory** may disappear on process loss. Local reservations and transition
+installation must be serialized, capacity bounded, and indexes reconstructed
+before serving. Independent I/O operations can overlap under those reservations;
+CAS handles shared records and each input retains its durability barriers. Do not
+treat volatile restartable claims as recoverable promises. Derived relevance
+caches must use graph version/selection keys, and caches containing entity data
+must be tenant-scoped.
 
 | Profile | Promise and boundary |
 | --- | --- |
@@ -290,11 +400,29 @@ prototype's bounds, partial-result handling, and durability phases.
 | Shared coordination store plus accessible partition journals | Multi-engine operation if durability, discovery, assignment, replay, and maintenance contracts are qualified. Host-local journals require explicit transfer/reattachment. |
 
 Use short transactions and separate entity/control commits from journal commits even in SQLite, so tests exercise portable recovery boundaries. Existing [backend assessments](../specs/storage-requirements.md#backend-assessment-scope) predate the journal model and do not qualify distributed adapters or establish capacity.
+SQLite may commit several independently conditional entity writes in one native
+transaction, but the public batch API promises independent per-record outcomes,
+not a cross-entity transaction. Likewise, one journal sync may cover several
+complete records without making their append batch atomic. The single-instance
+profile's configuration and stream pairing are fixed; it does not implement the
+shared-store assignment/control protocols described above.
 
 ## Snapshots, retention, and validation
 
 A recoverable snapshot includes physical journal position, active assignment/adoption identity, every unfinished task and mode, authoritative checkpointed progress/claims, unreconciled outcomes, and reconciliation progress. Restore it and replay the suffix with version filtering. Never select snapshots merely by upload arrival time. Immutable tagged snapshots still need authorized publication/selection and GC; defer journal deletion until that protocol is qualified.
+Snapshots and journal retention/GC are not currently implemented. Full sequential
+replay remains proportional to retained history even though live recovery memory
+is bounded; pending-demand discovery and live execution do not require loading
+that history.
 
 Retirement prevents new admission for retired identities. Cancellation preserves live demand and grants no coverage. Late unknown executor responses cannot recreate tasks. Logical retirement and physical cleanup remain separate.
 
-Qualification must exercise real file-backed process restart at creation, promotion, page acceptance/application, completion, reconciliation, and snapshot boundaries; ambiguous responses; revision reopening; record recreation; absolute expiry; subscription retirement; delayed appends on both sides of adoption; stale snapshots; and overlapping entity CAS. Measure bytes/writes/flushes per input, replay time, repeated work, promotion rate, memory, discovery lag, and cross-partition fan-out. Correct contracts alone do not establish throughput.
+Qualification of the full system must exercise real file-backed process restart
+at creation, promotion, page acceptance/application, completion, reconciliation,
+and snapshot boundaries; ambiguous responses; revision reopening; record
+recreation; absolute expiry; subscription retirement; delayed appends on both
+sides of adoption; stale snapshots; and overlapping entity CAS. The
+[validation guide](validation.md) distinguishes current restartable/profile tests
+from these future protocol requirements. Measure bytes/writes/flushes per input,
+replay time, repeated work, promotion rate, memory, discovery lag, and
+cross-partition fan-out. Correct contracts alone do not establish throughput.

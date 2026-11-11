@@ -1,9 +1,12 @@
 //! Durable demand, replayable execution, and backend-neutral scenario tooling.
+pub mod batching;
+pub mod concurrent;
 pub mod engine;
 pub mod journal;
 pub mod model;
 pub mod scenario;
 pub mod storage;
+pub mod telemetry;
 pub mod traits;
 
 pub use engine::Engine;

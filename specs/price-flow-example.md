@@ -1,6 +1,15 @@
 # Price changes: partition journals and versioned recovery
 
-This example follows [engine-spec.md](engine-spec.md). Entity coordination records have no task references. Task creation/completion are journaled in both modes; intermediate progress is journaled after promotion.
+Status: background trace of the proposed multi-partition/checkpointed protocols.
+The authoritative price-flow trace is in [the data model](../docs/data-model.md#worked-example-state-transitions),
+with assignment semantics in [partitioning](../docs/partitioing.md). Current
+single-instance behavior and event names are documented in
+[the prototype guide](../docs/prototype.md) and
+[multi-input tasks](../docs/multi-input-tasks.md). Claims, promotion, assignment
+markers, and snapshot maintenance in this trace are future protocols, not
+implemented prototype features.
+
+This example follows the background [engine draft](engine-spec.md). Entity coordination records have no task references. In the proposed two-mode design, task creation/completion are journaled in both modes and intermediate progress is journaled after promotion. The prototype currently implements restartable execution only.
 
 ## Admission and cross-partition propagation
 
@@ -16,13 +25,13 @@ Variant impact resolution similarly creates Product view-refresh demand. The Pro
 
 A crash after target application but before completion journaling repeats impact resolution. A crash after completion journaling but before entity-state reconciliation repeats only reconciliation. Reopening cleared impact resolution demand advances its revision; old completion replay cannot clear a later obligation. Deleted/recreated coordination-record lifetimes reject old outcomes.
 
-## Promotion
+## Promotion (future protocol)
 
 Suppose T instead traverses many pages. After page 40's target merges are durable, the owner pauses transitions and journals TaskPromoted with the remaining inputs, continuation for page 41, and any live claims with absolute expiries. Once committed, subsequent claims, renewals, accepted pages, and application checkpoints are journaled.
 
 If a page is partially applied at promotion, capture it for replay or finish it before taking the snapshot. Do not checkpoint past non-durable target merges. A crash before promotion commits restarts unfinished work from TaskCreated; an authoritative promotion restores progress. Persisting an executor claim does not persist its computation.
 
-## Ownership change and late writes
+## Ownership change and late writes (future multi-owner trace)
 
 Version 11 assigns A to one process; version 12 assigns it to another. After cooperative release or old-authority expiry, the authorized new owner appends its marker before serving the partition.
 
@@ -64,4 +73,4 @@ No task marker on entity coordination state or ownership fence is needed. Destin
 
 Recover tasks/in-flight indexes through the adoption boundary before dispatching or accepting answers. Restore checkpointed state, restart unfinished restartable inputs, and reconcile surviving outcomes idempotently. Journal snapshots include their position and active version and must preserve outstanding work. Stale snapshot uploads cannot replace a newer authoritative snapshot; history deletion is deferred until its protection protocol is qualified.
 
-Static assignment/full-stop reassignment is the initial profile. Refresh expiry, assignment activation, unique process claims, and crash recovery during a rebalance require explicit control-plane qualification before dynamic deployment. File-backed tests must exercise actual process restart and delayed old appends, not just in-memory interruption.
+Static assignment/full-stop reassignment is the broader initial deployment design. The prototype has one logical partition with local exclusive access. Refresh expiry, assignment activation, unique process claims, and crash recovery during a rebalance require explicit control-plane qualification before dynamic deployment. That qualification must exercise actual process restart and delayed old appends; current prototype validation is recorded in [docs/validation.md](../docs/validation.md).

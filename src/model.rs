@@ -145,6 +145,14 @@ pub struct Task {
     pub eligible_at: Timestamp,
 }
 
+/// Durable worker ownership over compatible frozen inputs. Each input keeps its
+/// own stable identity, original bounds, metadata, and completion responsibility.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskBatch {
+    pub id: String,
+    pub inputs: Vec<Task>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Resolved,
@@ -161,6 +169,7 @@ pub enum JournalEvent {
         configuration: Configuration,
     },
     TaskCreated(Task),
+    TaskBatchCreated(TaskBatch),
     InputCompleted {
         task_id: String,
         outcome: Outcome,

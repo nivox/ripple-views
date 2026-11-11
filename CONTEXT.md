@@ -1,5 +1,11 @@
 # Ripple Views
 
+This is background vocabulary. The authoritative contracts live in
+[docs/design.md](docs/design.md) and [docs/data-model.md](docs/data-model.md);
+the [prototype guide](docs/prototype.md) describes implemented behavior. Terms
+for claims, checkpointing, promotion, and assignment describe the broader design
+and do not imply those protocols are implemented in the single-instance library.
+
 Ripple Views coordinates changes to source entities so materialized views eventually reflect current source data. “Ripple” refers to incoming changes propagating through affected entities; “Views” refers to maintaining materialized views of that source data.
 
 ## Language
@@ -62,13 +68,13 @@ The registration connecting an entity type to a view definition whose documents 
 Fetching and combining contributing source data into a view document.
 
 **Task**:
-A bounded batch of compatible impact-resolution or view-refresh inputs that shares execution ownership. Inputs complete independently; the task retains its identity across recovery and promotion.
+A bounded batch of compatible impact-resolution or view-refresh inputs that shares execution ownership. Inputs complete independently; task and input identities survive recovery. The prototype implements this envelope as `TaskBatch`, as described in [multi-input tasks](docs/multi-input-tasks.md). Future promotion must preserve those identities as well.
 
 **Task input**:
 One captured obligation to resolve an entity's impact or refresh its view document using fixed inputs. Its completion does not imply completion of sibling inputs.
 
 **Claim**:
-A time-limited assignment of one task input or traversal page to a worker attempt. A replacement attempt receives a new claim identity without changing the input or task identity.
+A time-limited assignment of one task input or traversal page to a worker attempt. A replacement attempt receives a new claim identity without changing the input or task identity. This is a future remote-execution concept; the prototype has no claims or leases.
 
 **Pending revision**:
 The revision of accumulated change bounds, routing information, and subscriptions awaiting one entity's impact resolution. Scheduling alone does not change it.
@@ -80,17 +86,17 @@ The pending revision represented by an impact-resolution input's fixed snapshot.
 A task whose unfinished inputs may restart from the beginning after execution ownership is lost. Its work obligations survive even when execution progress does not.
 
 **Checkpointed task**:
-A task whose authoritative recorded progress and claims can be reconstructed after owner loss. Late entries from an obsolete assignment may be discarded at an ownership transition.
+A task whose authoritative recorded progress and claims can be reconstructed after owner loss. Late entries from an obsolete assignment may be discarded at an ownership transition. This execution mode remains a design target.
 _Avoid_: Durable task when implying restartable work obligations are not durable
 
 **Promotion**:
-The one-way transition of a task from restartable to checkpointed execution.
+The one-way transition of a task from restartable to checkpointed execution. The prototype implements restartable execution only.
 
 **Source partition**:
-A stable group of source entities whose task scheduling is assigned to one engine at a time. Propagation may contribute demand to entities in other partitions.
+A stable group of source entities whose task scheduling is assigned to one engine at a time. Propagation may contribute demand to entities in other partitions. The prototype currently has one logical partition.
 
 **Assignment version**:
-One generation of the partition-to-engine assignment, distinguishing decisions made under successive ownership authorizations.
+One generation of the partition-to-engine assignment, distinguishing decisions made under successive ownership authorizations. Versioned distributed assignment remains a design target.
 
 **Partition adoption**:
 The boundary at which a partition begins honoring a newly authorized assignment version. Older decisions recorded after that boundary do not change authoritative execution state.

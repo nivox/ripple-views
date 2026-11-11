@@ -1,14 +1,27 @@
 # Ripple Views — engine architecture
 
+Status: background full-system architecture draft. Authoritative contracts live
+in [system design](../docs/design.md), [data model](../docs/data-model.md), and
+[partitioning](../docs/partitioing.md). The implemented single-instance subset is
+documented in [the prototype guide](../docs/prototype.md),
+[multi-input tasks](../docs/multi-input-tasks.md),
+[concurrency](../docs/concurrency.md), and [batching](../docs/batching.md).
+HTTP APIs, remote claims/leases, runtime project lifecycle, checkpoint promotion,
+assignment markers, and snapshot/GC protocols below remain future work.
+
 ## Purpose and deployment
 
-The Ripple Views engine implements [design-spec.md](design-spec.md). It loads platform entity types, propagation rules, and view definitions, manages runtime project registrations, accepts project-scoped changes, and leases tasks to external impact resolver and materializer processes. Entity IDs and metadata are opaque domain data. The engine does not fetch source APIs or assemble documents.
+The intended full-system engine follows [the background requirements draft](design-spec.md). It would load platform entity types, propagation rules, and view definitions, manage runtime project registrations, accept project-scoped changes, and lease tasks to external impact resolver and materializer processes. Entity IDs and metadata are opaque domain data. The engine does not fetch source APIs or assemble documents.
 
-The baseline schedules directly from storage. Entity coordination records hold only demand and coverage. Partition owners manage task state in memory backed by hybrid task journals: creation/completion for all tasks, detailed progress after promotion. There is no required internal broker, outbox publication marker, or notification queue. HTTP polling is the initial worker transport.
+The target architecture schedules directly from storage. Entity coordination records hold only demand and coverage. Partition owners would manage task state in memory backed by hybrid task journals: creation/completion for all tasks, detailed progress after promotion. There is no required internal broker, outbox publication marker, or notification queue. HTTP polling is a proposed worker transport; the current library uses in-process asynchronous Rust worker traits.
 
-The initial implementation language is Rust. Local storage uses SQLite in-memory or file-backed. Distributed deployments use shared coordination-state storage and accessible partition journals. Engines host configured source partitions; all task operations route to the assigned owner. Any authorized engine may merge entity demand across partitions. Process-local state accelerates execution but never carries the only copy of a work obligation. [storage-requirements.md](storage-requirements.md) specifies the adapter contract and candidate backends.
+The implemented Rust prototype uses in-memory or file-backed SQLite and a local journal. A proposed distributed profile would use shared coordination-state storage and accessible partition journals, with configured source partitions and task operations routed to their assigned owners. Any authorized engine could merge entity demand across partitions. Process-local state must never carry the only copy of a work obligation. The authoritative storage contract is in [the data model](../docs/data-model.md); [storage-requirements.md](storage-requirements.md) retains background requirements and historical backend candidates.
 
 ## Platform startup specification
+
+The following YAML illustrates the proposed full-system configuration. The
+prototype instead persists an immutable Rust `Configuration` including projects
+and subscriptions, and rejects incompatible reopen attempts.
 
 ```yaml
 sourceSystem: catalog
@@ -32,7 +45,7 @@ Projects are not part of this static specification. Impact resolution IDs identi
 
 Initially there is one source-system namespace and one entity type/reference per materializer invocation. Multiple source systems need namespaced declarations. Hot graph/impact resolver migration is unspecified; a restart cannot silently reinterpret a task's graph or worker contract.
 
-## Components
+## Target components
 
 - **Project API:** manage runtime subscriptions, bootstrap, and retirement.
 - **Partition runtime:** discover entity demand and serialize task admission, claims, answers, promotion, and reconciliation in memory.
@@ -40,7 +53,7 @@ Initially there is one source-system namespace and one entity type/reference per
 - **Assignment controller:** static placement initially; versioned cooperative release/expiry and activation for dynamic rebalancing.
 - **External executors:** resolve relationships or fetch, assemble, and publish view documents.
 
-## Runtime projects
+## Proposed runtime project API
 
 ```http
 PUT    /api/projects/{projectId}
@@ -96,6 +109,9 @@ Each partition owner reconstructs an in-memory task map and an index `(coordinat
 
 ## Partition assignment
 
+This is the future multi-partition profile. The prototype has one logical
+partition and operational single-process exclusion, without assignment versions.
+
 Entity identity maps deterministically to a stable logical partition. Engines host multiple partitions; changing engine count does not change entity hashing. Changing the partition count/hash requires a separate migration. Journals/snapshots belong to partitions and must be accessible to their replacement owners. Batches never span partitions.
 
 Static startup configuration is sufficient for the initial profile:
@@ -122,6 +138,11 @@ Every owner replacement, including restart with unchanged partition membership, 
 Refresh uses authoritative reads, a conservative deadline anchored to request start, monotonic elapsed time, and a qualified clock margin. Late responses cannot extend expired old authority. On expiry, stop admission, dispatch, claim renewal, result transitions, journal decisions, and entity-state reconciliation retries; resume only under valid authority. Timeouts end decision authority, not all in-flight effects. Exact activation predicates and clock parameters remain prerequisites for automatic timeout-based rebalancing.
 
 ## Partition journal and replay
+
+This section describes the proposed distributed/checkpointed journal. Current
+local event names, framing, byte-cursor replay, and fail-closed ambiguity handling
+are specified in [the prototype guide](../docs/prototype.md) and
+[multi-input task guide](../docs/multi-input-tasks.md).
 
 The journal is an ordered durable stream. Each event has a unique entryId, partitionId, physical position, assignmentVersion, instanceId, type, and payload. Complete records have a well-defined append order; replay after an acknowledged append includes its committed prefix. A late old append must be ordered before or after an adoption marker, never inserted retroactively into an already-consumed prefix.
 
@@ -261,6 +282,6 @@ Test crash/lost response at creation, promotion, accepted page, target applicati
 
 ## Open implementation choices
 
-Static assignment and hybrid journal execution are the prototype baseline. Cooperative rebalancing semantics are selected, but exact configuration activation/CAS predicates, authority deadlines, coordinator recovery, incarnation claims, and clock margins need qualification before enabling automatic reassignment. Journal framing, ambiguous-append resolution, snapshot publication/GC, payload limits, promotion policies, and transport responses also need concrete choices.
+Static assignment and hybrid journal execution describe the broader target in this draft. The implemented prototype has one logical partition, restartable tasks, concrete local journal framing and payload limits, and stop/reopen handling for ambiguous append outcomes; see [the decision log](../docs/prototype-decisions.md). Cooperative rebalancing still needs exact configuration activation/CAS predicates, authority deadlines, coordinator recovery, incarnation claims, and clock margins. Checkpoint promotion, snapshot publication/GC, and remote transport responses remain unimplemented.
 
-Metadata merge rules, bootstrap refresh/coverage, graph/definition migration, cancellation quiescence, destination deletion ordering, and cluster capacity remain open. None requires restoring task bookkeeping in entity coordination state.
+The prototype's additive routing-metadata policy is provisional. Generic metadata conflict policies, bootstrap refresh/coverage, graph/definition migration, remote cancellation quiescence, destination deletion ordering, and cluster capacity remain open. None requires restoring task bookkeeping in entity coordination state.
