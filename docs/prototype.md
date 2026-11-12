@@ -109,10 +109,18 @@ pending records; it is
 not the globally deadline-aware, project-fair scheduler described for the full
 system. An empty `schedule` result is not a quiescence guarantee. `is_idle()`
 accounts for admitted work and probes the authoritative pending-demand index.
-The current first-fit compatibility selection can repeatedly choose a
-replenished class while another class waits. Bounded lookahead also revalidates
-candidates that will not be admitted. These are measured, unresolved limitations,
-documented in the [sustained-load analysis](benchmarks/sustained-mixed/README.md#outstanding-bottlenecks-and-recommended-order).
+The [configurable admission policies](scheduling.md) now provide round robin
+(default) and greatest outstanding age (max latency), shared by both scheduling
+APIs and both coordinators. Selection is local to the bounded discovery window.
+The previous first-fit selector's starvation is recorded in the historical
+[sustained-load analysis](benchmarks/sustained-mixed/README.md#outstanding-bottlenecks-and-recommended-order).
+Those measurements do not qualify the new policies. The subsequent
+[policy comparison](benchmarks/sustained-mixed/policy-comparison/README.md)
+records their per-change publication latency at 150 changes/s, with one
+five-minute run each; it does not establish a production latency bound.
+Bounded lookahead still
+revalidates candidates that will not be admitted; read amplification and SQLite
+read/write contention remain unresolved.
 
 ## Backend contracts and recovery
 

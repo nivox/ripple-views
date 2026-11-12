@@ -181,14 +181,23 @@ impl BatchScenarioRunner {
         scenario: Scenario,
         mode: BatchCoordinatorMode,
     ) -> Result<Self> {
+        Self::open_with_policy(backend, scenario, mode, crate::SchedulingPolicy::default()).await
+    }
+    pub async fn open_with_policy(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+        mode: BatchCoordinatorMode,
+        policy: crate::SchedulingPolicy,
+    ) -> Result<Self> {
         let handles = backend.open().await?;
         let (control, owner, store_writer, journal_writer) = match mode {
             BatchCoordinatorMode::Sequential => (
                 Control::Sequential(Arc::new(Mutex::new(
-                    Engine::open(
+                    Engine::open_with_policy(
                         handles.store.clone(),
                         handles.journal.clone(),
                         scenario.configuration.clone(),
+                        policy,
                     )
                     .await?,
                 ))),
@@ -199,7 +208,7 @@ impl BatchScenarioRunner {
             BatchCoordinatorMode::Concurrent { operations } => {
                 let store = BatchedStore::new(handles.store.clone(), 64)?;
                 let journal = BatchedJournal::new(handles.journal.clone(), 64)?;
-                let owner = ConcurrentCoordinator::open(
+                let owner = ConcurrentCoordinator::open_with_policy(
                     Arc::new(store.clone()),
                     Arc::new(journal.clone()),
                     scenario.configuration.clone(),
@@ -207,6 +216,7 @@ impl BatchScenarioRunner {
                         max_operations: operations,
                         ..Default::default()
                     },
+                    policy,
                 )
                 .await?;
                 (

@@ -98,6 +98,31 @@ struct State {
     product: Vec<[u64; 3]>,
     dirty_price: Vec<Option<Instant>>,
     dirty_product: Vec<Option<Instant>>,
+    pending_changes: Vec<Vec<PendingChange>>,
+    publication_latencies: Vec<PublicationLatency>,
+}
+struct PendingChange {
+    ordinal: u64,
+    offered_at: Instant,
+    outstanding_outputs: u8,
+}
+#[derive(Serialize)]
+struct PublicationLatency {
+    ordinal: u64,
+    source_type: &'static str,
+    nanos: u64,
+}
+fn latency_summary(samples: &[&PublicationLatency]) -> serde_json::Value {
+    let mut nanos: Vec<_> = samples.iter().map(|s| s.nanos).collect();
+    nanos.sort_unstable();
+    let count = nanos.len();
+    if count == 0 {
+        return serde_json::json!({"count":0,"min_ms":null,"max_ms":null,"avg_ms":null,"p95_ms":null});
+    }
+    let total: u128 = nanos.iter().map(|n| u128::from(*n)).sum();
+    serde_json::json!({"count":count,"min_ms":nanos[0] as f64/1e6,
+        "max_ms":nanos[count-1] as f64/1e6,"avg_ms":total as f64/count as f64/1e6,
+        "p95_ms":nanos[count.saturating_mul(95).div_ceil(100)-1] as f64/1e6})
 }
 impl State {
     fn new(n: usize) -> Self {
@@ -108,9 +133,11 @@ impl State {
             product: vec![[0; 3]; n],
             dirty_price: vec![Some(Instant::now()); n],
             dirty_product: vec![Some(Instant::now()); n],
+            pending_changes: (0..n).map(|_| Vec::new()).collect(),
+            publication_latencies: Vec::new(),
         }
     }
-    fn change(&mut self, ordinal: u64) -> Change {
+    fn change(&mut self, ordinal: u64, offered_at: Instant) -> Change {
         let index = ordinal as usize % self.versions.len();
         let kind = ordinal as usize % 3;
         self.tick += 1;
@@ -120,6 +147,11 @@ impl State {
             self.dirty_price[index].get_or_insert(now);
         }
         self.dirty_product[index].get_or_insert(now);
+        self.pending_changes[index].push(PendingChange {
+            ordinal,
+            offered_at,
+            outstanding_outputs: if kind == 0 { 3 } else { 2 },
+        });
         Change {
             entity: entity(kind, index),
             changed_at: self.tick,
@@ -131,17 +163,38 @@ impl State {
         let WorkKind::Refresh { subscription } = &input.kind else {
             return Err(Error::Invalid("refresh contract".into()));
         };
-        match subscription.id.as_str() {
+        let published_output = match subscription.id.as_str() {
             "s-price" => {
                 self.price[index] = self.versions[index][0];
                 self.dirty_price[index] = None;
+                1
             }
             "s-product" => {
                 self.product[index] = self.versions[index];
                 self.dirty_product[index] = None;
+                2
             }
             _ => return Err(Error::Invalid("unknown output".into())),
-        }
+        };
+        // The same mutex protects source mutation, publication and completion:
+        // each publication includes all changes already registered for this product.
+        let now = Instant::now();
+        let completed = &mut self.publication_latencies;
+        self.pending_changes[index].retain_mut(|change| {
+            change.outstanding_outputs &= !published_output;
+            if change.outstanding_outputs != 0 {
+                return true;
+            }
+            completed.push(PublicationLatency {
+                ordinal: change.ordinal,
+                source_type: ["Price", "Variant", "Product"][change.ordinal as usize % 3],
+                nanos: now
+                    .duration_since(change.offered_at)
+                    .as_nanos()
+                    .min(u64::MAX as u128) as u64,
+            });
+            false
+        });
         Ok(self.tick + 1)
     }
     fn debt(&self) -> Debt {
@@ -382,6 +435,16 @@ async fn main() -> Result<()> {
     }
     let operations = arg("RIPPLE_LOAD_OPERATIONS", 16) as usize;
     let parallelism = arg("RIPPLE_LOAD_INGRESS", 64) as usize;
+    let policy_name = std::env::var("RIPPLE_LOAD_POLICY").unwrap_or_else(|_| "round-robin".into());
+    let policy = match policy_name.as_str() {
+        "round-robin" => SchedulingPolicy::RoundRobin,
+        "max-latency" => SchedulingPolicy::MaxLatency,
+        _ => {
+            return Err(Error::Invalid(
+                "RIPPLE_LOAD_POLICY must be round-robin or max-latency".into(),
+            ));
+        }
+    };
     if rate == 0 || seconds == 0 || products == 0 || parallelism == 0 {
         return Err(Error::Invalid("positive load settings required".into()));
     }
@@ -412,7 +475,7 @@ async fn main() -> Result<()> {
             subscription.view.stability_period = 0;
         }
     }
-    let owner = ConcurrentCoordinator::open(
+    let owner = ConcurrentCoordinator::open_with_policy(
         Arc::new(TimedStore::new(Arc::new(store.clone()), logical.clone())),
         Arc::new(TimedJournal::new(
             Arc::new(journal.clone()),
@@ -423,6 +486,7 @@ async fn main() -> Result<()> {
             max_operations: operations,
             mailbox_capacity: 128,
         },
+        policy,
     )
     .await?;
     let handle = owner.handle();
@@ -474,13 +538,13 @@ async fn main() -> Result<()> {
         stats.clone(),
         stop.clone(),
     ));
-    let (tx, mut rx) = mpsc::channel::<u64>(4096);
+    let (tx, mut rx) = mpsc::channel::<(u64, Instant)>(4096);
     let ingest_stats = stats.clone();
     let ingest_handle = handle.clone();
     let ingest_source = source.clone();
     let dispatcher = tokio::spawn(async move {
         let mut jobs = JoinSet::new();
-        while let Some(ordinal) = rx.recv().await {
+        while let Some((ordinal, offered_at)) = rx.recv().await {
             if jobs.len() >= parallelism {
                 jobs.join_next().await.unwrap()??;
             }
@@ -490,7 +554,7 @@ async fn main() -> Result<()> {
             jobs.spawn(async move {
                 t.started.fetch_add(1, Ordering::Relaxed);
                 t.ingest_active.fetch_add(1, Ordering::Relaxed);
-                let change = s.lock().unwrap().change(ordinal);
+                let change = s.lock().unwrap().change(ordinal, offered_at);
                 let kind = ordinal as usize % 3;
                 let start = Instant::now();
                 let result = h.ingest(change).await;
@@ -519,7 +583,7 @@ async fn main() -> Result<()> {
         let due = ((start.elapsed().as_secs_f64() * rate as f64) as u64).min(total);
         while ordinal < due {
             stats.offered.fetch_add(1, Ordering::Relaxed);
-            match tx.try_send(ordinal) {
+            match tx.try_send((ordinal, Instant::now())) {
                 Ok(()) => {
                     stats.enqueued.fetch_add(1, Ordering::Relaxed);
                 }
@@ -570,6 +634,35 @@ async fn main() -> Result<()> {
     {
         return Err(Error::Invalid("final source/output oracle mismatch".into()));
     }
+    let publication_latency = {
+        let source = source.lock().unwrap();
+        if source.publication_latencies.len() as u64 != drained.enqueued
+            || source
+                .pending_changes
+                .iter()
+                .any(|pending| !pending.is_empty())
+        {
+            return Err(Error::Invalid(
+                "publication latency accounting mismatch".into(),
+            ));
+        }
+        let mut rows = std::fs::File::create(dir.join("publication-latencies.jsonl"))?;
+        for observation in &source.publication_latencies {
+            writeln!(rows, "{}", serde_json::to_string(observation)?)?;
+        }
+        let all: Vec<_> = source.publication_latencies.iter().collect();
+        let mut by_source = serde_json::Map::new();
+        for kind in ["Price", "Variant", "Product"] {
+            let observations: Vec<_> = all
+                .iter()
+                .copied()
+                .filter(|s| s.source_type == kind)
+                .collect();
+            by_source.insert(kind.into(), latency_summary(&observations));
+        }
+        serde_json::json!({"definition":"offered to all affected outputs published; bootstrap excluded; drain included",
+            "percentile":"exact nearest rank", "all":latency_summary(&all), "by_source_type":by_source})
+    };
     let native_final = native.snapshot().delta(&native_before);
     let logical_final = logical.snapshot().delta(&logical_before);
     let metrics = owner.shutdown().await?;
@@ -589,10 +682,110 @@ async fn main() -> Result<()> {
         None
     };
     let summary = serde_json::json!({"rate":rate,"duration_seconds":seconds,"products":products,"entity_keyspace":products*3,"worker_slots":4,"worker_delay_ms":0,"entities_per_task_cap":32,"coordinator_operations":operations,"ingress_parallelism":parallelism,"queue_capacity":4096,"at_arrival_stop":at_stop,"after_drain":drained,"drain_seconds":drained.seconds-at_stop.seconds,"trend":trend,"oracle_verified":true,"native_during_arrivals":native_at_stop,"logical_during_arrivals":logical_at_stop,"native_including_drain":native_final,"logical_including_drain":logical_final,"owner_during_arrivals":owner_at_stop,"owner_including_drain":metrics,"phases_during_arrivals":phases_at_stop,"phases":{"ingestion":stats.ingest.snapshot(),"task_selection":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()},"completed_inputs":stats.inputs.load(Ordering::Relaxed),"admitted_tasks":stats.tasks.load(Ordering::Relaxed),"resolver_by_rule":stats.resolve_by_rule.each_ref().map(|c|c.load(Ordering::Relaxed)),"refresh_by_view":stats.refresh_by_view.each_ref().map(|c|c.load(Ordering::Relaxed)),"resolver_callbacks":stats.resolves.load(Ordering::Relaxed),"refresh_callbacks":stats.refreshes.load(Ordering::Relaxed),"worker_peak":stats.worker_peak.load(Ordering::SeqCst),"acknowledged_by_source_type":stats.ingest_by_type.each_ref().map(|c|c.load(Ordering::Relaxed)),"write_metrics_before":writes_before,"write_metrics_after":writes_after});
+    let summary = {
+        let mut summary = summary;
+        summary["policy"] = serde_json::json!(policy_name);
+        summary["publication_latency"] = publication_latency;
+        summary
+    };
     std::fs::write(
         dir.join("summary.json"),
         serde_json::to_vec_pretty(&summary)?,
     )?;
     println!("{summary}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refresh(view: &str) -> Task {
+        let subscription = commerce_configuration().projects[0]
+            .subscriptions
+            .iter()
+            .find(|s| s.id == view)
+            .unwrap()
+            .clone();
+        Task {
+            id: view.into(),
+            entity: entity(if view == "s-price" { 0 } else { 2 }, 0),
+            record_lifetime: "test".into(),
+            bounds: Bounds::at(1),
+            metadata: Metadata::new(),
+            kind: WorkKind::Refresh { subscription },
+            created_at: 1,
+            eligible_at: 1,
+        }
+    }
+
+    #[test]
+    fn publication_latency_requires_every_affected_output_and_counts_coalesced_changes() {
+        for price_first in [false, true] {
+            let mut state = State::new(1);
+            let price = refresh("s-price");
+            let product = refresh("s-product");
+            state.publish(&price).unwrap();
+            state.publish(&product).unwrap();
+            assert!(state.publication_latencies.is_empty(), "exclude bootstrap");
+            for ordinal in [0, 3, 1] {
+                state.change(ordinal, Instant::now() - Duration::from_secs(1));
+            }
+            state
+                .publish(if price_first { &price } else { &product })
+                .unwrap();
+            assert_eq!(state.publication_latencies.len(), usize::from(!price_first));
+            state
+                .publish(if price_first { &product } else { &price })
+                .unwrap();
+            assert_eq!(state.publication_latencies.len(), 3);
+            assert!(state.pending_changes[0].is_empty());
+            assert!(
+                state
+                    .publication_latencies
+                    .iter()
+                    .all(|l| l.nanos >= 1_000_000_000)
+            );
+            state.publish(&price).unwrap();
+            state.publish(&product).unwrap();
+            assert_eq!(
+                state.publication_latencies.len(),
+                3,
+                "count each change once"
+            );
+        }
+    }
+
+    #[test]
+    fn later_changes_need_new_publication_even_when_previous_change_is_partly_visible() {
+        let mut state = State::new(1);
+        state.change(0, Instant::now());
+        state.publish(&refresh("s-price")).unwrap();
+        state.change(3, Instant::now());
+        state.publish(&refresh("s-product")).unwrap();
+        assert_eq!(state.publication_latencies.len(), 1);
+        assert_eq!(state.publication_latencies[0].ordinal, 0);
+        state.publish(&refresh("s-price")).unwrap();
+        assert_eq!(state.publication_latencies.len(), 2);
+        assert_eq!(state.publication_latencies[1].ordinal, 3);
+    }
+
+    #[test]
+    fn latency_statistics_use_exact_nearest_rank_including_empty_input() {
+        let observations: Vec<_> = (1..=20)
+            .rev()
+            .map(|n| PublicationLatency {
+                ordinal: n,
+                source_type: "Price",
+                nanos: n * 1_000_000,
+            })
+            .collect();
+        let summary = latency_summary(&observations.iter().collect::<Vec<_>>());
+        assert_eq!(
+            summary,
+            serde_json::json!({"count":20,"min_ms":1.0,"max_ms":20.0,"avg_ms":10.5,"p95_ms":19.0})
+        );
+        assert_eq!(latency_summary(&[])["count"], 0);
+        assert!(latency_summary(&[])["p95_ms"].is_null());
+    }
 }

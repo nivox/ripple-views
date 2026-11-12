@@ -166,6 +166,22 @@ impl ConcurrentCoordinator {
         configuration: Configuration,
         options: ConcurrentOptions,
     ) -> Result<Self> {
+        Self::open_with_policy(
+            store,
+            journal,
+            configuration,
+            options,
+            SchedulingPolicy::default(),
+        )
+        .await
+    }
+    pub async fn open_with_policy(
+        store: Arc<dyn CoordinationStore>,
+        journal: Arc<dyn Journal>,
+        configuration: Configuration,
+        options: ConcurrentOptions,
+        policy: SchedulingPolicy,
+    ) -> Result<Self> {
         if options.max_operations == 0
             || options.max_operations > 1024
             || options.mailbox_capacity == 0
@@ -175,7 +191,7 @@ impl ConcurrentCoordinator {
                 "coordinator operations must be 1..=1024 and mailbox 1..=4096".into(),
             ));
         }
-        let engine = Engine::open(store, journal, configuration).await?;
+        let engine = Engine::open_with_policy(store, journal, configuration, policy).await?;
         let (sender, receiver) = mpsc::channel(options.mailbox_capacity);
         let owner = tokio::spawn(run(engine, receiver, options));
         Ok(Self {
@@ -219,7 +235,7 @@ struct Finished {
     seconds: f64,
 }
 enum OwnerEvent {
-    Finished(std::result::Result<Finished, tokio::task::JoinError>),
+    Finished(Box<std::result::Result<Finished, tokio::task::JoinError>>),
     Command(Option<Envelope>),
 }
 
@@ -241,13 +257,13 @@ async fn run(
             break;
         }
         let event = tokio::select! {
-            finished=jobs.join_next(), if !jobs.is_empty() => OwnerEvent::Finished(finished.expect("nonempty jobs")),
+            finished=jobs.join_next(), if !jobs.is_empty() => OwnerEvent::Finished(Box::new(finished.expect("nonempty jobs"))),
             envelope=receiver.recv(), if jobs.len()<options.max_operations && (!stopping || !receiver.is_empty()) => OwnerEvent::Command(envelope),
         };
         let owner_started = Instant::now();
         match event {
             OwnerEvent::Finished(finished) => {
-                match finished {
+                match *finished {
                     Err(_) => {
                         engine.fence.store(true, Ordering::SeqCst);
                     }
@@ -286,6 +302,7 @@ async fn run(
                                     }
                                 }
                                 engine.discovery_cursor = fragment.discovery_cursor;
+                                engine.scheduler = fragment.scheduler;
                                 admission_reserved = 0;
                                 admission_batches_reserved = 0;
                                 admitting = false;
@@ -309,6 +326,7 @@ async fn run(
                                     }
                                 }
                                 engine.discovery_cursor = fragment.discovery_cursor;
+                                engine.scheduler = fragment.scheduler;
                                 admission_reserved = 0;
                                 admission_batches_reserved = 0;
                                 admitting = false;

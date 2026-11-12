@@ -182,15 +182,17 @@ large fan-out can still consume substantial memory. Automatic splitting of worke
 outputs, deadline fairness across heterogeneous backlogs, real worker transports,
 and a production retry/backoff policy need further qualification.
 
-The first-fit selector and its broad revalidation remain unresolved. With one
-free slot, a replenished compatibility class can repeatedly win while another
-waits; a full bounded scan can preserve that bias even as the cursor wraps.
-Selection also re-fetches candidates that may be skipped because their slots
-are owned or the chosen group is already full. The
+The [configurable selector](scheduling.md) now supports round robin (one task
+per ready type before moving projects) and max latency (greatest outstanding
+age). Both retain compatible full-task lookahead. Their decisions are local to
+the candidate window, rather than global fairness guarantees. Selection still
+re-fetches candidates that may be skipped because their slots are owned or the
+chosen group is full. The historical
 [sustained-load bottleneck analysis](benchmarks/sustained-mixed/README.md#outstanding-bottlenecks-and-recommended-order)
-and deterministic fairness probe record these findings. Larger tasks and actor
-concurrency amortize coordination; they do not establish fair service between
-classes or remove selection read amplification.
+measured the previous first-fit policy; its saved results do not qualify the new
+policies. The executable fairness probe now checks both configured policies.
+The subsequent [policy comparison](benchmarks/sustained-mixed/policy-comparison/README.md)
+measures both at 150 changes/s using exact per-change publication latency.
 
 Future work still includes checkpoint/promotion protocols, remote worker claims
 and transports, lifecycle/graph migrations, dynamic partition ownership,

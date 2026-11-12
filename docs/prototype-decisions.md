@@ -53,6 +53,8 @@ single owner for short volatile transitions remain; P26–P29 describe concurren
 | P30 | Durable multi-input `TaskBatch` envelopes with stable per-input identities; old `TaskCreated` replays as singleton tasks | Aligns the task API with the authoritative design. Compatibility includes project incarnation, source, entity type and rule/view contract. Keep per-input lifetime/revision/coverage and partial outcomes. Old binaries cannot read new event variants; validate rollout/migration policy before use outside disposable prototype state. |
 | P31 | Four task worker slots; sequential per-entity callbacks, zero simulated processing delay; admission only when a slot is free | User-selected experimental model isolates coordination amortization. Task count/byte caps are independent of worker count; sparse tasks dispatch immediately. Validate deadline fairness and retained-output memory on real fan-out. Defaults 32 inputs/1 MiB are provisional. See [multi-input tasks](multi-input-tasks.md). |
 | P32 | Sustained-load profiling uses 1024 product chains, equal mixed-level changes, coherent source-version/coverage mocks, bounded open-loop ingress and publication-debt checks | Keeps four sequential workers and zero simulated processing delay; calibration/qualification distinguish acknowledgements from materialization. Store/journal wrappers measure overlapping caller elapsed time, not fsync-only service or CPU. Validate real payloads, API/destination latency, skew and more machines before treating the 150/s observed point as capacity. Selection fairness remains a measured defect, not an accepted permanent policy. |
+| P33 | User-selected configurable admission policies: default round robin and max latency; policy is runtime state separate from persisted domain configuration | Round robin keeps two global cursors and admits one task per ready type before moving projects. Max latency selects maximum outstanding age per project/type, with stable ties. Both select within bounded discovery, preserve batch limits and durability, and share sequential/concurrent behavior. Cursor updates follow durable creation; reopen resets them and may change policy. See [scheduling policies](scheduling.md). Historical first-fit benchmarks do not qualify these policies; P34 records the subsequent comparison, while global fairness and production latency guarantees remain unqualified. |
+| P34 | Exact per-change publication-latency measurement in the sustained fixture; one matched five-minute run per policy at 150 changes/s | Each accepted change completes one observation after all affected views publish, including coalesced changes and tail drain. Bootstrap is excluded. Both runs verified 45,000 changes with zero drops; max latency had lower average/p95/max in this workload. See the [policy comparison](benchmarks/sustained-mixed/policy-comparison/README.md). The single runs do not qualify repeatability, multiple projects, overload capacity, or real source/destination latency. Round robin remains the API default. |
 
 No choice here resolves bootstrap coverage, live subscription retirement,
 graph/resolver migration, automatic reassignment, snapshot publication/GC, or
@@ -64,7 +66,8 @@ tests.
 
 The [sustained mixed-load report](benchmarks/sustained-mixed/README.md) records
 first-fit admission starvation under replenished demand, repeated candidate reads,
-and SQLite read/write connection contention. Fair selection and reading only
-selected candidates are proposed follow-ups, not implemented guarantees. The
+and SQLite read/write connection contention. P33 replaces first-fit selection
+with configurable policies, but guarantees apply only to observed candidates.
+Reading only selected candidates and reducing SQLite contention remain follow-ups. The
 observed 150 changes/s point is workload-specific and includes long publication
 delays; it is not a production latency qualification.

@@ -24,15 +24,30 @@ impl ConcurrentScenarioRunner {
         scenario: Scenario,
         options: ConcurrentOptions,
     ) -> Result<Self> {
+        Self::open_with_policy(
+            backend,
+            scenario,
+            options,
+            crate::SchedulingPolicy::default(),
+        )
+        .await
+    }
+    pub async fn open_with_policy(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+        options: ConcurrentOptions,
+        policy: crate::SchedulingPolicy,
+    ) -> Result<Self> {
         let handles = backend.open().await?;
         let store_writer = BatchedStore::new(handles.store.clone(), options.mailbox_capacity)?;
         let journal_writer =
             BatchedJournal::new(handles.journal.clone(), options.mailbox_capacity)?;
-        let coordinator = ConcurrentCoordinator::open(
+        let coordinator = ConcurrentCoordinator::open_with_policy(
             Arc::new(store_writer.clone()),
             Arc::new(journal_writer.clone()),
             scenario.configuration.clone(),
             options.clone(),
+            policy,
         )
         .await;
         let coordinator = match coordinator {

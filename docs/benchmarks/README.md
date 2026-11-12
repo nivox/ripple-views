@@ -10,10 +10,11 @@ preserved; generated tables have not been rewritten to suggest new timings.
 
 | Experiment | Fixed conditions | Evidence |
 | --- | --- | --- |
-| [Sustained mixed-source load](sustained-mixed/README.md) | Real durable multi-input tasks; four sequential workers; zero simulated delay; all three source levels | Calibration plus 300 s at 150 changes/s, full source-version oracle after drain. Includes phase telemetry, oldest-dirty age, backlog and a deterministic admission-starvation probe. This is the latest end-to-end qualification. |
+| [Policy publication-latency comparison](sustained-mixed/policy-comparison/README.md) | Round robin and max latency; four workers; 1024 product chains; 150 changes/s for 300 s each | Exact per-change min/max/average/p95 with 45,000 observations per policy, zero drops, final output and replay oracles. Raw durations independently verified. One run per policy. |
+| [Sustained mixed-source load](sustained-mixed/README.md) | Previous first-fit selector; real durable multi-input tasks; four sequential workers; zero simulated delay; all three source levels | Calibration plus 300 s at 150 changes/s, full source-version oracle after drain. Includes phase telemetry, oldest-dirty age, backlog and a saved admission-starvation probe. |
 | [Multi-input four-worker comparison](multi-input-four-workers/README.md) | Four sequential workers; zero simulated delay; task caps 1/8/32/128; 64/256 products | 84 verified runs distinguish entity writes from task envelopes, CAS commits and journal syncs. Shows actual task sizes growing with backlog. Finite cases do not establish sustained fairness. |
 
-The sustained run used 1024 product chains and ideal in-memory source/publication
+The historical first-fit sustained run used 1024 product chains and ideal in-memory source/publication
 versions. Its highest validated point was 150 changes/s; 200/s failed publication
 stability although acknowledgements kept up. The run observed 32 s publication lag.
 Backend-call time includes queueing and overlap; it is not additive CPU or pure
@@ -36,7 +37,7 @@ worker task-amortization question.
 | Operation-limit doubling | [70-run report](coordinator-doubling/README.md) | Fixed 16 workers; limits 1–32. The new singleton actor at limit 1 did not reproduce the old driver's performance. |
 | Arrival/backlog pressure | [104-run report](load-pressure/README.md) | Singleton streamed/preloaded comparisons with larger worker pools showed workload-specific crossovers. Worker-count changes and driver protocols prevent transplanting its thresholds to the fixed-four-worker task model. |
 
-For the current status and 120-test scope, see [validation](../validation.md).
+For current status and test scope, see [validation](../validation.md).
 The historical 38/87/101/116 test counts describe earlier stages, not separate
 current configurations. Timing artifacts are evidence, not performance tests
 that should run implicitly during `cargo test`.
@@ -48,7 +49,7 @@ that should run implicitly during `cargo test`.
 | `cargo bench --bench task_batches` | Current multi-input task comparison. Rows identify `worker_slots`, `task_input_limit`, `coordination_operations`, source count and arrival model. |
 | `sustained` example / `sustained-mixed/run-stage.sh` | Open-loop mixed-source qualification; use a fresh artifact directory. Includes one-second metrics and final source-version/replay oracles. |
 | `cargo bench --bench backends` | Legacy singleton worker-concurrency comparison. Rows use `parallelism` for worker capacity and `coordination_parallelism` for actor operation limit. |
-| `admission_fairness_probe` example | Intentionally demonstrates the known selection defect. Successful execution confirms the bad behavior, not a fairness qualification. |
+| `admission_fairness_probe` example | Checks both configured policies against the historical replenishment-starvation case. Successful execution is a deterministic regression check, not a global fairness qualification. |
 
 Run developer commands through `nix develop --command` from the repository root.
 Use the matching report's scripts/filters, including source provenance, for a

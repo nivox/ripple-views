@@ -480,11 +480,19 @@ impl RunOptions {
 
 impl ScenarioRunner {
     pub async fn open(backend: &dyn BackendFactory, scenario: Scenario) -> Result<Self> {
+        Self::open_with_policy(backend, scenario, crate::SchedulingPolicy::default()).await
+    }
+    pub async fn open_with_policy(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+        policy: crate::SchedulingPolicy,
+    ) -> Result<Self> {
         let handles = backend.open().await?;
-        let engine = Engine::open(
+        let engine = Engine::open_with_policy(
             handles.store.clone(),
             handles.journal.clone(),
             scenario.configuration.clone(),
+            policy,
         )
         .await?;
         Ok(Self {

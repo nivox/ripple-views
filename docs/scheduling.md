@@ -1,0 +1,135 @@
+# Configurable admission policies
+
+Admission ordering is a runtime choice, independent of domain configuration and
+execution durability. The prototype supports `SchedulingPolicy::RoundRobin`
+(the default) and `SchedulingPolicy::MaxLatency`. Other policies can be added at
+the selection boundary without changing eligibility, compatibility, batching,
+worker execution, or journal protocols.
+
+## Configuration and scope
+
+Existing `Engine::open` and `ConcurrentCoordinator::open` constructors select
+round robin. `Engine::open_with_policy(store, journal, configuration, policy)`
+and `ConcurrentCoordinator::open_with_policy(store, journal, configuration,
+options, policy)` select explicitly. `ScenarioRunner`, `ConcurrentScenarioRunner`
+and `BatchScenarioRunner` also expose `open_with_policy` with the policy as their
+last argument. For example, substitute `SchedulingPolicy::MaxLatency` to choose
+age-based admission in either sequential or concurrent coordination.
+
+Policy is not part of persisted `Configuration`. A reopen may choose another
+policy while retaining all existing frozen tasks and responsibilities. Cursors
+are volatile and reset on reopen. No new journal format or database migration is
+required. There is no live policy-switch command in this implementation.
+
+Both legacy singleton scheduling and multi-input scheduling use the same policy.
+One selection produces one compatible task batch (one input for the singleton
+API). Multiple free slots repeat selection; a policy does not change worker count.
+
+## Candidate discovery and shared guarantees
+
+Selection operates on a bounded candidate window, not a globally indexed ready
+queue. Rotating pending-index scans visit up to 256 entity records and collect up
+to 1024 eligible input candidates per call. This lookahead is independent of free
+active-input capacity; packing subsequently enforces the 1024 live-input limit.
+Candidates are re-read authoritatively, and slots already owned by active inputs
+are excluded. Existing resolver eligibility, refresh stability/max-latency
+eligibility, record-lifetime/revision checks, and completion ordering still apply.
+
+A project key is `(project_id, incarnation_id)`. Within a project, a work-type
+key orders source namespace, entity type, work-kind discriminator (resolve before
+refresh), and the serialized full rule or subscription/view contract. The JSON
+encoding uses the model's fixed field order and is compared lexicographically.
+This matches existing full compatibility equality; per-input resolver revision
+and subscription scope do not split a compatible type. Configuration-vector order
+and generated task IDs do not determine selection.
+
+Inputs within a selected type are ordered by original `bounds.earliest`, then
+entity key fields. Packing stops at the configured input/serialized-byte limits
+and the remaining active-input capacity. Sparse tasks dispatch immediately;
+there is no batch-fill timer. An input that cannot fit a singleton task fails
+explicitly, as before.
+
+Policies see only the eligible candidates collected in this call. Thus neither
+policy promises global project ordering, global maximum age, or a bounded
+service time across arbitrary backlogs. Achieving that would require broader
+discovery or an additional index. Candidate revalidation read amplification and
+SQLite read/write coupling remain follow-up work.
+
+## Round robin
+
+Exactly two global cursors are retained: `current_project` and `last_work_type`.
+There is no cursor map per project.
+
+1. Continue with the first ready work type greater than `last_work_type` in the
+   current project.
+2. If none exists, move to the first ready project greater than `current_project`,
+   wrapping to the first ready project when necessary, and start its types from
+   the beginning.
+3. Admit one bounded task batch, then update both cursors.
+
+Types do not wrap inside a project visit. Replenishment of an already-served type
+waits until the next project cycle. When several slots are free, a complete
+project cycle can occur within the same call and a type can receive another
+batch on its next visit. With one project/type, both circular traversals return
+to that same choice. Missing/ineligible projects and types are skipped; work
+arriving behind the type cursor waits for the next visit.
+
+For ready types A/X, A/Y, A/Z and B/X, B/Z, admission order is:
+
+```text
+A/X, A/Y, A/Z, B/X, B/Z, A/X, ...
+```
+
+If a call has room for only two tasks, its successor resumes at A/Z. Projects
+with more ready types receive more tasks per visit; this is not equal task
+allocation per project, equal CPU time, or a completion-latency guarantee.
+
+Cursor planning uses a private copy. Only acknowledged durable creations install
+cursor changes, one successful journal chunk at a time. A failed later chunk
+does not install the cursor of uncreated tasks. Concurrent admission owns an
+exclusive discovery reservation; only that job installs its policy state.
+Unrelated ingestion/results cannot overwrite it. Accepted actor operations still
+survive caller cancellation, and uncertain journal appends still fence until
+reopen.
+
+## Max latency
+
+For each ready input:
+
+```text
+latency = now.saturating_sub(bounds.earliest)
+work-type latency = maximum latency of its ready inputs
+project latency = maximum latency of its ready work types
+```
+
+Choose the project with greatest latency, then its greatest-latency type. Equal
+ages use the stable project/type ordering above, including future source times
+whose ages saturate to zero. Within that type, pack oldest inputs first and
+recompute selection for each remaining task slot. No fairness cursors are needed.
+
+This is outstanding age in caller-selected logical timestamp units, not elapsed
+wall time, configured `ViewDefinition.max_latency`, or deadline overdue time.
+Refresh stability continues to control eligibility; ineligible work cannot win
+by age. Resolver demand has no stability delay. The policy is age-prioritized
+and provides no round-robin service bound.
+
+For A/X age12, A/Y age30 and B/X age20, select A/Y. Once its oldest candidates are
+admitted, the remaining candidates determine the next selection.
+
+## Evidence
+
+`tests/scheduling.rs` checks exact project/type sequences, continuation across
+calls, replenishment, singleton/circular behavior, task caps, age aggregation,
+future-time ties, and policy changes on reopen. The same behavioral cases cover
+sequential and concurrent coordination where applicable. Existing batching and
+recovery tests continue to exercise shared durability contracts.
+
+`examples/admission_fairness_probe.rs` now checks both policies against the
+historical two-record replenishment case. Product must be served within three
+admissions while Price keeps arriving. The saved starvation trace and sustained
+benchmark results remain historical evidence of the previous first-fit selector;
+they are not measurements of these new policies. A subsequent
+[five-minute policy comparison](benchmarks/sustained-mixed/policy-comparison/README.md)
+measured both at 150 changes/s with exact per-change publication latency, zero
+drops and verified final state. It is one run per policy, not a capacity search
+or a global fairness/latency guarantee.

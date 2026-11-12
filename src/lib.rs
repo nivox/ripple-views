@@ -5,12 +5,14 @@ pub mod engine;
 pub mod journal;
 pub mod model;
 pub mod scenario;
+mod scheduling;
 pub mod storage;
 pub mod telemetry;
 pub mod traits;
 
 pub use engine::Engine;
 pub use model::*;
+pub use scheduling::SchedulingPolicy;
 pub use traits::*;
 
 #[derive(Debug, thiserror::Error)]

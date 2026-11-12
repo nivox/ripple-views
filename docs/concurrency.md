@@ -196,10 +196,11 @@ instrumentation and representative contention, payload, and arrival patterns.
 
 The [sustained mixed-source report](benchmarks/sustained-mixed/README.md)
 supplies a repeated-update experiment with bounded open-loop ingress and an
-independent publication-debt oracle. It identifies two unresolved admission
-problems: first-fit class selection can starve competing work, and repeated
-candidate revalidation amplifies point reads and delays worker refill. Overlap
-and shared commits do not solve those policies. The report separates the
+independent publication-debt oracle. It identified first-fit starvation and
+candidate revalidation read amplification. Admission now uses configurable
+[round-robin or max-latency policies](scheduling.md); only the exclusive admission
+job installs their volatile cursor state. Revalidation still amplifies point reads
+and delays worker refill. The historical report predates these policies and separates the
 workload-specific validated rate from ingestion-only throughput and retains the
 failing upper points; do not substitute an earlier preload drain number for
 sustained capacity.

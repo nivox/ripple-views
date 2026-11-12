@@ -1,5 +1,10 @@
 # Sustained mixed-source load: capacity and outstanding bottlenecks
 
+This historical campaign used the previous first-fit selector. The subsequent
+[round-robin/max-latency comparison](policy-comparison/README.md) records the
+implemented policies and exact per-change publication latency. The older
+measurements and saved starvation probe below remain unchanged.
+
 **150 source changes/s was the highest tested rate that completed the five-minute
 qualification with bounded observed ingress and publication debt.** At 200/s,
 ingestion kept up but some outputs remained stale for the entire 60-second stage.

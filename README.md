@@ -33,18 +33,23 @@ profile for compatibility; their configurable worker sweep is a different experi
 
 ## Current evidence and limits
 
-The regular suite passes **120 tests**. The
+The regular suite passes **128 tests**. The
 [multi-input comparison](docs/benchmarks/multi-input-four-workers/README.md) shows
 coordination amortization while entity CAS writes stay fixed. The
 [five-minute mixed-source run](docs/benchmarks/sustained-mixed/README.md) validated
 150 changes/s in its configuration: 45,000 changes across Prices, Variants and
 Products, no drops, and a verified final output state after drain.
 
-This is not a production capacity or latency guarantee. First-fit task selection
-can starve competing work, and observed oldest-dirty age reached 32 s. Candidate
-revalidation and SQLite read/write coupling are measured follow-up targets;
-those fixes are not implemented. Sources and benchmark outputs are in memory,
-while the file profile persists coordination and execution history.
+Those measurements used the previous first-fit task selector; observed
+oldest-dirty age reached 32 s. Admission now supports configurable
+[round-robin and max-latency policies](docs/scheduling.md), with selection scoped
+to bounded discovery windows. A fresh [five-minute policy comparison](docs/benchmarks/sustained-mixed/policy-comparison/README.md)
+at 150 changes/s measured per-change publication p95 of 7.303 s for round robin
+and 2.355 s for max latency, with zero drops and verified final outputs in both
+runs. These are workload-specific observations, not production latency bounds.
+Candidate revalidation and SQLite read/write coupling remain follow-up targets.
+Sources and benchmark outputs are in memory, while the file profile persists
+coordination and execution history.
 
 ## Documentation
 

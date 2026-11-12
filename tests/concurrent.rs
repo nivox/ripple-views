@@ -143,6 +143,7 @@ impl ProbeJournal {
             (JournalEvent::TaskCreated(_), 1)
                 | (JournalEvent::InputCompleted { .. }, 2)
                 | (JournalEvent::Reconciled { .. }, 3)
+                | (JournalEvent::TaskBatchCreated(_), 4)
         )
     }
 }
@@ -341,6 +342,49 @@ async fn cancelled_admission_keeps_slot_reserved_until_durable_installation() {
             .count(),
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelled_batch_admission_advances_round_robin_after_durable_installation() {
+    let store = Arc::new(SqliteStore::memory().await.unwrap());
+    let journal = ProbeJournal::new(4);
+    let coordinator = actor(store, journal.clone()).await;
+    let h = coordinator.handle();
+    for id in ["a", "b"] {
+        h.ingest(change(id, 10)).await.unwrap();
+    }
+    let product = Change {
+        entity: commerce_entity("Product", "product"),
+        changed_at: 10,
+        metadata: Metadata::new(),
+    };
+    h.ingest(product.clone()).await.unwrap();
+    journal.gate.arm();
+    let caller_handle = h.clone();
+    let caller =
+        tokio::spawn(async move { caller_handle.schedule_batches(100, 1, 1, 1024 * 1024).await });
+    journal.gate.entered().await;
+    caller.abort();
+    let _ = caller.await;
+    // An unrelated operation finishes from a fragment carrying the old cursor.
+    h.ingest(product).await.unwrap();
+    journal.gate.release();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if h.snapshot().await.unwrap().reserved_batch_count == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("cancelled caller's admission did not finish");
+    let next = h.schedule_batches(100, 1, 1, 1024 * 1024).await.unwrap();
+    assert!(matches!(next[0].inputs[0].kind, WorkKind::Refresh { .. }));
+    assert_eq!(next[0].inputs[0].entity.entity_type, "Price");
+    let next = h.schedule_batches(100, 1, 1, 1024 * 1024).await.unwrap();
+    assert_eq!(next[0].inputs[0].entity.entity_type, "Product");
+    coordinator.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

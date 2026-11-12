@@ -1,5 +1,7 @@
 //! Serialized single-partition owner. Mutating calls require `&mut self` so a
 //! caller can place the engine behind one Tokio mutex or drive it as an actor.
+use crate::SchedulingPolicy;
+use crate::scheduling::{Candidates, Scheduler};
 use crate::{
     CasOutcome, CasWrite, CoordinationStore, Error, Journal, MAX_CAS_BATCH_BYTES,
     MAX_CAS_BATCH_ITEMS, MAX_JOURNAL_BATCH_BYTES, MAX_JOURNAL_BATCH_ITEMS, Result, model::*,
@@ -109,6 +111,7 @@ pub struct Engine {
     configuration: Configuration,
     pub(crate) executions: BTreeMap<String, Execution>,
     pub(crate) discovery_cursor: Option<String>,
+    pub(crate) scheduler: Scheduler,
     pub(crate) poisoned: bool,
     pub(crate) fence: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -121,6 +124,7 @@ impl Engine {
             configuration: self.configuration.clone(),
             executions,
             discovery_cursor: self.discovery_cursor.clone(),
+            scheduler: self.scheduler.clone(),
             poisoned: self.poisoned,
             fence: self.fence.clone(),
         }
@@ -138,6 +142,16 @@ impl Engine {
         journal: Arc<dyn Journal>,
         configuration: Configuration,
     ) -> Result<Self> {
+        Self::open_with_policy(store, journal, configuration, SchedulingPolicy::default()).await
+    }
+
+    /// Open with a runtime admission policy. Policy/cursors are not persisted.
+    pub async fn open_with_policy(
+        store: Arc<dyn CoordinationStore>,
+        journal: Arc<dyn Journal>,
+        configuration: Configuration,
+        policy: SchedulingPolicy,
+    ) -> Result<Self> {
         validate_configuration(&configuration)?;
         let storage_id = store.initialize(&configuration).await?;
         let journal_len = journal.len().await?;
@@ -147,6 +161,7 @@ impl Engine {
             configuration,
             executions: BTreeMap::new(),
             discovery_cursor: None,
+            scheduler: Scheduler::new(policy),
             poisoned: false,
             fence: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
@@ -308,11 +323,23 @@ impl Engine {
         now: Timestamp,
         limit: usize,
     ) -> Result<Vec<Task>> {
-        let tasks = self.discover_candidates(now, limit).await?;
+        let plans = self
+            .plan_admission(now, limit, 1, MAX_JOURNAL_BATCH_BYTES)
+            .await?;
+        let mut states = BTreeMap::new();
+        let tasks: Vec<_> = plans
+            .into_iter()
+            .map(|(batch, state)| {
+                let task = batch.inputs.into_iter().next().expect("nonempty plan");
+                states.insert(task.id.clone(), state);
+                task
+            })
+            .collect();
         for entries in journal_batches(tasks.iter().cloned().map(JournalEvent::TaskCreated))? {
             self.append_entries(&entries).await?;
             for entry in entries {
                 if let JournalEvent::TaskCreated(task) = entry.event {
+                    self.scheduler = states.remove(&task.id).expect("planned state");
                     self.executions.insert(
                         task.id.clone(),
                         Execution {
@@ -329,12 +356,9 @@ impl Engine {
         Ok(tasks)
     }
 
-    async fn discover_candidates(&mut self, now: Timestamp, limit: usize) -> Result<Vec<Task>> {
+    async fn discover_candidates(&mut self, now: Timestamp) -> Result<Vec<Task>> {
         self.ready()?;
-        let capacity = limit.min(MAX_ACTIVE_TASKS.saturating_sub(self.executions.len()));
-        if capacity == 0 {
-            return Ok(Vec::new());
-        }
+        let capacity = MAX_ACTIVE_TASKS;
         let mut states = self
             .store
             .scan_pending(self.discovery_cursor.as_deref(), DISCOVERY_WINDOW)
@@ -450,53 +474,23 @@ impl Engine {
         if max_batches == 0 {
             return Ok(Vec::new());
         }
-        // Bounded lookahead crosses compatibility classes; alternating ready
-        // kinds must not halve a batch when only one worker slot is free.
-        let limit = MAX_ACTIVE_TASKS.saturating_sub(self.executions.len());
-        let candidates = self.discover_candidates(now, limit).await?;
-        let durable_budget = MAX_JOURNAL_BATCH_BYTES.saturating_sub(task_batch_envelope_bytes()?);
-        let mut batches = Vec::<TaskBatch>::new();
-        let mut sizes = Vec::<usize>::new();
-        for task in candidates {
-            let input_bytes = serde_json::to_vec(&task)?.len();
-            let mut chosen = None;
-            for (index, batch) in batches.iter().enumerate() {
-                let next_size = sizes[index]
-                    .saturating_add(input_bytes)
-                    .saturating_add(usize::from(!batch.inputs.is_empty()));
-                if batch.inputs.len() < max_inputs
-                    && compatible_inputs(&batch.inputs[0], &task)
-                    && next_size <= max_bytes
-                    && next_size <= durable_budget
-                {
-                    chosen = Some(index);
-                    break;
-                }
-            }
-            if let Some(index) = chosen {
-                sizes[index] += input_bytes + usize::from(!batches[index].inputs.is_empty());
-                batches[index].inputs.push(task);
-            } else if batches.len() < max_batches {
-                let mut batch = TaskBatch {
-                    id: Uuid::new_v4().to_string(),
-                    inputs: Vec::new(),
-                };
-                let size = serde_json::to_vec(&batch)?
-                    .len()
-                    .saturating_add(input_bytes);
-                if size > max_bytes || size > durable_budget {
-                    return invalid("one frozen task input cannot fit the batch byte limit");
-                }
-                batch.inputs.push(task);
-                sizes.push(size);
-                batches.push(batch);
-            }
-        }
+        let plans = self
+            .plan_admission(now, max_batches, max_inputs, max_bytes)
+            .await?;
+        let mut states = BTreeMap::new();
+        let batches: Vec<_> = plans
+            .into_iter()
+            .map(|(batch, state)| {
+                states.insert(batch.id.clone(), state);
+                batch
+            })
+            .collect();
         for entries in journal_batches(batches.iter().cloned().map(JournalEvent::TaskBatchCreated))?
         {
             self.append_entries(&entries).await?;
             for entry in entries {
                 if let JournalEvent::TaskBatchCreated(batch) = entry.event {
+                    self.scheduler = states.remove(&batch.id).expect("planned state");
                     for (input_index, task) in batch.inputs.into_iter().enumerate() {
                         self.executions.insert(
                             task.id.clone(),
@@ -513,6 +507,70 @@ impl Engine {
             }
         }
         Ok(batches)
+    }
+
+    async fn plan_admission(
+        &mut self,
+        now: Timestamp,
+        max_batches: usize,
+        max_inputs: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<(TaskBatch, Scheduler)>> {
+        let mut capacity = MAX_ACTIVE_TASKS.saturating_sub(self.executions.len());
+        if capacity == 0 || max_batches == 0 {
+            return Ok(Vec::new());
+        }
+        // Lookahead is independent of free input slots: a tight capacity limit
+        // must not force selection of whichever class occurs first by row key.
+        let mut candidates = Candidates::new();
+        for task in self.discover_candidates(now).await? {
+            candidates
+                .entry(Scheduler::key(&task)?)
+                .or_default()
+                .push(task);
+        }
+        for inputs in candidates.values_mut() {
+            inputs.sort_by(|a, b| {
+                (a.bounds.earliest, &a.entity).cmp(&(b.bounds.earliest, &b.entity))
+            });
+        }
+        let durable_budget = MAX_JOURNAL_BATCH_BYTES.saturating_sub(task_batch_envelope_bytes()?);
+        let byte_limit = max_bytes.min(durable_budget);
+        let mut scheduler = self.scheduler.clone();
+        let mut plans = Vec::new();
+        while plans.len() < max_batches && capacity > 0 {
+            let Some(key) = scheduler.select(&candidates, now) else {
+                break;
+            };
+            let inputs = candidates.get_mut(&key).expect("selected group");
+            let mut batch = TaskBatch {
+                id: Uuid::new_v4().to_string(),
+                inputs: Vec::new(),
+            };
+            let mut bytes = serde_json::to_vec(&batch)?.len();
+            let mut take = 0;
+            for task in inputs.iter().take(max_inputs.min(capacity)) {
+                let next = bytes
+                    .saturating_add(serde_json::to_vec(task)?.len())
+                    .saturating_add(usize::from(take > 0));
+                if next > byte_limit {
+                    if take == 0 {
+                        return invalid("one frozen task input cannot fit the batch byte limit");
+                    }
+                    break;
+                }
+                bytes = next;
+                take += 1;
+            }
+            batch.inputs.extend(inputs.drain(..take));
+            capacity -= take;
+            if inputs.is_empty() {
+                candidates.remove(&key);
+            }
+            scheduler.admitted(key);
+            plans.push((batch, scheduler.clone()));
+        }
+        Ok(plans)
     }
 
     pub fn batches(&self) -> Vec<TaskBatch> {
