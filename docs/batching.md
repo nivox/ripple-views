@@ -1,5 +1,10 @@
 # Storage and result batching
 
+Default **ephemeral** task execution uses no task journal. The journal-specific
+barriers below apply to explicit **checkpointed** execution. Both modes retain
+target/publication-before-source-reconciliation and per-record CAS; see
+[execution modes](task-execution.md) for the current contracts.
+
 Explicit batching reduces repeated coordination-store commits and journal
 synchronizations while preserving the per-record CAS contract and durability ordering in
 [data-model.md](data-model.md). The same primitives support the sequential engine
@@ -10,7 +15,7 @@ The [prototype guide](prototype.md) describes the surrounding engine and scenari
 framework. The [decision log](prototype-decisions.md) records the provisional
 choices. Three different groupings now coexist:
 
-- A durable `TaskBatch` owns compatible frozen inputs, journals one creation,
+- A `TaskBatch` owns compatible frozen inputs, journals creation in checkpointed mode,
   and preserves each input's progress and completion. This is the current
   [worker-task API](multi-input-tasks.md), not just a transport optimization.
 - An explicit CAS or journal append batch shares backend call/commit costs.
@@ -128,7 +133,7 @@ protocol transitions are whole-call errors rather than storage deferrals.
 The existing `apply_resolution_page` and `complete_refresh` methods remain
 single-input entry points. Applications using explicit result batches must keep
 deferred worker outputs until accepted or until recovery deliberately restarts
-their restartable tasks. A durable completion whose entity reconciliation is
+their ephemeral tasks. A durable completion whose entity reconciliation is
 deferred does not need another source lookup, assembly, or publication. The
 single-input methods report a deferred outcome as an error and stop immediately
 on an uncertain mutation instead of making the explicit batch path's unknown
@@ -141,7 +146,7 @@ This check does not make an arbitrary unknown task ID a successful result. The
 scenario driver keeps this distinction and acknowledges only previously
 attempted deferred inputs through that path.
 
-The ordering remains:
+The checkpointed ordering is:
 
 1. `schedule_batches` journals `TaskBatchCreated` with full frozen membership
    before returning a task for dispatch. Legacy `schedule` journals singleton

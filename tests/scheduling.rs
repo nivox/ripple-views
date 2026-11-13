@@ -68,7 +68,7 @@ impl Owner {
         let journal = Arc::new(MemoryJournal::default());
         if concurrent {
             Self::Concurrent(
-                ConcurrentCoordinator::open_with_policy(
+                ConcurrentCoordinator::open_checkpointed_with_policy(
                     store,
                     journal,
                     c,
@@ -80,7 +80,7 @@ impl Owner {
             )
         } else {
             Self::Sequential(Box::new(
-                Engine::open_with_policy(store, journal, c, policy)
+                Engine::open_checkpointed_with_policy(store, journal, c, policy)
                     .await
                     .unwrap(),
             ))
@@ -267,7 +267,7 @@ async fn singleton_api_uses_policy_and_reopen_can_change_policy_without_changing
     let c = configuration();
     let store = Arc::new(SqliteStore::memory().await.unwrap());
     let journal = Arc::new(MemoryJournal::default());
-    let mut e = Engine::open(store.clone(), journal.clone(), c.clone())
+    let mut e = Engine::open_checkpointed(store.clone(), journal.clone(), c.clone())
         .await
         .unwrap();
     e.ingest(change("A", "Price", "0", 10)).await.unwrap();
@@ -275,9 +275,10 @@ async fn singleton_api_uses_policy_and_reopen_can_change_policy_without_changing
     let first = e.schedule(100, 1).await.unwrap();
     assert_eq!(label(&first[0]), "A/Price/resolve");
     drop(e);
-    let mut reopened = Engine::open_with_policy(store, journal, c, SchedulingPolicy::MaxLatency)
-        .await
-        .unwrap();
+    let mut reopened =
+        Engine::open_checkpointed_with_policy(store, journal, c, SchedulingPolicy::MaxLatency)
+            .await
+            .unwrap();
     assert_eq!(
         reopened.tasks()[0].id,
         first[0].id,

@@ -1,15 +1,15 @@
 # Ripple Views: data model and durability
 
-The engine separates durable **demand and coverage** from recoverable **execution state**. Entity records say what still needs to happen; partition journals preserve admitted work and authoritative outcomes; memory organizes its execution. This separation implements the [design invariants](design.md#invariants-and-the-rules-that-preserve-them) without task reservations on entity records or transactions spanning all affected entities.
+The engine separates durable **demand and coverage** from **execution state**. Entity records say what still needs to happen; memory organizes ephemeral execution, while partition journals preserve checkpointed inputs and authoritative outcomes. This separation implements the [design invariants](design.md#invariants-and-the-rules-that-preserve-them) without task reservations on entity records or transactions spanning all affected entities.
 
 The structures below are logical contracts, not a finalized database schema or wire format. This document consolidates [engine-spec.md](../specs/engine-spec.md), [storage-requirements.md](../specs/storage-requirements.md), and [price-flow-example.md](../specs/price-flow-example.md). Assignment authority and journal version filtering are detailed in [partitioing.md](partitioing.md).
 
 See the [implemented SQLite/file-journal profile](prototype.md) and its
 [provisional decisions](prototype-decisions.md) for concrete schema, framing,
 recovery, and scenario-testing boundaries.
-The current implementation covers fixed configuration, restartable task batches,
+The current implementation covers fixed configuration, ephemeral and checkpointed task batches,
 per-input outcomes, and local process recovery. The control-plane lifecycle,
-checkpointed execution, adoption, and snapshot structures below also describe
+richer checkpoints, adoption, and snapshot structures below also describe
 future protocols; their presence here does not imply implementation.
 
 ## Three state layers
@@ -120,13 +120,20 @@ the batch; issuing several independent single-input worker calls concurrently
 does not create a multi-input task. See [multi-input tasks](multi-input-tasks.md)
 for the implemented admission and worker interfaces.
 
+Ephemeral ready-queue membership is provisional until assignment. Changed source
+demand can remove individual unassigned inputs without a journal event; clean
+siblings keep their identities and order, and durable entity demand remains.
+Assigned input snapshots are never rewritten by this mechanism. See
+[source-change invalidation](ready-queue.md#source-change-invalidation).
+
 The owner maintains an index `(recordLifetimeId, work slot) -> unfinished input`,
 scoped to the corresponding entity identity. A work slot identifies the rule or
 subscription/view/version. Short serialized admission reservations plus this
 reconstructed index prevent duplicate local admission while creation I/O runs.
-Reservations consume bounded capacity, and dispatch waits for known creation
-durability. Completed-but-unreconciled inputs retain their slots until settlement
-is durably recorded.
+Reservations consume bounded capacity. Checkpointed dispatch waits for creation
+durability; ephemeral admission is memory-only. Completed-but-unreconciled inputs
+retain their slots until durable source settlement (and, for checkpointed inputs,
+its journal marker).
 
 Other in-memory indexes locate current claims, due retries, blocked work, accepted pages being applied, and outcomes awaiting reconciliation. They need no independently indexed durable task rows. Demand queries discover entities never admitted to a task; notifications only reduce latency. Bounded scans must eventually expose all pending work, and stale candidates must be revalidated.
 
@@ -137,18 +144,19 @@ CAS, including when two resolver pages reach the same target. The prototype's
 sequential `Engine` remains a baseline, while `ConcurrentCoordinator` implements
 this overlap; neither requires a lock spanning the whole durable operation.
 
-| Execution state | Restartable | Checkpointed |
+| Execution state | Ephemeral | Checkpointed |
 | --- | --- | --- |
-| Frozen creation and per-input completion | Journaled | Journaled |
-| Claims and renewals | Memory only | Journaled, with absolute expiries |
-| Intermediate pages/continuations | Memory only | Accepted pages and applied checkpoints journaled |
-| Short retries and intermediate diagnostics | Memory only | Journaled transitions |
-| Recovery | Restart unfinished inputs from frozen creation with fresh claims | Restore authoritative progress, retry state, pending page application, and still-valid claims |
+| Frozen creation and per-input completion | Memory only | Journaled |
+| In-process ownership | Memory only | Memory only; remote durable claims are future work |
+| Intermediate pages/continuations | Memory only | Applied-page continuation journaled |
+| Short retries and intermediate diagnostics | Memory only | Memory only; durable retry state is future work |
+| Recovery | Rediscover demand with fresh identities | Restore frozen inputs, acknowledged continuation and final outcomes |
 
-Loss of memory never removes the only work obligation. It may lose progress. Persisting a claim does not persist the worker's computation, and replay never restarts its lease duration.
-Only restartable execution is currently implemented. Checkpointed claims,
-promotion, and restored absolute expiry in the right-hand column are extension
-contracts rather than current worker-lease guarantees. Current workers run in
+Loss of memory never removes the only work obligation. It may lose progress.
+Both modes are implemented; their exact barriers and migration limits are in
+[execution modes](task-execution.md). The term “restartable” is retired. Durable
+claims, accepted-but-unapplied pages, live promotion and restored absolute expiry
+remain future protocols. Current workers run in
 process with input reservations; an external claim/renewal/lease protocol is not
 implemented.
 
@@ -170,18 +178,21 @@ provide replay cursors.
 | `ClaimGranted`, `ClaimRenewed` | Checkpointed attempt identity and absolute expiry | Future checkpointed protocol |
 | `PageAccepted` | Checkpointed input/claim/page IDs, bounded targets, continuation, final-page flag | Future checkpointed protocol |
 | `PageApplied` | All accepted page target merges are durable; continuation may advance | Future checkpointed protocol |
-| `InputCompleted` | Resolver exhaustion or verified view coverage, in both modes | Implemented per input |
+| `InputProgress` | Applied-page continuation for checkpointed execution | Implemented per input |
+| `InputCompleted` | Resolver exhaustion or verified view coverage for checkpointed execution | Implemented per input |
 | `InputFailed`, `InputBlocked` | Checkpointed retry and diagnostic state | Future checkpointed protocol |
-| `InputCanceled` | Terminal cancellation/supersession; no successful coverage, live demand preserved | Future lifecycle protocol |
+| `InputCanceled` | Durable cancellation/supersession of checkpointed work; no successful coverage, live demand preserved | Future lifecycle protocol; ephemeral preparation cancellation has no journal event |
 | `Reconciled` | One input's outcome is settled; its slot can be released | Implemented per input |
 | `ReconciliationCheckpoint` | Fully settled prefix of outcome reconciliation, optionally batched | Future compact checkpoint protocol |
 
-The essential ordering is:
+The journal ordering below applies to checkpointed execution. Ephemeral execution
+uses the same target/publication-before-source-reconciliation barriers without
+task journal events; see [execution modes](task-execution.md).
 
 ```text
 commit entity demand                         → acknowledge ingestion
 commit task creation snapshot                → dispatch work
-restartable page: commit all target merges   → advance memory continuation
+checkpointed page: commit all target merges  → commit InputProgress → advance continuation
 commit TaskPromoted                          → rely on detailed journaling
 checkpointed page: commit PageAccepted       → apply targets durably → commit PageApplied
 publish/verify view output                   → commit InputCompleted
@@ -244,15 +255,16 @@ The completed input can retire even on a revision mismatch: remaining entity dem
 
 For view refresh, merge coverage monotonically and reevaluate **current**, not merely captured, bounds using the formula in [design.md](design.md#time-coverage-why-independently-refreshed-views-converge). A concurrent revision/change does not force another refresh when verified coverage already exceeds it. Equality still leaves demand pending.
 
-Reconciliation is idempotent and follows journal completion in both modes. Keep a
-slot until its outcome is reconciled or authoritatively inapplicable and settlement
-is durably recorded. The prototype writes `Reconciled` before recycling the slot;
+Reconciliation is idempotent. In checkpointed mode it follows journal completion; ephemeral
+outcomes remain in memory until source settlement. Keep a slot until its outcome
+is reconciled or authoritatively inapplicable. Ephemeral source CAS establishes
+durable settlement; checkpointed execution also writes `Reconciled` before recycling the slot;
 otherwise replay could see two live inputs for it. A reconciliation watermark may
 pass only a fully settled prefix, never an unresolved outcome. The prototype
 retains history rather than implementing snapshot or prefix-checkpoint retention.
 
 CAS batches report success, conflict, or uncertainty per entity. Reconciliation
-can settle successful siblings while retaining journal-backed outcomes for
+can settle successful siblings while retaining outcomes (journal-backed in checkpointed mode) for
 unresolved inputs. Retry only unresolved mutations from authoritative current
 state; do not resend stale replacement records or rerun a materializer merely
 because reconciliation conflicted. Several outcomes affecting one entity may be
@@ -293,7 +305,7 @@ A's owner reserves the slot and journals a task creation snapshot containing
 same per-input ordering. Dispatch follows known journal durability. Price state
 has no task pointer and its revision remains 7.
 
-A crash after creation restores the task and index. Since execution is restartable, an old memory-only claim is invalid and a new claim begins from the same snapshot. An ambiguous creation append must be resolved rather than blindly creating another task.
+A crash after creation restores the task and index. This trace uses checkpointed execution; in-process ownership is reconstructed and frozen inputs resume from any acknowledged continuation. An ambiguous creation append must be resolved rather than blindly creating another task.
 
 ### 3. Apply the Price-to-Variant page
 
@@ -349,7 +361,7 @@ When all relevant entity demand is complete, lifetime/version CAS may delete a c
 | Failure/race | Recovery behavior | Required assumption |
 | --- | --- | --- |
 | Lost notifications or unavailable target owner | Discover committed pending demand later | Discovery cannot permanently hide work; target store remains durable |
-| Crash midway through target page | Repeat unfinished restartable traversal, or replay checkpointed accepted page | Idempotent CAS merges; advance only after durable targets |
+| Crash midway through target page | Rediscover ephemeral demand, or resume checkpointed applied-page continuation | Idempotent CAS merges; advance only after durable targets |
 | Relationship set changes between traversals | A repeated lookup may return different targets | Additions/removals have complete independent events and deletion routing |
 | Missing intermediate entity | End only the path covered independently by its deletion | Confirmed absence and sufficient routing; errors block/retry |
 | Concurrent ingestion and completion | CAS retry under valid authority; revisions or coverage preserve newer demand | Atomic single-record mutations and non-repeating lifetimes/revisions |
@@ -389,7 +401,7 @@ requirements for a future distributed profile.
 installation must be serialized, capacity bounded, and indexes reconstructed
 before serving. Independent I/O operations can overlap under those reservations;
 CAS handles shared records and each input retains its durability barriers. Do not
-treat volatile restartable claims as recoverable promises. Derived relevance
+treat volatile ephemeral claims as recoverable promises. Derived relevance
 caches must use graph version/selection keys, and caches containing entity data
 must be tenant-scoped.
 
@@ -422,7 +434,7 @@ at creation, promotion, page acceptance/application, completion, reconciliation,
 and snapshot boundaries; ambiguous responses; revision reopening; record
 recreation; absolute expiry; subscription retirement; delayed appends on both
 sides of adoption; stale snapshots; and overlapping entity CAS. The
-[validation guide](validation.md) distinguishes current restartable/profile tests
+[validation guide](validation.md) distinguishes current execution-mode and profile tests
 from these future protocol requirements. Measure bytes/writes/flushes per input,
 replay time, repeated work, promotion rate, memory, discovery lag, and
 cross-partition fan-out. Correct contracts alone do not establish throughput.

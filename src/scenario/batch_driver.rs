@@ -4,6 +4,7 @@ use crate::{
     batching::{BatchedJournal, BatchedStore},
     concurrent::{ConcurrentCoordinator, ConcurrentOptions, CoordinatorHandle},
     engine::{ApplyResult, TaskResult},
+    ready::{ReadyQueueOptions, ReadyQueueSnapshot},
 };
 use std::sync::atomic::AtomicU64;
 
@@ -18,6 +19,9 @@ pub struct BatchRunOptions {
     pub max_inputs_per_task: usize,
     pub max_task_bytes: usize,
     pub max_steps: usize,
+    /// Concurrent ephemeral runs prefill by default. Batch caps above apply to
+    /// queue preparation too; None retains the direct-admission control.
+    pub ready_queue: Option<ReadyQueueOptions>,
 }
 impl Default for BatchRunOptions {
     fn default() -> Self {
@@ -25,6 +29,7 @@ impl Default for BatchRunOptions {
             max_inputs_per_task: 32,
             max_task_bytes: 1024 * 1024,
             max_steps: 100_000,
+            ready_queue: Some(ReadyQueueOptions::default()),
         }
     }
 }
@@ -47,6 +52,10 @@ pub struct BatchRunReport {
     pub ingestion_seconds: f64,
     pub ingestion_queue_seconds: f64,
     pub ingested_changes: usize,
+    pub ready_queue: Option<ReadyQueueSnapshot>,
+    pub dispatch_seconds: f64,
+    pub cancelled_inputs: usize,
+    pub cancelled_batches: usize,
 }
 #[derive(Default)]
 struct BatchStats {
@@ -174,6 +183,7 @@ pub struct BatchScenarioRunner {
     pub journal: Arc<dyn Journal>,
     pub workers: Arc<FixtureWorkers>,
     pub diagnostics: Option<Arc<dyn BackendDiagnostics>>,
+    execution_mode: ExecutionMode,
 }
 impl BatchScenarioRunner {
     pub async fn open(
@@ -189,18 +199,52 @@ impl BatchScenarioRunner {
         mode: BatchCoordinatorMode,
         policy: crate::SchedulingPolicy,
     ) -> Result<Self> {
+        Self::open_with_execution_mode(backend, scenario, mode, policy, ExecutionMode::Ephemeral)
+            .await
+    }
+    pub async fn open_checkpointed(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+        mode: BatchCoordinatorMode,
+    ) -> Result<Self> {
+        Self::open_with_execution_mode(
+            backend,
+            scenario,
+            mode,
+            crate::SchedulingPolicy::default(),
+            ExecutionMode::Checkpointed,
+        )
+        .await
+    }
+    pub async fn open_with_execution_mode(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+        mode: BatchCoordinatorMode,
+        policy: crate::SchedulingPolicy,
+        execution_mode: ExecutionMode,
+    ) -> Result<Self> {
         let handles = backend.open().await?;
         let (control, owner, store_writer, journal_writer) = match mode {
             BatchCoordinatorMode::Sequential => (
-                Control::Sequential(Arc::new(Mutex::new(
-                    Engine::open_with_policy(
-                        handles.store.clone(),
-                        handles.journal.clone(),
-                        scenario.configuration.clone(),
-                        policy,
-                    )
-                    .await?,
-                ))),
+                Control::Sequential(Arc::new(Mutex::new(match execution_mode {
+                    ExecutionMode::Ephemeral => {
+                        Engine::open_ephemeral_with_policy(
+                            handles.store.clone(),
+                            scenario.configuration.clone(),
+                            policy,
+                        )
+                        .await?
+                    }
+                    ExecutionMode::Checkpointed => {
+                        Engine::open_checkpointed_with_policy(
+                            handles.store.clone(),
+                            handles.journal.clone(),
+                            scenario.configuration.clone(),
+                            policy,
+                        )
+                        .await?
+                    }
+                }))),
                 None,
                 None,
                 None,
@@ -208,17 +252,31 @@ impl BatchScenarioRunner {
             BatchCoordinatorMode::Concurrent { operations } => {
                 let store = BatchedStore::new(handles.store.clone(), 64)?;
                 let journal = BatchedJournal::new(handles.journal.clone(), 64)?;
-                let owner = ConcurrentCoordinator::open_with_policy(
-                    Arc::new(store.clone()),
-                    Arc::new(journal.clone()),
-                    scenario.configuration.clone(),
-                    ConcurrentOptions {
-                        max_operations: operations,
-                        ..Default::default()
-                    },
-                    policy,
-                )
-                .await?;
+                let options = ConcurrentOptions {
+                    max_operations: operations,
+                    ..Default::default()
+                };
+                let owner = match execution_mode {
+                    ExecutionMode::Ephemeral => {
+                        ConcurrentCoordinator::open_ephemeral_with_policy(
+                            Arc::new(store.clone()),
+                            scenario.configuration.clone(),
+                            options,
+                            policy,
+                        )
+                        .await?
+                    }
+                    ExecutionMode::Checkpointed => {
+                        ConcurrentCoordinator::open_checkpointed_with_policy(
+                            Arc::new(store.clone()),
+                            Arc::new(journal.clone()),
+                            scenario.configuration.clone(),
+                            options,
+                            policy,
+                        )
+                        .await?
+                    }
+                };
                 (
                     Control::Concurrent(owner.handle()),
                     Some(owner),
@@ -236,6 +294,7 @@ impl BatchScenarioRunner {
             journal: handles.journal,
             workers: Arc::new(FixtureWorkers::new(scenario)),
             diagnostics: handles.diagnostics,
+            execution_mode,
         })
     }
     pub async fn ingest(
@@ -282,6 +341,21 @@ impl BatchScenarioRunner {
         }
         let started = Instant::now();
         let stats = Arc::new(BatchStats::default());
+        let queue_handle = if self.execution_mode == ExecutionMode::Ephemeral {
+            if let (Control::Concurrent(handle), Some(settings)) =
+                (&self.control, &options.ready_queue)
+            {
+                let mut settings = settings.clone();
+                settings.max_inputs_per_task = options.max_inputs_per_task;
+                settings.max_task_bytes = options.max_task_bytes;
+                handle.configure_ready_queue(100, settings).await?;
+                Some(handle.clone())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut feeder = arrivals.map(|(changes, rate, parallelism)| {
             tokio::spawn(feed(
                 self.control.clone(),
@@ -292,7 +366,12 @@ impl BatchScenarioRunner {
             ))
         });
         let mut jobs = JoinSet::new();
-        let result = self.drive(&options, &stats, &mut jobs, &mut feeder).await;
+        let result = if let Some(handle) = queue_handle {
+            self.drive_ready(handle, &options, &stats, &mut jobs, &mut feeder)
+                .await
+        } else {
+            self.drive(&options, &stats, &mut jobs, &mut feeder).await
+        };
         if result.is_err() {
             jobs.shutdown().await;
         }
@@ -314,6 +393,88 @@ impl BatchScenarioRunner {
         report.worker_peak = stats.workers.peak.load(Ordering::SeqCst);
         report.entity_execution_peak = stats.entities.peak.load(Ordering::SeqCst);
         Ok(report)
+    }
+    async fn drive_ready(
+        &self,
+        handle: CoordinatorHandle,
+        options: &BatchRunOptions,
+        stats: &Arc<BatchStats>,
+        jobs: &mut JoinSet<Result<(String, usize)>>,
+        feeder: &mut Option<tokio::task::JoinHandle<Result<()>>>,
+    ) -> Result<BatchRunReport> {
+        let mut report = BatchRunReport::default();
+        let mut notifications = handle.ready_notifications();
+        for _ in 0..options.max_steps {
+            notifications.borrow_and_update();
+            while jobs.len() < BATCH_WORKERS {
+                let started = Instant::now();
+                let batch = handle.take_ready().await?;
+                report.dispatch_seconds += started.elapsed().as_secs_f64();
+                let Some(batch) = batch else {
+                    break;
+                };
+                let control = self.control.clone();
+                let workers = self.workers.clone();
+                let stats = stats.clone();
+                let steps = options.max_steps;
+                jobs.spawn(async move {
+                    let id = batch.id.clone();
+                    execute(batch, control, workers, stats, steps)
+                        .await
+                        .map(|count| (id, count))
+                });
+            }
+            if jobs.is_empty()
+                && feeder.as_ref().is_none_or(|job| job.is_finished())
+                && self.control.idle().await?
+            {
+                let queue = handle
+                    .snapshot()
+                    .await?
+                    .ready_queue
+                    .expect("configured queue");
+                report.admitted_batches = queue.prepared_tasks as usize;
+                report.admitted_inputs = queue.prepared_inputs as usize;
+                report.cancelled_inputs = queue.invalidated_inputs as usize;
+                report.cancelled_batches = queue.invalidated_tasks as usize;
+                report.creation_calls = queue.refill_calls as usize;
+                report.admission_seconds = queue.refill_seconds;
+                report.max_batch_inputs = queue
+                    .batch_input_histogram
+                    .keys()
+                    .copied()
+                    .max()
+                    .unwrap_or(0);
+                report.batch_input_histogram = queue.batch_input_histogram.clone();
+                report.ready_queue = Some(queue);
+                return Ok(report);
+            }
+            if jobs.is_empty() {
+                tokio::select! {
+                    changed = notifications.changed() => { changed.map_err(|_| Error::Backend("ready queue closed".into()))?; }
+                    _ = tokio::time::sleep(Duration::from_millis(1)) => {}
+                }
+                continue;
+            }
+            let result = tokio::select! {
+                result = jobs.join_next() => result,
+                changed = notifications.changed(), if jobs.len() < BATCH_WORKERS => {
+                    changed.map_err(|_| Error::Backend("ready queue closed".into()))?;
+                    continue;
+                }
+            };
+            let (_, count) = result.expect("worker present")??;
+            report.completed_inputs += count;
+            report.completed_batches += 1;
+            while let Some(result) = jobs.try_join_next() {
+                let (_, count) = result??;
+                report.completed_inputs += count;
+                report.completed_batches += 1;
+            }
+        }
+        Err(Error::Invalid(
+            "batch scenario step budget exhausted".into(),
+        ))
     }
     async fn drive(
         &self,

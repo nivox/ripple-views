@@ -2,6 +2,7 @@
 //! caller can place the engine behind one Tokio mutex or drive it as an actor.
 use crate::SchedulingPolicy;
 use crate::scheduling::{Candidates, Scheduler};
+use crate::source_tracking::{SourceTracker, SourceWatch};
 use crate::{
     CasOutcome, CasWrite, CoordinationStore, Error, Journal, MAX_CAS_BATCH_BYTES,
     MAX_CAS_BATCH_ITEMS, MAX_JOURNAL_BATCH_BYTES, MAX_JOURNAL_BATCH_ITEMS, Result, model::*,
@@ -107,13 +108,15 @@ pub(crate) struct Execution {
 
 pub struct Engine {
     store: Arc<dyn CoordinationStore>,
-    journal: Arc<dyn Journal>,
+    journal: Option<Arc<dyn Journal>>,
     configuration: Configuration,
     pub(crate) executions: BTreeMap<String, Execution>,
     pub(crate) discovery_cursor: Option<String>,
     pub(crate) scheduler: Scheduler,
     pub(crate) poisoned: bool,
     pub(crate) fence: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) source_tracker: Option<Arc<SourceTracker>>,
+    pub(crate) source_watches: BTreeMap<EntityRef, SourceWatch>,
 }
 
 impl Engine {
@@ -127,6 +130,8 @@ impl Engine {
             scheduler: self.scheduler.clone(),
             poisoned: self.poisoned,
             fence: self.fence.clone(),
+            source_tracker: self.source_tracker.clone(),
+            source_watches: BTreeMap::new(),
         }
     }
 
@@ -135,26 +140,86 @@ impl Engine {
         Ok(!self.store.scan_pending(None, 1).await?.is_empty())
     }
 
-    /// Validate pairing/configuration, rebuild in-flight slots, and settle
-    /// journaled outcomes before admitting or dispatching any fresh work.
+    /// Open ephemeral execution. The retained journal argument is unused;
+    /// use `open_checkpointed` to recover journaled execution history.
     pub async fn open(
+        store: Arc<dyn CoordinationStore>,
+        _journal: Arc<dyn Journal>,
+        configuration: Configuration,
+    ) -> Result<Self> {
+        Self::open_ephemeral(store, configuration).await
+    }
+
+    /// Open ephemeral execution with a runtime admission policy. The retained
+    /// journal argument is unused; existing history is not replayed or modified.
+    pub async fn open_with_policy(
+        store: Arc<dyn CoordinationStore>,
+        _journal: Arc<dyn Journal>,
+        configuration: Configuration,
+        policy: SchedulingPolicy,
+    ) -> Result<Self> {
+        Self::open_ephemeral_with_policy(store, configuration, policy).await
+    }
+
+    pub async fn open_ephemeral(
+        store: Arc<dyn CoordinationStore>,
+        configuration: Configuration,
+    ) -> Result<Self> {
+        Self::open_ephemeral_with_policy(store, configuration, SchedulingPolicy::default()).await
+    }
+
+    pub async fn open_ephemeral_with_policy(
+        store: Arc<dyn CoordinationStore>,
+        configuration: Configuration,
+        policy: SchedulingPolicy,
+    ) -> Result<Self> {
+        Self::open_configured(store, None, configuration, policy).await
+    }
+
+    pub async fn open_checkpointed(
         store: Arc<dyn CoordinationStore>,
         journal: Arc<dyn Journal>,
         configuration: Configuration,
     ) -> Result<Self> {
-        Self::open_with_policy(store, journal, configuration, SchedulingPolicy::default()).await
+        Self::open_checkpointed_with_policy(
+            store,
+            journal,
+            configuration,
+            SchedulingPolicy::default(),
+        )
+        .await
     }
 
-    /// Open with a runtime admission policy. Policy/cursors are not persisted.
-    pub async fn open_with_policy(
+    pub async fn open_checkpointed_with_policy(
         store: Arc<dyn CoordinationStore>,
         journal: Arc<dyn Journal>,
         configuration: Configuration,
         policy: SchedulingPolicy,
     ) -> Result<Self> {
+        Self::open_configured(store, Some(journal), configuration, policy).await
+    }
+
+    pub fn execution_mode(&self) -> ExecutionMode {
+        if self.journal.is_some() {
+            ExecutionMode::Checkpointed
+        } else {
+            ExecutionMode::Ephemeral
+        }
+    }
+
+    async fn open_configured(
+        store: Arc<dyn CoordinationStore>,
+        journal: Option<Arc<dyn Journal>>,
+        configuration: Configuration,
+        policy: SchedulingPolicy,
+    ) -> Result<Self> {
         validate_configuration(&configuration)?;
         let storage_id = store.initialize(&configuration).await?;
-        let journal_len = journal.len().await?;
+        let journal_len = if let Some(journal) = &journal {
+            journal.len().await?
+        } else {
+            0
+        };
         let mut engine = Self {
             store,
             journal,
@@ -164,7 +229,12 @@ impl Engine {
             scheduler: Scheduler::new(policy),
             poisoned: false,
             fence: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            source_tracker: None,
+            source_watches: BTreeMap::new(),
         };
+        if engine.journal.is_none() {
+            return Ok(engine);
+        }
         if journal_len == 0 {
             engine
                 .append(JournalEvent::Initialized {
@@ -184,7 +254,12 @@ impl Engine {
             let mut replayed = 0;
             while replayed < journal_len {
                 let limit = (journal_len - replayed).min(RECOVERY_PAGE_ENTRIES as u64) as usize;
-                let page = engine.journal.read(offset, limit).await?;
+                let page = engine
+                    .journal
+                    .as_ref()
+                    .expect("checkpointed journal")
+                    .read(offset, limit)
+                    .await?;
                 let entries = page.entries;
                 if entries.is_empty() || entries.len() > limit || page.next_offset <= offset {
                     return invalid("journal returned an invalid recovery page");
@@ -265,6 +340,24 @@ impl Engine {
                                 );
                             }
                         }
+                        JournalEvent::InputProgress {
+                            task_id,
+                            continuation,
+                        } => {
+                            let execution =
+                                engine.executions.get_mut(&task_id).ok_or_else(|| {
+                                    Error::Invalid("progress for unknown input".into())
+                                })?;
+                            if execution.outcome.is_some()
+                                || !matches!(execution.task.kind, WorkKind::Resolve { .. })
+                                || continuation.is_empty()
+                                || continuation.len() > 64 * 1024
+                                || execution.continuation.as_ref() == Some(&continuation)
+                            {
+                                return invalid("invalid or repeated input progress");
+                            }
+                            execution.continuation = Some(continuation);
+                        }
                         JournalEvent::InputCompleted { task_id, outcome } => {
                             let execution =
                                 engine.executions.get_mut(&task_id).ok_or_else(|| {
@@ -324,7 +417,7 @@ impl Engine {
         limit: usize,
     ) -> Result<Vec<Task>> {
         let plans = self
-            .plan_admission(now, limit, 1, MAX_JOURNAL_BATCH_BYTES)
+            .plan_admission(now, limit, 1, MAX_JOURNAL_BATCH_BYTES, usize::MAX)
             .await?;
         let mut states = BTreeMap::new();
         let tasks: Vec<_> = plans
@@ -335,6 +428,22 @@ impl Engine {
                 task
             })
             .collect();
+        if self.journal.is_none() {
+            for task in &tasks {
+                self.scheduler = states.remove(&task.id).expect("planned state");
+                self.executions.insert(
+                    task.id.clone(),
+                    Execution {
+                        batch_id: task.id.clone(),
+                        input_index: 0,
+                        task: task.clone(),
+                        continuation: None,
+                        outcome: None,
+                    },
+                );
+            }
+            return Ok(tasks);
+        }
         for entries in journal_batches(tasks.iter().cloned().map(JournalEvent::TaskCreated))? {
             self.append_entries(&entries).await?;
             for entry in entries {
@@ -373,76 +482,79 @@ impl Engine {
         }
         let mut tasks = Vec::new();
         for candidate in states {
-            // Keyset scans can race demand writes: never freeze a stale candidate.
-            let Some(state) = self.store.get(&candidate.entity).await? else {
-                self.discovery_cursor = Some(candidate.entity.key());
+            let discovered = self.candidates_from_state(&candidate, now)?;
+            tasks.extend(discovered.into_iter().take(capacity - tasks.len()));
+            self.discovery_cursor = Some(candidate.entity.key());
+            if tasks.len() == capacity {
+                break;
+            }
+        }
+        Ok(tasks)
+    }
+
+    // Discovery values are provisional hints. Only selected entities are read
+    // authoritatively before their inputs become live execution responsibilities.
+    fn candidates_from_state(&self, state: &EntityState, now: Timestamp) -> Result<Vec<Task>> {
+        let project = self.project(&state.entity)?;
+        let mut kinds = Vec::new();
+        for rule in &self.configuration.rules {
+            let Some(demand) = state.impacts.get(&rule.id) else {
                 continue;
             };
-            self.ready()?;
-            let project = self.project(&state.entity)?.clone();
-            let mut kinds = Vec::new();
-            for rule in &self.configuration.rules {
-                let Some(demand) = state.impacts.get(&rule.id) else {
-                    continue;
-                };
-                if let Some(bounds) = demand.bounds {
+            if let Some(bounds) = demand.bounds {
+                kinds.push((
+                    bounds.earliest,
+                    bounds,
+                    WorkKind::Resolve {
+                        rule: rule.clone(),
+                        revision: demand.revision,
+                        subscriptions: demand.subscriptions.clone(),
+                    },
+                ));
+            }
+        }
+        for subscription in &project.subscriptions {
+            let Some(demand) = state.refreshes.get(&subscription.id) else {
+                continue;
+            };
+            if let Some(bounds) = demand.bounds {
+                let eligible_at = bounds
+                    .latest
+                    .saturating_add(subscription.view.stability_period)
+                    .min(
+                        bounds
+                            .earliest
+                            .saturating_add(subscription.view.max_latency),
+                    );
+                if eligible_at <= now {
                     kinds.push((
-                        bounds.earliest,
+                        eligible_at,
                         bounds,
-                        WorkKind::Resolve {
-                            rule: rule.clone(),
-                            revision: demand.revision,
-                            subscriptions: demand.subscriptions.clone(),
+                        WorkKind::Refresh {
+                            subscription: subscription.clone(),
                         },
                     ));
                 }
             }
-            for subscription in &project.subscriptions {
-                let Some(demand) = state.refreshes.get(&subscription.id) else {
-                    continue;
-                };
-                if let Some(bounds) = demand.bounds {
-                    let eligible_at = bounds
-                        .latest
-                        .saturating_add(subscription.view.stability_period)
-                        .min(
-                            bounds
-                                .earliest
-                                .saturating_add(subscription.view.max_latency),
-                        );
-                    if eligible_at <= now {
-                        kinds.push((
-                            eligible_at,
-                            bounds,
-                            WorkKind::Refresh {
-                                subscription: subscription.clone(),
-                            },
-                        ));
-                    }
-                }
+        }
+        kinds.sort_by_key(|(eligible_at, _, _)| *eligible_at);
+        let mut tasks = Vec::new();
+        for (eligible_at, bounds, kind) in kinds {
+            if self.slot_in_flight(&state.entity, &state.version.lifetime, &kind) {
+                continue;
             }
-            kinds.sort_by_key(|(eligible_at, _, _)| *eligible_at);
-            for (eligible_at, bounds, kind) in kinds {
-                if self.slot_in_flight(&state.entity, &state.version.lifetime, &kind) {
-                    continue;
-                }
-                let task = Task {
-                    id: Uuid::new_v4().to_string(),
-                    entity: state.entity.clone(),
-                    record_lifetime: state.version.lifetime.clone(),
-                    bounds,
-                    metadata: state.metadata.clone(),
-                    kind,
-                    created_at: now,
-                    eligible_at,
-                };
-                tasks.push(task);
-                if tasks.len() == capacity {
-                    break;
-                }
-            }
-            self.discovery_cursor = Some(candidate.entity.key());
-            if tasks.len() == capacity {
+            let task = Task {
+                id: Uuid::new_v4().to_string(),
+                entity: state.entity.clone(),
+                record_lifetime: state.version.lifetime.clone(),
+                bounds,
+                metadata: state.metadata.clone(),
+                kind,
+                created_at: now,
+                eligible_at,
+            };
+            tasks.push(task);
+            if tasks.len() == MAX_ACTIVE_TASKS {
                 break;
             }
         }
@@ -470,12 +582,24 @@ impl Engine {
         max_inputs: usize,
         max_bytes: usize,
     ) -> Result<Vec<TaskBatch>> {
+        self.discover_and_admit_batches_budget(now, max_batches, max_inputs, max_bytes, usize::MAX)
+            .await
+    }
+
+    pub(crate) async fn discover_and_admit_batches_budget(
+        &mut self,
+        now: Timestamp,
+        max_batches: usize,
+        max_inputs: usize,
+        max_bytes: usize,
+        total_bytes: usize,
+    ) -> Result<Vec<TaskBatch>> {
         validate_batch_limits(max_batches, max_inputs, max_bytes)?;
         if max_batches == 0 {
             return Ok(Vec::new());
         }
         let plans = self
-            .plan_admission(now, max_batches, max_inputs, max_bytes)
+            .plan_admission(now, max_batches, max_inputs, max_bytes, total_bytes)
             .await?;
         let mut states = BTreeMap::new();
         let batches: Vec<_> = plans
@@ -485,6 +609,24 @@ impl Engine {
                 batch
             })
             .collect();
+        if self.journal.is_none() {
+            for batch in &batches {
+                self.scheduler = states.remove(&batch.id).expect("planned state");
+                for (input_index, task) in batch.inputs.iter().enumerate() {
+                    self.executions.insert(
+                        task.id.clone(),
+                        Execution {
+                            task: task.clone(),
+                            continuation: None,
+                            outcome: None,
+                            batch_id: batch.id.clone(),
+                            input_index,
+                        },
+                    );
+                }
+            }
+            return Ok(batches);
+        }
         for entries in journal_batches(batches.iter().cloned().map(JournalEvent::TaskBatchCreated))?
         {
             self.append_entries(&entries).await?;
@@ -515,6 +657,7 @@ impl Engine {
         max_batches: usize,
         max_inputs: usize,
         max_bytes: usize,
+        mut total_bytes: usize,
     ) -> Result<Vec<(TaskBatch, Scheduler)>> {
         let mut capacity = MAX_ACTIVE_TASKS.saturating_sub(self.executions.len());
         if capacity == 0 || max_batches == 0 {
@@ -534,14 +677,96 @@ impl Engine {
                 (a.bounds.earliest, &a.entity).cmp(&(b.bounds.earliest, &b.entity))
             });
         }
-        let durable_budget = MAX_JOURNAL_BATCH_BYTES.saturating_sub(task_batch_envelope_bytes()?);
+        let durable_budget = if self.journal.is_some() {
+            MAX_JOURNAL_BATCH_BYTES.saturating_sub(task_batch_envelope_bytes()?)
+        } else {
+            MAX_JOURNAL_BATCH_BYTES
+        };
         let byte_limit = max_bytes.min(durable_budget);
         let mut scheduler = self.scheduler.clone();
         let mut plans = Vec::new();
+        let mut validated = BTreeSet::new();
         while plans.len() < max_batches && capacity > 0 {
             let Some(key) = scheduler.select(&candidates, now) else {
                 break;
             };
+            let empty_bytes = serde_json::to_vec(&TaskBatch {
+                id: Uuid::nil().to_string(),
+                inputs: Vec::new(),
+            })?
+            .len();
+            let mut provisional_bytes = empty_bytes;
+            let mut provisional_count = 0;
+            for task in candidates[&key].iter().take(max_inputs.min(capacity)) {
+                let next = provisional_bytes
+                    .saturating_add(serde_json::to_vec(task)?.len())
+                    .saturating_add(usize::from(provisional_count > 0));
+                if provisional_count > 0 && (next > byte_limit || next > total_bytes) {
+                    break;
+                }
+                if next > total_bytes && next <= byte_limit {
+                    return Ok(plans);
+                }
+                provisional_count += 1;
+                provisional_bytes = next;
+                if next > byte_limit {
+                    break;
+                }
+            }
+            let entities: Vec<_> = candidates[&key]
+                .iter()
+                .take(provisional_count)
+                .filter(|input| !validated.contains(&input.entity))
+                .map(|input| input.entity.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if !entities.is_empty() {
+                if let Some(tracker) = &self.source_tracker {
+                    for entity in &entities {
+                        self.source_watches
+                            .entry(entity.clone())
+                            .or_insert_with(|| tracker.watch(entity));
+                    }
+                }
+                let records = self.read_selected(&entities).await?;
+                self.ready()?;
+                if records.len() != entities.len() {
+                    return invalid("multi_get returned invalid result count");
+                }
+                let selected: BTreeSet<_> = entities.iter().cloned().collect();
+                candidates.retain(|_, inputs| {
+                    inputs.retain(|input| !selected.contains(&input.entity));
+                    !inputs.is_empty()
+                });
+                let mut count: usize = candidates.values().map(Vec::len).sum();
+                for (entity, record) in entities.into_iter().zip(records) {
+                    validated.insert(entity.clone());
+                    if let Some(record) = record {
+                        if record.entity != entity {
+                            return invalid("multi_get returned an unrelated entity");
+                        }
+                        for task in self.candidates_from_state(&record, now)? {
+                            if count == MAX_ACTIVE_TASKS {
+                                break;
+                            }
+                            candidates
+                                .entry(Scheduler::key(&task)?)
+                                .or_default()
+                                .push(task);
+                            count += 1;
+                        }
+                    }
+                }
+                for inputs in candidates.values_mut() {
+                    inputs.sort_by(|a, b| {
+                        (a.bounds.earliest, &a.entity).cmp(&(b.bounds.earliest, &b.entity))
+                    });
+                }
+                // Recompute policy selection after changed priorities, missing
+                // demand or new eligibility; an entity is validated once per call.
+                continue;
+            }
             let inputs = candidates.get_mut(&key).expect("selected group");
             let mut batch = TaskBatch {
                 id: Uuid::new_v4().to_string(),
@@ -559,10 +784,17 @@ impl Engine {
                     }
                     break;
                 }
+                if next > total_bytes {
+                    if take == 0 {
+                        return Ok(plans);
+                    }
+                    break;
+                }
                 bytes = next;
                 take += 1;
             }
             batch.inputs.extend(inputs.drain(..take));
+            total_bytes -= bytes;
             capacity -= take;
             if inputs.is_empty() {
                 candidates.remove(&key);
@@ -573,16 +805,45 @@ impl Engine {
         Ok(plans)
     }
 
+    async fn read_selected(&self, entities: &[EntityRef]) -> Result<Vec<Option<EntityState>>> {
+        let mut pending = vec![entities];
+        let mut records = Vec::with_capacity(entities.len());
+        while let Some(keys) = pending.pop() {
+            match self.store.multi_get(keys).await {
+                Err(Error::ReadBatchTooLarge) if keys.len() > 1 => {
+                    let (left, right) = keys.split_at(keys.len() / 2);
+                    pending.push(right);
+                    pending.push(left);
+                }
+                result => {
+                    let values = result?;
+                    if values.len() != keys.len()
+                        || keys.iter().zip(&values).any(|(key, value)| {
+                            value.as_ref().is_some_and(|record| &record.entity != key)
+                        })
+                    {
+                        return invalid("multi_get returned invalid identities or count");
+                    }
+                    records.extend(values);
+                }
+            }
+            self.ready()?;
+        }
+        Ok(records)
+    }
+
     pub fn batches(&self) -> Vec<TaskBatch> {
+        self.batches_excluding(&BTreeSet::new())
+    }
+
+    pub(crate) fn batches_excluding(&self, excluded: &BTreeSet<String>) -> Vec<TaskBatch> {
         if self.ready().is_err() {
             return Vec::new();
         }
         let mut groups = BTreeMap::<String, Vec<&Execution>>::new();
-        for execution in self
-            .executions
-            .values()
-            .filter(|execution| execution.outcome.is_none())
-        {
+        for execution in self.executions.values().filter(|execution| {
+            execution.outcome.is_none() && !excluded.contains(&execution.batch_id)
+        }) {
             groups
                 .entry(execution.batch_id.clone())
                 .or_default()
@@ -812,31 +1073,66 @@ impl Engine {
             .await?;
         self.ready()?;
         let mut completions = Vec::new();
+        let mut progress = Vec::new();
         for (input, result) in results.iter().enumerate() {
             if failures[input].is_some() || prepared[input].already_completed {
                 continue;
             }
             if let Some(outcome) = &prepared[input].outcome {
                 completions.push((result.id().to_string(), outcome.clone()));
-            } else {
+            } else if self.journal.is_none() {
                 self.executions
                     .get_mut(result.id())
-                    .expect("validated task")
+                    .expect("validated input")
                     .continuation = prepared[input].continuation.clone();
+            } else {
+                progress.push(JournalEvent::InputProgress {
+                    task_id: result.id().to_string(),
+                    continuation: prepared[input]
+                        .continuation
+                        .clone()
+                        .expect("nonfinal cursor"),
+                });
             }
         }
-        for entries in journal_batches(
-            completions
-                .into_iter()
-                .map(|(task_id, outcome)| JournalEvent::InputCompleted { task_id, outcome }),
-        )? {
+        // Acknowledged progress is recoverable only after its targets and this
+        // checkpoint are durable. Ephemeral append_entries performs no I/O.
+        for entries in journal_batches(progress)? {
             self.append_entries(&entries).await?;
             for entry in entries {
-                if let JournalEvent::InputCompleted { task_id, outcome } = entry.event {
+                if let JournalEvent::InputProgress {
+                    task_id,
+                    continuation,
+                } = entry.event
+                {
                     self.executions
                         .get_mut(&task_id)
-                        .expect("validated task")
-                        .outcome = Some(outcome);
+                        .expect("validated input")
+                        .continuation = Some(continuation);
+                }
+            }
+        }
+        if self.journal.is_none() {
+            for (task_id, outcome) in completions {
+                self.executions
+                    .get_mut(&task_id)
+                    .expect("validated input")
+                    .outcome = Some(outcome);
+            }
+        } else {
+            for entries in journal_batches(
+                completions
+                    .into_iter()
+                    .map(|(task_id, outcome)| JournalEvent::InputCompleted { task_id, outcome }),
+            )? {
+                self.append_entries(&entries).await?;
+                for entry in entries {
+                    if let JournalEvent::InputCompleted { task_id, outcome } = entry.event {
+                        self.executions
+                            .get_mut(&task_id)
+                            .expect("validated task")
+                            .outcome = Some(outcome);
+                    }
                 }
             }
         }
@@ -959,6 +1255,12 @@ impl Engine {
                 }
             }
         }
+        if self.journal.is_none() {
+            for task_id in settled {
+                self.executions.remove(&task_id);
+            }
+            return Ok(failures);
+        }
         for entries in journal_batches(
             settled
                 .into_iter()
@@ -1021,7 +1323,7 @@ impl Engine {
                 if writes.len() == MAX_CAS_BATCH_ITEMS
                     || bytes.saturating_add(size) > MAX_CAS_BATCH_BYTES
                 {
-                    self.flush_mutations(&writes, &indices, &mut statuses, retry_unknown)
+                    self.flush_mutations(&writes, &indices, &mut statuses, retry_unknown, groups)
                         .await?;
                     writes.clear();
                     indices.clear();
@@ -1031,7 +1333,7 @@ impl Engine {
                 indices.push(index);
                 bytes += size;
             }
-            self.flush_mutations(&writes, &indices, &mut statuses, retry_unknown)
+            self.flush_mutations(&writes, &indices, &mut statuses, retry_unknown, groups)
                 .await?;
             if !statuses
                 .iter()
@@ -1058,12 +1360,27 @@ impl Engine {
         indices: &[usize],
         statuses: &mut [MutationStatus],
         retry_unknown: bool,
+        groups: &[MutationGroup],
     ) -> Result<()> {
         if writes.is_empty() {
             return Ok(());
         }
         self.ready()?;
         let outcomes = self.store.compare_and_set_batch(writes).await;
+        if let Some(tracker) = &self.source_tracker {
+            for index in indices {
+                if groups[*index]
+                    .mutations
+                    .iter()
+                    .any(|mutation| matches!(mutation, Mutation::Demand { .. }))
+                {
+                    // Even a malformed acknowledgement can follow committed
+                    // effects. Invalidate attempted demand writes before trusting
+                    // the result shape or releasing their mutation scope.
+                    tracker.invalidate(&groups[*index].entity);
+                }
+            }
+        }
         self.ready()?;
         if outcomes.len() != writes.len() {
             return invalid("backend returned the wrong number of CAS outcomes");
@@ -1153,10 +1470,13 @@ impl Engine {
 
     async fn append_entries(&mut self, entries: &[JournalEntry]) -> Result<()> {
         self.ready()?;
+        let Some(journal) = &self.journal else {
+            return Ok(());
+        };
         // Cancellation or an ambiguous append must not permit fresh decisions
         // against a journal prefix which this process has not reconstructed.
         self.poisoned = true;
-        let positions = match self.journal.append_batch(entries).await {
+        let positions = match journal.append_batch(entries).await {
             Ok(positions) => positions,
             Err(error) => {
                 self.fence.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1289,12 +1609,17 @@ impl Engine {
                 return Ok(());
             }
             state.version.sequence = next(state.version.sequence, "storage version")?;
-            if self
+            let result = self
                 .store
                 .compare_and_set(previous.as_ref().map(|record| &record.version), &state)
-                .await?
-            {
-                return Ok(());
+                .await;
+            if let Some(tracker) = &self.source_tracker {
+                tracker.invalidate(entity);
+            }
+            match result {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) => return Err(error),
             }
         }
     }

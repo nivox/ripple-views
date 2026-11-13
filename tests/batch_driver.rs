@@ -60,9 +60,10 @@ async fn four_sequential_workers_batch_real_inputs_and_reopen() {
                     );
                 }
                 let handles = runner.close().await.unwrap();
-                let mut engine = Engine::open(handles.store, handles.journal, configuration)
-                    .await
-                    .unwrap();
+                let mut engine =
+                    Engine::open_checkpointed(handles.store, handles.journal, configuration)
+                        .await
+                        .unwrap();
                 assert!(engine.is_idle().await.unwrap());
                 drop(engine);
                 drop(handles.diagnostics);

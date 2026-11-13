@@ -9,7 +9,6 @@ use ripple_views::{
 };
 use serde::Serialize;
 use std::{
-    collections::BTreeSet,
     io::Write,
     path::PathBuf,
     sync::{
@@ -338,36 +337,22 @@ async fn drive(
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
     let mut jobs = JoinSet::new();
-    let mut assigned = BTreeSet::new();
+    let mut notifications = handle.ready_notifications();
     let mut last_progress = Instant::now();
     loop {
-        if jobs.len() < 4 {
+        notifications.borrow_and_update();
+        while jobs.len() < 4 {
             let start = Instant::now();
-            let tasks = handle
-                .schedule_batches(u64::MAX, 4 - jobs.len(), 32, 1024 * 1024)
-                .await?;
+            let batch = handle.take_ready().await?;
             stats.selection.record(start.elapsed());
-            stats.tasks.fetch_add(tasks.len() as u64, Ordering::Relaxed);
-            let start = Instant::now();
-            let view = handle.snapshot().await?;
-            stats.snapshot.record(start.elapsed());
-            if view.poisoned {
-                return Err(Error::Backend("coordinator fenced".into()));
-            }
-            for batch in view.batches {
-                if jobs.len() >= 4 {
-                    break;
-                }
-                if assigned.insert(batch.id.clone()) {
-                    let h = handle.clone();
-                    let s = source.clone();
-                    let t = stats.clone();
-                    jobs.spawn(async move {
-                        let id = batch.id.clone();
-                        execute(batch, h, s, t).await.map(|()| id)
-                    });
-                }
-            }
+            let Some(batch) = batch else {
+                break;
+            };
+            stats.tasks.fetch_add(1, Ordering::Relaxed);
+            let h = handle.clone();
+            let s = source.clone();
+            let t = stats.clone();
+            jobs.spawn(async move { execute(batch, h, s, t).await });
         }
         if jobs.is_empty() {
             handle.reconcile().await?;
@@ -379,11 +364,16 @@ async fn drive(
             }
             tokio::time::sleep(Duration::from_millis(1)).await;
         } else {
-            let id = jobs.join_next().await.expect("job present")??;
-            assigned.remove(&id);
+            tokio::select! {
+                result = jobs.join_next() => { result.expect("job present")??; }
+                changed = notifications.changed(), if jobs.len() < 4 => {
+                    changed.map_err(|_| Error::Backend("ready queue closed".into()))?;
+                    continue;
+                }
+            }
             last_progress = Instant::now();
             while let Some(result) = jobs.try_join_next() {
-                assigned.remove(&result??);
+                result??;
             }
         }
     }
@@ -490,6 +480,9 @@ async fn main() -> Result<()> {
     )
     .await?;
     let handle = owner.handle();
+    handle
+        .configure_ready_queue(u64::MAX, ripple_views::ready::ReadyQueueOptions::default())
+        .await?;
     let source = Arc::new(Mutex::new(State::new(products)));
     let boot_stats = Arc::new(Stats::default());
     let boot_stop = Arc::new(AtomicBool::new(false));
@@ -522,7 +515,21 @@ async fn main() -> Result<()> {
     if source.lock().unwrap().debt().missing_versions != 0 {
         return Err(Error::Invalid("bootstrap oracle".into()));
     }
-    handle.reset_metrics().await?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match handle.reset_metrics().await {
+                Err(Error::Invalid(message))
+                    if message == "cannot reset metrics while operations are active" =>
+                {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                result => return result,
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Backend("metric reset quiescence timeout".into()))??;
+    let ready_before = handle.snapshot().await?.ready_queue;
     let native_before = native.snapshot();
     let logical_before = logical.snapshot();
     let writes_before = if let Some(d) = &handles.diagnostics {
@@ -599,7 +606,7 @@ async fn main() -> Result<()> {
             writeln!(
                 rows,
                 "{}",
-                serde_json::json!({"sample":&row,"native":native.snapshot().delta(&native_before),"logical":logical.snapshot().delta(&logical_before),"phases":{"ingestion":stats.ingest.snapshot(),"selection":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"application":stats.apply.snapshot()}})
+                serde_json::json!({"sample":&row,"native":native.snapshot().delta(&native_before),"logical":logical.snapshot().delta(&logical_before),"phases":{"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"application":stats.apply.snapshot()}})
             )?;
             rows.flush()?;
             samples.push(row);
@@ -615,8 +622,10 @@ async fn main() -> Result<()> {
         }
     }
     let at_stop = sample(start, &stats, &source);
-    let phases_at_stop = serde_json::json!({"ingestion":stats.ingest.snapshot(),"task_selection":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()});
-    let owner_at_stop = handle.snapshot().await?.metrics;
+    let phases_at_stop = serde_json::json!({"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()});
+    let stop_snapshot = handle.snapshot().await?;
+    let owner_at_stop = stop_snapshot.metrics;
+    let ready_at_stop = stop_snapshot.ready_queue;
     let native_at_stop = native.snapshot().delta(&native_before);
     let logical_at_stop = logical.snapshot().delta(&logical_before);
     drop(tx);
@@ -665,6 +674,7 @@ async fn main() -> Result<()> {
     };
     let native_final = native.snapshot().delta(&native_before);
     let logical_final = logical.snapshot().delta(&logical_before);
+    let ready_final = handle.snapshot().await?.ready_queue;
     let metrics = owner.shutdown().await?;
     store.shutdown().await?;
     journal.shutdown().await?;
@@ -681,11 +691,18 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let summary = serde_json::json!({"rate":rate,"duration_seconds":seconds,"products":products,"entity_keyspace":products*3,"worker_slots":4,"worker_delay_ms":0,"entities_per_task_cap":32,"coordinator_operations":operations,"ingress_parallelism":parallelism,"queue_capacity":4096,"at_arrival_stop":at_stop,"after_drain":drained,"drain_seconds":drained.seconds-at_stop.seconds,"trend":trend,"oracle_verified":true,"native_during_arrivals":native_at_stop,"logical_during_arrivals":logical_at_stop,"native_including_drain":native_final,"logical_including_drain":logical_final,"owner_during_arrivals":owner_at_stop,"owner_including_drain":metrics,"phases_during_arrivals":phases_at_stop,"phases":{"ingestion":stats.ingest.snapshot(),"task_selection":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()},"completed_inputs":stats.inputs.load(Ordering::Relaxed),"admitted_tasks":stats.tasks.load(Ordering::Relaxed),"resolver_by_rule":stats.resolve_by_rule.each_ref().map(|c|c.load(Ordering::Relaxed)),"refresh_by_view":stats.refresh_by_view.each_ref().map(|c|c.load(Ordering::Relaxed)),"resolver_callbacks":stats.resolves.load(Ordering::Relaxed),"refresh_callbacks":stats.refreshes.load(Ordering::Relaxed),"worker_peak":stats.worker_peak.load(Ordering::SeqCst),"acknowledged_by_source_type":stats.ingest_by_type.each_ref().map(|c|c.load(Ordering::Relaxed)),"write_metrics_before":writes_before,"write_metrics_after":writes_after});
+    let summary = serde_json::json!({"rate":rate,"duration_seconds":seconds,"products":products,"entity_keyspace":products*3,"worker_slots":4,"worker_delay_ms":0,"entities_per_task_cap":32,"coordinator_operations":operations,"ingress_parallelism":parallelism,"queue_capacity":4096,"at_arrival_stop":at_stop,"after_drain":drained,"drain_seconds":drained.seconds-at_stop.seconds,"trend":trend,"oracle_verified":true,"native_during_arrivals":native_at_stop,"logical_during_arrivals":logical_at_stop,"native_including_drain":native_final,"logical_including_drain":logical_final,"owner_during_arrivals":owner_at_stop,"owner_including_drain":metrics,"phases_during_arrivals":phases_at_stop,"phases":{"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()},"completed_inputs":stats.inputs.load(Ordering::Relaxed),"admitted_tasks":stats.tasks.load(Ordering::Relaxed),"resolver_by_rule":stats.resolve_by_rule.each_ref().map(|c|c.load(Ordering::Relaxed)),"refresh_by_view":stats.refresh_by_view.each_ref().map(|c|c.load(Ordering::Relaxed)),"resolver_callbacks":stats.resolves.load(Ordering::Relaxed),"refresh_callbacks":stats.refreshes.load(Ordering::Relaxed),"worker_peak":stats.worker_peak.load(Ordering::SeqCst),"acknowledged_by_source_type":stats.ingest_by_type.each_ref().map(|c|c.load(Ordering::Relaxed)),"write_metrics_before":writes_before,"write_metrics_after":writes_after});
     let summary = {
         let mut summary = summary;
         summary["policy"] = serde_json::json!(policy_name);
         summary["publication_latency"] = publication_latency;
+        summary["execution_mode"] = serde_json::json!("ephemeral");
+        summary["ready_queue_before_arrivals"] = serde_json::json!(ready_before);
+        summary["ready_queue_at_arrival_stop"] = serde_json::json!(ready_at_stop);
+        summary["ready_queue_after_drain"] = serde_json::json!(ready_final);
+        summary["ready_queue_counters"] = serde_json::json!(
+            "cumulative owner counters; subtract before_arrivals for measured interval"
+        );
         summary
     };
     std::fs::write(

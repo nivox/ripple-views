@@ -38,18 +38,55 @@ impl ConcurrentScenarioRunner {
         options: ConcurrentOptions,
         policy: crate::SchedulingPolicy,
     ) -> Result<Self> {
+        Self::open_with_execution_mode(backend, scenario, options, policy, ExecutionMode::Ephemeral)
+            .await
+    }
+    pub async fn open_checkpointed(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+        options: ConcurrentOptions,
+    ) -> Result<Self> {
+        Self::open_with_execution_mode(
+            backend,
+            scenario,
+            options,
+            crate::SchedulingPolicy::default(),
+            ExecutionMode::Checkpointed,
+        )
+        .await
+    }
+    pub async fn open_with_execution_mode(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+        options: ConcurrentOptions,
+        policy: crate::SchedulingPolicy,
+        execution_mode: ExecutionMode,
+    ) -> Result<Self> {
         let handles = backend.open().await?;
         let store_writer = BatchedStore::new(handles.store.clone(), options.mailbox_capacity)?;
         let journal_writer =
             BatchedJournal::new(handles.journal.clone(), options.mailbox_capacity)?;
-        let coordinator = ConcurrentCoordinator::open_with_policy(
-            Arc::new(store_writer.clone()),
-            Arc::new(journal_writer.clone()),
-            scenario.configuration.clone(),
-            options.clone(),
-            policy,
-        )
-        .await;
+        let coordinator = match execution_mode {
+            ExecutionMode::Ephemeral => {
+                ConcurrentCoordinator::open_ephemeral_with_policy(
+                    Arc::new(store_writer.clone()),
+                    scenario.configuration.clone(),
+                    options.clone(),
+                    policy,
+                )
+                .await
+            }
+            ExecutionMode::Checkpointed => {
+                ConcurrentCoordinator::open_checkpointed_with_policy(
+                    Arc::new(store_writer.clone()),
+                    Arc::new(journal_writer.clone()),
+                    scenario.configuration.clone(),
+                    options.clone(),
+                    policy,
+                )
+                .await
+            }
+        };
         let coordinator = match coordinator {
             Ok(coordinator) => coordinator,
             Err(error) => {

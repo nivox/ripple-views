@@ -145,12 +145,23 @@ pub struct Task {
     pub eligible_at: Timestamp,
 }
 
-/// Durable worker ownership over compatible frozen inputs. Each input keeps its
+/// Worker ownership over compatible frozen inputs. Each input keeps its
 /// own stable identity, original bounds, metadata, and completion responsibility.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskBatch {
     pub id: String,
     pub inputs: Vec<Task>,
+}
+
+/// Durability of execution state; entity demand and proven coverage are durable
+/// independently of this choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExecutionMode {
+    /// Rediscover pending demand after process loss, with new task identities.
+    #[default]
+    Ephemeral,
+    /// Recover frozen inputs, acknowledged continuations and final outcomes.
+    Checkpointed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +181,11 @@ pub enum JournalEvent {
     },
     TaskCreated(Task),
     TaskBatchCreated(TaskBatch),
+    /// All targets preceding this continuation have durably committed.
+    InputProgress {
+        task_id: String,
+        continuation: String,
+    },
     InputCompleted {
         task_id: String,
         outcome: Outcome,

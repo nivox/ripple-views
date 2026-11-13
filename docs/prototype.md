@@ -1,6 +1,13 @@
 # Single-instance engine prototype
 
-The Rust library implements the durable-demand and restartable-execution subset
+The default execution mode is **ephemeral**: task state is memory-only and durable
+entity demand drives recovery with fresh task identities. Explicit **checkpointed**
+constructors journal creation, applied-page continuations, completion and settlement.
+[Task execution modes](task-execution.md) defines APIs, barriers and mode-switching
+limits. The journal-specific protocol and historical experiments below describe
+checkpointed controls, not task-journal traffic in default scenario runs.
+
+The Rust library implements durable demand with ephemeral or checkpointed execution
 of [the system design](design.md) and [data model](data-model.md). Its initial
 deployment is one engine process, one logical partition, SQLite coordination
 storage, and a local append-only journal. It is a prototype for exercising
@@ -16,7 +23,7 @@ from the other authoritative documents.
 protocols. [Concurrent coordination](concurrency.md) adds bounded overlapping
 operations and automatic write combiners while retaining the sequential profile
 for comparison.
-The [multi-input task API](multi-input-tasks.md) now implements durable compatible
+The [multi-input task API](multi-input-tasks.md) implements compatible
 entity groups with per-input progress. Its `BatchScenarioRunner` fixes four
 worker slots and sequential callbacks with zero simulated delay. The original
 singleton APIs and examples below remain usable for compatibility and controls.
@@ -66,26 +73,28 @@ The explicit phases are:
    resolver subscriptions, and direct refresh demand using record CAS. Return
    success only after the required state commit.
 2. `schedule_batches(now, max_batches, max_inputs, max_bytes)` packs eligible
-   compatible inputs and appends `TaskBatchCreated` before returning a worker
-   task. No timer waits for a full batch. The legacy `schedule(now, limit)`
-   appends one `TaskCreated` per frozen input.
+   compatible inputs and installs their execution state. Checkpointed execution
+   appends `TaskBatchCreated` before dispatch; ephemeral execution uses memory.
+   No timer waits for a full batch. The legacy `schedule(now, limit)` uses
+   singleton inputs and journals `TaskCreated` only in checkpointed mode.
 3. `batches()` exposes unfinished inputs under stable batch IDs; `tasks()` is
    the flat legacy input view. A resolver receives one input and
    `continuation(input_id)`. `apply_resolution_page` validates the page and commits
    every target's demand before advancing the in-memory cursor. The final page
-   journals resolver exhaustion.
+   records resolver exhaustion in memory or the checkpointed journal.
 4. A materializer publishes or verifies its destination, then
-   `complete_refresh(task_id, covered_through)` journals the reported coverage.
-5. `reconcile()` applies journaled outcomes to the current entity record by CAS,
-   then journals `Reconciled` and releases the input slot. Completion methods
-   invoke reconciliation themselves.
+   `complete_refresh(task_id, covered_through)` records the reported outcome.
+5. `reconcile()` applies outcomes to current entity records by guarded CAS and
+   releases settled input slots. Checkpointed execution journals completion
+   before CAS and `Reconciled` before release; ephemeral outcomes remain in
+   memory until CAS settles. Completion methods invoke reconciliation themselves.
 
-Both scheduling APIs commit creations before dispatch. `apply_results` accepts
+Checkpointed scheduling APIs commit creations before dispatch; ephemeral APIs install memory-only tasks. `apply_results` accepts
 explicit `TaskResult::Resolution` and `TaskResult::Refresh` inputs and returns
 ordered per-input `Applied { finished }` or `Deferred { reason }` outcomes.
 Retain and resubmit a deferred result while the engine recomputes from fresh
 coordination reads; rerunning the worker is unnecessary. Successful siblings can
-settle independently. Completion journaling still precedes entity reconciliation,
+settle independently. Checkpointed completion journaling precedes reconciliation,
 and every resolver target must be durable before its source cursor advances.
 The result field named `task_id` addresses `Task.id`, the input identity, rather
 than `TaskBatch.id`. `InputCompleted` and `Reconciled` also remain per input.
@@ -223,7 +232,7 @@ assumptions; it does not cover permanent host or disk loss.
 
 ## Current scenario framework
 
-Use `BatchScenarioRunner` for durable multi-input tasks with the fixed
+Use `BatchScenarioRunner` for multi-input tasks with the fixed
 four-worker, sequential-callback, zero-simulated-delay profile:
 
 ```rust
@@ -387,7 +396,7 @@ percentiles are approximate bucket upper bounds rather than retained samples.
 
 | Metric | Interval and interpretation |
 | --- | --- |
-| `admission` | One scheduling call, including discovery, frozen task creation, and journal durability |
+| `admission` | One direct scheduling call, including discovery and frozen inputs; journal durability applies in checkpointed mode. Ready-queue reports separate background refill and pull spans. |
 | `dispatch_wait` | First observed readiness after admission or previous-page application to worker start; includes capacity wait and coordinator/runtime dispatch delay |
 | `worker_execution` | Worker start to return, including async waits and optional simulated API delay; separate resolver/materializer summaries cover each kind |
 | `result_wait` | Worker return to the coordinator beginning to process its result; exposes completed results waiting behind other coordination work |
@@ -536,7 +545,7 @@ disk use remain unbounded over the lifetime of the prototype; settled history
 is not retained in the file profile's Rust heap.
 
 The prototype does not implement live project/subscription changes, bootstrap,
-graph/definition migration, promoted/checkpointed work,
+graph/definition migration, live promotion or durable remote claims,
 remote executor claims or leases, a production worker retry/backoff policy, dynamic partition
 assignment, snapshots, or history garbage collection. Fixed configuration is
 checked on reopen rather than reinterpreting old inputs. Instance-level impact

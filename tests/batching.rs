@@ -227,9 +227,10 @@ async fn admission_and_completion_batches_preserve_frozen_inputs_and_current_dem
         SqliteStore::memory().await.unwrap(),
     )));
     let journal = Arc::new(ProbeJournal::default());
-    let mut engine = Engine::open(store.clone(), journal.clone(), price_configuration())
-        .await
-        .unwrap();
+    let mut engine =
+        Engine::open_checkpointed(store.clone(), journal.clone(), price_configuration())
+            .await
+            .unwrap();
     for id in ["a", "b", "c"] {
         engine.ingest(change(id, 10)).await.unwrap();
     }
@@ -330,9 +331,10 @@ async fn source_conflicts_defer_one_input_while_siblings_settle_and_newer_demand
     probe.inject_newer.store(true, Ordering::SeqCst);
     let store = Arc::new(probe);
     let journal = Arc::new(ProbeJournal::default());
-    let mut engine = Engine::open(store.clone(), journal.clone(), price_configuration())
-        .await
-        .unwrap();
+    let mut engine =
+        Engine::open_checkpointed(store.clone(), journal.clone(), price_configuration())
+            .await
+            .unwrap();
     for id in ["a", "b", "c"] {
         engine.ingest(change(id, 10)).await.unwrap();
     }
@@ -390,9 +392,10 @@ async fn target_conflicts_keep_the_original_result_reusable_without_replaying_su
     probe.block.store(true, Ordering::SeqCst);
     let store = Arc::new(probe);
     let journal = Arc::new(ProbeJournal::default());
-    let mut engine = Engine::open(store.clone(), journal.clone(), product_configuration())
-        .await
-        .unwrap();
+    let mut engine =
+        Engine::open_checkpointed(store.clone(), journal.clone(), product_configuration())
+            .await
+            .unwrap();
     for id in ["a", "b"] {
         engine.ingest(change(id, 10)).await.unwrap();
     }
@@ -462,7 +465,7 @@ async fn shared_targets_are_coalesced_into_one_conditional_write_per_phase() {
         SqliteStore::memory().await.unwrap(),
     )));
     let journal = Arc::new(ProbeJournal::default());
-    let mut engine = Engine::open(store.clone(), journal, product_configuration())
+    let mut engine = Engine::open_checkpointed(store.clone(), journal, product_configuration())
         .await
         .unwrap();
     engine.ingest(change("a", 10)).await.unwrap();
@@ -523,9 +526,10 @@ async fn unknown_committed_target_acknowledgement_is_resolved_from_fresh_state()
     probe.unknown_once.store(true, Ordering::SeqCst);
     let store = Arc::new(probe);
     let journal = Arc::new(ProbeJournal::default());
-    let mut engine = Engine::open(store.clone(), journal.clone(), product_configuration())
-        .await
-        .unwrap();
+    let mut engine =
+        Engine::open_checkpointed(store.clone(), journal.clone(), product_configuration())
+            .await
+            .unwrap();
     engine.ingest(change("a", 10)).await.unwrap();
     let task = engine.schedule(100, 1).await.unwrap().remove(0);
     let statuses = engine
@@ -571,7 +575,7 @@ async fn large_fanout_is_split_into_bounded_unique_entity_cas_batches() {
         SqliteStore::memory().await.unwrap(),
     )));
     let journal = Arc::new(ProbeJournal::default());
-    let mut engine = Engine::open(store.clone(), journal, product_configuration())
+    let mut engine = Engine::open_checkpointed(store.clone(), journal, product_configuration())
         .await
         .unwrap();
     engine.ingest(change("a", 10)).await.unwrap();
@@ -600,7 +604,7 @@ async fn large_fanout_is_split_into_bounded_unique_entity_cas_batches() {
 async fn staged_admission_splits_large_creation_groups_at_the_journal_item_limit() {
     let store = Arc::new(SqliteStore::memory().await.unwrap());
     let journal = Arc::new(ProbeJournal::default());
-    let mut engine = Engine::open(store, journal.clone(), commerce_configuration())
+    let mut engine = Engine::open_checkpointed(store, journal.clone(), commerce_configuration())
         .await
         .unwrap();
     for index in 0..150 {
@@ -639,7 +643,7 @@ async fn cas_chunking_counts_the_full_replacement_envelope_at_the_byte_limit() {
         SqliteStore::memory().await.unwrap(),
     )));
     let journal = Arc::new(ProbeJournal::default());
-    let mut engine = Engine::open(store.clone(), journal, product_configuration())
+    let mut engine = Engine::open_checkpointed(store.clone(), journal, product_configuration())
         .await
         .unwrap();
     engine.ingest(change("a", 10)).await.unwrap();
@@ -713,7 +717,7 @@ async fn interrupted_batch_recovery(completions: bool) {
         committed: Notify::new(),
     });
     let config = price_configuration();
-    let mut engine = Engine::open(store.clone(), journal.clone(), config.clone())
+    let mut engine = Engine::open_checkpointed(store.clone(), journal.clone(), config.clone())
         .await
         .unwrap();
     for id in ["a", "b", "c"] {
@@ -745,7 +749,7 @@ async fn interrupted_batch_recovery(completions: bool) {
     assert!(engine.tasks().is_empty());
     assert!(engine.schedule(100, 3).await.is_err());
     drop(engine);
-    let mut recovered = Engine::open(store.clone(), journal.clone(), config)
+    let mut recovered = Engine::open_checkpointed(store.clone(), journal.clone(), config)
         .await
         .unwrap();
     assert_eq!(recovered.tasks().len(), if completions { 1 } else { 2 });
@@ -838,7 +842,7 @@ async fn cancellation_in_second_creation_chunk_recovers_both_durable_chunks_with
         committed: Notify::new(),
     });
     let config = commerce_configuration();
-    let mut engine = Engine::open(store.clone(), journal.clone(), config.clone())
+    let mut engine = Engine::open_checkpointed(store.clone(), journal.clone(), config.clone())
         .await
         .unwrap();
     for index in 0..150 {
@@ -876,7 +880,7 @@ async fn cancellation_in_second_creation_chunk_recovers_both_durable_chunks_with
         .collect();
     assert_eq!(durable.len(), 258);
     drop(engine);
-    let mut recovered = Engine::open(store.clone(), journal.clone(), config)
+    let mut recovered = Engine::open_checkpointed(store.clone(), journal.clone(), config)
         .await
         .unwrap();
     let recovered_ids: BTreeSet<_> = recovered.tasks().into_iter().map(|task| task.id).collect();
@@ -965,9 +969,10 @@ async fn mixed_source_completions_share_one_cas_and_preserve_newer_revision_and_
         SqliteStore::memory().await.unwrap(),
     )));
     let journal = Arc::new(ProbeJournal::default());
-    let mut engine = Engine::open(store.clone(), journal.clone(), commerce_configuration())
-        .await
-        .unwrap();
+    let mut engine =
+        Engine::open_checkpointed(store.clone(), journal.clone(), commerce_configuration())
+            .await
+            .unwrap();
     let mut original = change("price", 10);
     original.metadata = [("routing".into(), ["old".into()].into())].into();
     engine.ingest(original.clone()).await.unwrap();

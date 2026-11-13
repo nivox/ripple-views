@@ -71,7 +71,7 @@ async fn partial_page_retries_without_skipping_targets(final_page: bool) {
         armed: AtomicBool::new(true),
     });
     let journal = Arc::new(MemoryJournal::default());
-    let mut engine = Engine::open(store, journal.clone(), commerce_configuration())
+    let mut engine = Engine::open_checkpointed(store, journal.clone(), commerce_configuration())
         .await
         .unwrap();
     engine.ingest(event()).await.unwrap();
@@ -259,9 +259,10 @@ async fn cancelled_creation_append_stops_mutations_until_replay_restores_frozen_
         release: Notify::new(),
     });
     let configuration = commerce_configuration();
-    let mut engine = Engine::open(store.clone(), journal.clone(), configuration.clone())
-        .await
-        .unwrap();
+    let mut engine =
+        Engine::open_checkpointed(store.clone(), journal.clone(), configuration.clone())
+            .await
+            .unwrap();
     engine.ingest(event()).await.unwrap();
     {
         let pending_schedule = engine.schedule(100, 1);
@@ -297,7 +298,7 @@ async fn cancelled_creation_append_stops_mutations_until_replay_restores_frozen_
     assert!(engine.is_idle().await.is_err());
     drop(engine);
 
-    let mut recovered = Engine::open(store.clone(), journal, configuration)
+    let mut recovered = Engine::open_checkpointed(store.clone(), journal, configuration)
         .await
         .unwrap();
     assert_eq!(recovered.tasks(), vec![frozen.clone()]);

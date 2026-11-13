@@ -1,0 +1,36 @@
+{
+  "policy": "max-latency",
+  "all": {
+    "count": 45000,
+    "min_ms": 13.680013,
+    "max_ms": 300.133265,
+    "avg_ms": 98.33895778882221,
+    "p95_ms": 187.661817
+  },
+  "by_source_type": {
+    "Price": {
+      "count": 15000,
+      "min_ms": 44.232541,
+      "max_ms": 300.133265,
+      "avg_ms": 159.29470616586667,
+      "p95_ms": 207.528873
+    },
+    "Product": {
+      "count": 15000,
+      "min_ms": 13.680013,
+      "max_ms": 126.138952,
+      "avg_ms": 46.8754698636,
+      "p95_ms": 72.207525
+    },
+    "Variant": {
+      "count": 15000,
+      "min_ms": 32.951448,
+      "max_ms": 204.097432,
+      "avg_ms": 88.846697337,
+      "p95_ms": 120.408489
+    }
+  },
+  "ordinal_range_complete": true,
+  "summary_matches": true,
+  "oracle_verified": true
+}

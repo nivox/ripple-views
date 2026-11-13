@@ -61,7 +61,7 @@ fn resolution(input: &Task, targets: Vec<Target>) -> TaskResult {
 async fn setup(config: Configuration) -> (Engine, Arc<SqliteStore>, Arc<MemoryJournal>) {
     let store = Arc::new(SqliteStore::memory().await.unwrap());
     let journal = Arc::new(MemoryJournal::default());
-    let engine = Engine::open(store.clone(), journal.clone(), config)
+    let engine = Engine::open_checkpointed(store.clone(), journal.clone(), config)
         .await
         .unwrap();
     (engine, store, journal)
@@ -359,7 +359,7 @@ async fn partial_input_failure_survives_recovery(source_reconciliation: bool) {
     });
     let journal = Arc::new(MemoryJournal::default());
     let config = product_configuration();
-    let mut engine = Engine::open(store.clone(), journal.clone(), config.clone())
+    let mut engine = Engine::open_checkpointed(store.clone(), journal.clone(), config.clone())
         .await
         .unwrap();
     for id in ["a", "b", "c"] {
@@ -422,7 +422,7 @@ async fn partial_input_failure_survives_recovery(source_reconciliation: bool) {
         );
     }
     drop(engine);
-    let mut recovered = Engine::open(store.clone(), journal.clone(), config)
+    let mut recovered = Engine::open_checkpointed(store.clone(), journal.clone(), config)
         .await
         .unwrap();
     assert_eq!(recovered.active_batch_count(), 1);
@@ -650,7 +650,7 @@ async fn cancelled_task_creation_recovers_the_complete_frozen_group_and_unadmitt
         committed: Notify::new(),
     });
     let config = price_configuration();
-    let mut engine = Engine::open(store.clone(), journal.clone(), config.clone())
+    let mut engine = Engine::open_checkpointed(store.clone(), journal.clone(), config.clone())
         .await
         .unwrap();
     for index in 0..6 {
@@ -690,7 +690,9 @@ async fn cancelled_task_creation_recovers_the_complete_frozen_group_and_unadmitt
     assert_eq!(frozen.len(), 1);
     assert_eq!(frozen[0].inputs.len(), 2);
     drop(engine);
-    let mut recovered = Engine::open(store, journal.clone(), config).await.unwrap();
+    let mut recovered = Engine::open_checkpointed(store, journal.clone(), config)
+        .await
+        .unwrap();
     assert_eq!(recovered.batches(), frozen);
     let additional = recovered
         .schedule_batches(100, 8, 2, MAX_JOURNAL_BATCH_BYTES)
@@ -736,7 +738,7 @@ async fn legacy_singleton_task_created_records_recover_as_one_input_groups() {
     let legacy: JournalEntry = serde_json::from_value(old_wire).unwrap();
     drop(engine);
     journal.append(&legacy).await.unwrap();
-    let mut recovered = Engine::open(store.clone(), journal.clone(), config.clone())
+    let mut recovered = Engine::open_checkpointed(store.clone(), journal.clone(), config.clone())
         .await
         .unwrap();
     let groups = recovered.batches();
@@ -753,7 +755,9 @@ async fn legacy_singleton_task_created_records_recover_as_one_input_groups() {
     assert_eq!(recovered.active_batch_count(), 0);
     assert!(recovered.is_idle().await.unwrap());
     drop(recovered);
-    let mut reopened = Engine::open(store, journal, config).await.unwrap();
+    let mut reopened = Engine::open_checkpointed(store, journal, config)
+        .await
+        .unwrap();
     assert!(reopened.batches().is_empty());
     assert!(reopened.is_idle().await.unwrap());
 }
@@ -841,14 +845,15 @@ async fn input_page_progress_is_independent_and_restart_repeats_only_unfinished_
     assert_eq!(unfinished[0].id, batch.id);
     assert_eq!(unfinished[0].inputs, vec![a.clone(), c.clone()]);
     drop(engine);
-    let mut recovered = Engine::open(store.clone(), journal.clone(), product_configuration())
-        .await
-        .unwrap();
+    let mut recovered =
+        Engine::open_checkpointed(store.clone(), journal.clone(), product_configuration())
+            .await
+            .unwrap();
     assert_eq!(recovered.batches(), unfinished);
     assert_eq!(
         recovered.continuation(&a.id),
-        None,
-        "restartable page state is not a durable checkpoint"
+        Some("a-page-two".into()),
+        "checkpointed page state survives recovery"
     );
     assert!(!recovered.has_task(&b.id));
     recovered
@@ -909,6 +914,6 @@ async fn legacy_singleton_id_cannot_alias_an_active_multi_input_task_id() {
         })
         .await
         .unwrap();
-    let recovered = Engine::open(store, journal, config).await;
+    let recovered = Engine::open_checkpointed(store, journal, config).await;
     assert!(matches!(recovered, Err(Error::Invalid(_))));
 }

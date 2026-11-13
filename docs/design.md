@@ -112,7 +112,7 @@ Task creation fixes the input snapshot and ends coalescing for that input, even 
 A task is a bounded batch of compatible inputs sharing execution ownership. Batches stay within a partition and project incarnation and share source system, work kind, and contract. Resolver inputs share a rule ID; refresh inputs share view definition/version and entity type. Bounds, subscriptions, progress, and completion remain per input. Bound input count, bytes, batch assembly time, and worker concurrency; do not wait indefinitely for a full batch.
 
 Task batching is distinct from combining storage writes or journal appends. A
-task's membership and worker ownership survive recovery; sharing one CAS request
+checkpointed task's membership survives recovery; sharing one CAS request
 or journal synchronization does not give unrelated inputs shared completion or
 an atomic commit. A successful input can settle while a sibling remains pending.
 The implemented `TaskBatch` retains its identity and remaining input identities
@@ -127,13 +127,13 @@ not require holding an owner lock across an entire database or journal operation
 Every input still obeys its own target-durability, publication, completion, and
 reconciliation barriers.
 
-All tasks durably record creation and per-input completion. They begin
-**restartable**: unfinished inputs may lose intermediate execution progress and
-restart. This mode is implemented by the prototype. The broader design permits
-expensive or long-lived work to be **promoted** once to **checkpointed** execution,
-preserving authoritative progress and valid claims; that extension is not yet
-implemented. The [data model](data-model.md) explains why both modes retain
-durable responsibility for work. Scheduling fairness and performance remain
+Tasks use **ephemeral** or **checkpointed** execution. Ephemeral task state is
+in memory; durable entity demand survives loss of that state. Checkpointed tasks
+journal frozen creation, applied-page continuations, completion and settlement.
+Both modes preserve target-before-source-settlement ordering. Live promotion,
+durable claims and accepted-page recovery remain future extensions. The exact
+current protocols and mode-switching limits are in [execution modes](task-execution.md).
+Scheduling fairness and performance remain
 qualification requirements; the [implementation guide](prototype.md) and
 [validation guide](validation.md) describe current behavior and known limits.
 
@@ -141,13 +141,13 @@ qualification requirements; the [implementation guide](prototype.md) and
 
 | Invariant | Enforcing rule and reason |
 | --- | --- |
-| Acknowledged required work remains discoverable until fulfilled | Commit entity demand before ingest acknowledgment, journal creation before dispatch, and retain unfinished tasks/unreconciled outcomes through replay and snapshots. Notifications are optional hints. |
-| Propagation never skips unapplied targets | Durably merge every target of a page before advancing its continuation; journal exhaustion only after the final page is applied. Partial failure repeats work. |
+| Acknowledged required work remains discoverable until fulfilled | Commit entity demand before ingest acknowledgment and preserve it until required effects and guarded source reconciliation are durable. Checkpointed execution additionally journals creation before dispatch and retains outstanding history. Notifications are optional hints. |
+| Propagation never skips unapplied targets | Durably merge every target of a page before advancing its continuation; reconcile exhaustion only after the final page is applied. Checkpointed execution journals applied progress and exhaustion. Partial failure repeats work. |
 | Old resolver completion cannot erase new demand | Capture a non-repeating pending revision and record lifetime. Clear only the matching lifetime, rule/contract, subscription scope, and revision; preserve mismatched current demand. Scheduling does not change revisions. |
 | Coverage never claims unproven freshness | Use minimum input freshness, strict `coverage > change`, and verified ordered publication before recording success. Failures and cancellations establish no coverage. |
 | Coverage cannot move backward within its scope | Reconcile with `max`, and order destination updates independently of executor claims. Keep subscription/definition scopes distinct. |
 | Projects and enablement lifetimes remain isolated | Carry incarnation, subscription, and contract identities through events, frozen inputs, reconciliation, cache keys, and outputs. Never repurpose old work. |
-| Recovery cannot reinterpret historical work | Freeze inputs and contracts at task creation, preserve task/input identity across retries and promotion, and reject obsolete claims. Graph changes need a migration protocol. |
+| Recovery cannot reinterpret historical work | Checkpointed inputs retain frozen contracts and identities through recovery. Ephemeral recovery creates new inputs from current demand under validated immutable configuration. Reject obsolete responses. Graph changes need a migration protocol. |
 | Only the authorized partition owner makes fresh execution decisions | Serialize local reservations and transition installation, reconstruct the in-flight index before serving, and apply versioned adoption boundaries during reassignment. Independent I/O may overlap; cross-partition demand merges remain allowed. |
 | Cleanup cannot remove the last work obligation | Delete only fulfilled entity demand using lifetime/version CAS; retain needed journal history and protect snapshot selection/GC against stale owners. |
 

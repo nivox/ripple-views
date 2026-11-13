@@ -1,5 +1,9 @@
 # Round-robin versus max-latency publication latency
 
+A [2026-11-13 rerun with ephemeral execution and a ready queue](ephemeral-ready-comparison.md)
+compares both policies with the historical measurements below. The new runs
+retain the same offered workload but change the execution/admission architecture.
+
 Measured on 2026-11-12: **max latency had lower average, p95 and maximum
 publication latency in these matched runs**. Each policy received 150 changes/s
 for 300 seconds, with 45,000 changes acknowledged, zero drops, and a verified

@@ -1,5 +1,11 @@
 # Ripple Views: partitioning and cooperating engines
 
+Execution uses [ephemeral or checkpointed modes](task-execution.md). Ephemeral
+replacement owners rediscover durable demand with fresh task identities;
+checkpointed recovery retains frozen inputs and acknowledged continuations.
+Journal adoption and remote claims below remain future distributed contracts.
+The local implementation supports neither remote leases nor live promotion.
+
 Stable source partitions distribute scheduling and execution coordination among engine instances. Entity demand is shared durable state; task history belongs to the partition. Moving a partition changes its authorized scheduler without changing entity identities, task identities, or the meaning of previously completed work.
 
 This document complements [the design](design.md) and [the data model](data-model.md), consolidating the partition protocols in [engine-spec.md](../specs/engine-spec.md), [design-spec.md](../specs/design-spec.md), [storage-requirements.md](../specs/storage-requirements.md), and [price-flow-example.md](../specs/price-flow-example.md). Static assignment with full-stop reassignment is the initial profile. Cooperative versioned reassignment is the selected extension; its exact activation, timing, and maintenance protocols still require qualification.
@@ -103,7 +109,7 @@ opening its journal and reconstructs state before serving after restart.
 Replay follows these rules:
 
 1. Restore a qualified snapshot and its physical position and active adoption identity, or start from an authorized initial marker.
-2. For a newer `PartitionAdopted`, validate assignment authorization and unique process ownership, then advance the active version. Reset unfinished restartable execution to fresh-claim recovery; preserve authoritative checkpointed state and still-valid claims.
+2. For a newer `PartitionAdopted`, validate assignment authorization and unique process ownership, then advance the active version. Reset unfinished ephemeral execution to demand rediscovery; preserve authoritative checkpointed state and still-valid claims.
 3. An equal-version marker is valid only as an idempotent repeat of the same adoption identity. Conflicting ownership is an error. Older markers never move replay backward.
 4. Apply valid task transitions for the active version under the backend's qualified entry-identity and append-retry contract. A backend that permits duplicate physical copies of a transition must keep their logical effect idempotent. Ignore lower-version task entries after adoption.
 5. A higher-version task entry without its adoption marker is a protocol error; stop recovery rather than guessing authority.
@@ -127,7 +133,7 @@ complete records, and a failed append batch can leave a valid prefix.
 | Reassignment preserves required work | Journals/snapshots belong to partitions and remain accessible; recover admitted inputs and reconcile outcomes before serving; discover unadmitted entity demand independently. |
 | Late old-owner decisions cannot change authoritative execution after adoption | Journal entries retain original versions; ordered adoption markers filter stale suffix entries without discarding valid earlier history. |
 | An obsolete marker cannot roll back authority | Versions advance monotonically; validate authorization and reject conflicting equal-version ownership. |
-| Claims have the same meaning after recovery | Checkpointed claims retain exact IDs and absolute expiries; restartable claims are lost and replaced. New decisions about surviving claims carry current authority. |
+| Claims have the same meaning after recovery | Checkpointed claims retain exact IDs and absolute expiries; ephemeral claims are lost and replaced. New decisions about surviving claims carry current authority. |
 | Crossing a partition never loses impact | Commit target demand before advancing the source page or completing its input. Source retries may duplicate merges. |
 | In-flight entity writes cannot erase newer demand | Original lifetime/version/revision or coverage predicates remain mandatory; conflicting old owners cannot recompute without current authority. |
 | Maintenance cannot destroy recoverability | Authorized snapshot publication/selection and GC preserve unfinished work, outcomes, and replay boundaries; stale processes cannot replace snapshots or delete needed history. |
@@ -180,7 +186,7 @@ Finally, an old entity reconciliation CAS may arrive after position 101. If its 
 Before accepting answers or dispatching work under the distributed protocol,
 reconstruct all tasks and in-flight slots through the adoption marker. Restore
 checkpointed accepted pages, retries, and valid claims; restart unfinished
-restartable inputs; reconcile surviving outcomes before releasing their slots.
+ephemeral inputs; reconcile surviving outcomes before releasing their slots.
 Restore batch ownership and frozen input identities, including batches with
 settled siblings and remaining live obligations. Do not recover only the last
 active worker or only tasks visible in an entity index. The implemented local
@@ -203,7 +209,7 @@ A worker acknowledgment may mean memory receipt, a durable append under the resp
 - Source propagation completeness, immutable references, deletion routing, destination ordering, and lifecycle isolation satisfy [the design assumptions](design.md#source-and-operational-assumptions).
 - Work eventually receives capacity and storage/source services recover. No protocol promises bounded completion during permanent failure or overload.
 
-For the initial static profile, validate assignment uniqueness and prevent duplicate processes operationally. Reassignment stops old engines, resolves outstanding writes or applies the versioned late-write rules, publishes a newer assignment, and restarts with access to the journals. Executors may continue, but restartable claims will not survive owner loss.
+For the initial static profile, validate assignment uniqueness and prevent duplicate processes operationally. Reassignment stops old engines, resolves outstanding writes or applies the versioned late-write rules, publishes a newer assignment, and restarts with access to the journals. Executors may continue, but ephemeral claims will not survive owner loss.
 The current prototype is narrower: configuration and journal/database pairing are
 fixed, the file journal supplies local process exclusion, and no assignment
 version or moving-owner protocol is implemented. Reopening that local stream

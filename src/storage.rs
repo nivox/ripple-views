@@ -312,6 +312,37 @@ impl CoordinationStore for SqliteStore {
         .await
     }
 
+    async fn multi_get(&self, entities: &[EntityRef]) -> Result<Vec<Option<EntityState>>> {
+        crate::validate_multi_get(entities)?;
+        if entities.is_empty() {
+            return Ok(Vec::new());
+        }
+        let keys: Vec<_> = entities.iter().map(EntityRef::key).collect();
+        self.with_connection(move |connection| {
+            let mut statement =
+                connection.prepare_cached("SELECT payload FROM entities WHERE entity_key=?1")?;
+            let mut bytes = 0usize;
+            let mut records = Vec::with_capacity(keys.len());
+            for key in keys {
+                let payload: Option<String> =
+                    statement.query_row([key], |row| row.get(0)).optional()?;
+                if let Some(payload) = &payload {
+                    bytes = bytes.saturating_add(payload.len());
+                    if bytes > crate::MAX_GET_BATCH_BYTES {
+                        return Err(Error::ReadBatchTooLarge);
+                    }
+                }
+                records.push(
+                    payload
+                        .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
+                        .transpose()?,
+                );
+            }
+            Ok(records)
+        })
+        .await
+    }
+
     async fn compare_and_set(
         &self,
         expected: Option<&Version>,

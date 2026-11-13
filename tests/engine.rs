@@ -13,9 +13,10 @@ use std::sync::{
 async fn setup() -> (Engine, Arc<SqliteStore>, Arc<MemoryJournal>) {
     let store = Arc::new(SqliteStore::memory().await.unwrap());
     let journal = Arc::new(MemoryJournal::default());
-    let engine = Engine::open(store.clone(), journal.clone(), commerce_configuration())
-        .await
-        .unwrap();
+    let engine =
+        Engine::open_checkpointed(store.clone(), journal.clone(), commerce_configuration())
+            .await
+            .unwrap();
     (engine, store, journal)
 }
 
@@ -166,7 +167,7 @@ async fn ambiguous_durable_completion_stops_decisions_and_recovers_without_reexe
     config.projects[0]
         .subscriptions
         .retain(|s| s.id == "s-price");
-    let mut engine = Engine::open(store.clone(), journal.clone(), config.clone())
+    let mut engine = Engine::open_checkpointed(store.clone(), journal.clone(), config.clone())
         .await
         .unwrap();
     let event = change(Metadata::new());
@@ -176,7 +177,9 @@ async fn ambiguous_durable_completion_stops_decisions_and_recovers_without_reexe
     assert!(engine.schedule(100, 10).await.is_err());
     assert!(engine.ingest(event.clone()).await.is_err());
     drop(engine);
-    let mut recovered = Engine::open(store.clone(), journal, config).await.unwrap();
+    let mut recovered = Engine::open_checkpointed(store.clone(), journal, config)
+        .await
+        .unwrap();
     assert!(recovered.tasks().is_empty());
     assert!(recovered.is_idle().await.unwrap());
     let state = store.get(&event.entity).await.unwrap().unwrap();
@@ -190,13 +193,17 @@ async fn recovery_rejects_database_pairing_and_configuration_changes() {
     drop(engine);
     let different_store = Arc::new(SqliteStore::memory().await.unwrap());
     assert!(
-        Engine::open(different_store, journal.clone(), commerce_configuration())
+        Engine::open_checkpointed(different_store, journal.clone(), commerce_configuration())
             .await
             .is_err()
     );
     let mut changed = commerce_configuration();
     changed.rules[0].contract = "v2".into();
-    assert!(Engine::open(store, journal, changed).await.is_err());
+    assert!(
+        Engine::open_checkpointed(store, journal, changed)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -214,7 +221,7 @@ async fn recovery_rejects_a_semantically_invalid_committed_transition() {
         .await
         .unwrap();
     assert!(
-        Engine::open(store, journal, commerce_configuration())
+        Engine::open_checkpointed(store, journal, commerce_configuration())
             .await
             .is_err()
     );
@@ -291,7 +298,7 @@ async fn canceled_creation_future_requires_reopen_and_recovers_the_committed_tas
     config.projects[0]
         .subscriptions
         .retain(|s| s.id == "s-price");
-    let mut engine = Engine::open(store.clone(), journal.clone(), config.clone())
+    let mut engine = Engine::open_checkpointed(store.clone(), journal.clone(), config.clone())
         .await
         .unwrap();
     engine.ingest(change(Metadata::new())).await.unwrap();
@@ -306,7 +313,9 @@ async fn canceled_creation_future_requires_reopen_and_recovers_the_committed_tas
     assert!(engine.tasks().is_empty());
     assert!(engine.schedule(100, 10).await.is_err());
     drop(engine);
-    let mut recovered = Engine::open(store, journal, config).await.unwrap();
+    let mut recovered = Engine::open_checkpointed(store, journal, config)
+        .await
+        .unwrap();
     assert_eq!(recovered.tasks().len(), 1);
     assert!(recovered.schedule(100, 10).await.unwrap().is_empty());
     let task = recovered.tasks().remove(0);
@@ -388,9 +397,10 @@ async fn completed_history(
     configuration.projects[0]
         .subscriptions
         .retain(|s| s.id == "s-price");
-    let mut engine = Engine::open(store.clone(), journal.clone(), configuration.clone())
-        .await
-        .unwrap();
+    let mut engine =
+        Engine::open_checkpointed(store.clone(), journal.clone(), configuration.clone())
+            .await
+            .unwrap();
     let mut first = None;
     for index in 0..count {
         engine
@@ -418,9 +428,10 @@ async fn completed_history(
 #[tokio::test]
 async fn recovery_streams_history_pages_and_retains_only_live_inputs() {
     let (store, journal, configuration, _) = completed_history(80).await;
-    let mut engine = Engine::open(store.clone(), journal.clone(), configuration.clone())
-        .await
-        .unwrap();
+    let mut engine =
+        Engine::open_checkpointed(store.clone(), journal.clone(), configuration.clone())
+            .await
+            .unwrap();
     for index in 0..3 {
         engine
             .ingest(Change {
@@ -456,7 +467,7 @@ async fn recovery_streams_history_pages_and_retains_only_live_inputs() {
     let pending_only = Arc::new(PendingOnlyStore {
         inner: store.clone(),
     });
-    let mut recovered = Engine::open(pending_only, bounded.clone(), configuration)
+    let mut recovered = Engine::open_checkpointed(pending_only, bounded.clone(), configuration)
         .await
         .unwrap();
     assert!(bounded.reads.load(Ordering::SeqCst) > 2);
@@ -528,7 +539,7 @@ async fn recovery_rejects_duplicate_live_task_id_across_pages() {
         reads: AtomicUsize::new(0),
         largest_request: AtomicUsize::new(0),
     });
-    let error = match Engine::open(store, bounded.clone(), configuration).await {
+    let error = match Engine::open_checkpointed(store, bounded.clone(), configuration).await {
         Ok(_) => panic!("live task identity reuse must fail recovery"),
         Err(error) => error,
     };

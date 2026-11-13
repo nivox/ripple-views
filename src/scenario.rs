@@ -487,14 +487,46 @@ impl ScenarioRunner {
         scenario: Scenario,
         policy: crate::SchedulingPolicy,
     ) -> Result<Self> {
-        let handles = backend.open().await?;
-        let engine = Engine::open_with_policy(
-            handles.store.clone(),
-            handles.journal.clone(),
-            scenario.configuration.clone(),
-            policy,
+        Self::open_with_execution_mode(backend, scenario, policy, ExecutionMode::Ephemeral).await
+    }
+    pub async fn open_checkpointed(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+    ) -> Result<Self> {
+        Self::open_with_execution_mode(
+            backend,
+            scenario,
+            crate::SchedulingPolicy::default(),
+            ExecutionMode::Checkpointed,
         )
-        .await?;
+        .await
+    }
+    pub async fn open_with_execution_mode(
+        backend: &dyn BackendFactory,
+        scenario: Scenario,
+        policy: crate::SchedulingPolicy,
+        execution_mode: ExecutionMode,
+    ) -> Result<Self> {
+        let handles = backend.open().await?;
+        let engine = match execution_mode {
+            ExecutionMode::Ephemeral => {
+                Engine::open_ephemeral_with_policy(
+                    handles.store.clone(),
+                    scenario.configuration.clone(),
+                    policy,
+                )
+                .await?
+            }
+            ExecutionMode::Checkpointed => {
+                Engine::open_checkpointed_with_policy(
+                    handles.store.clone(),
+                    handles.journal.clone(),
+                    scenario.configuration.clone(),
+                    policy,
+                )
+                .await?
+            }
+        };
         Ok(Self {
             engine,
             store: handles.store,

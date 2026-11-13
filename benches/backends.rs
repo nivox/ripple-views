@@ -217,7 +217,7 @@ async fn main() -> Result<()> {
                 } else {
                     None
                 };
-                let row = json!({"backend": backend.name(), "repetition": repetition,
+                let row = json!({"backend": backend.name(), "repetition": repetition, "execution_mode":"ephemeral",
                     "revision": revision, "coordinator_mode":coordinator_mode,
                     "coordination_parallelism":coordination_parallelism, "result_batch_limit": result_batch,
                     "parallelism": capacity, "worker_delay_ms": delay_ms,

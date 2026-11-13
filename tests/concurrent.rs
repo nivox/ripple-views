@@ -210,7 +210,7 @@ async fn actor(
     store: Arc<dyn CoordinationStore>,
     journal: Arc<dyn Journal>,
 ) -> ConcurrentCoordinator {
-    ConcurrentCoordinator::open(
+    ConcurrentCoordinator::open_checkpointed(
         store,
         journal,
         commerce_configuration(),
@@ -285,7 +285,7 @@ async fn concurrent_shared_target_conflict_and_ingress_preserve_every_demand() {
     );
     assert!(handle.snapshot().await.unwrap().metrics.peak_operations >= 2);
     coordinator.shutdown().await.unwrap();
-    let mut reopened = Engine::open(store, journal, commerce_configuration())
+    let mut reopened = Engine::open_checkpointed(store, journal, commerce_configuration())
         .await
         .unwrap();
     assert!(!reopened.is_idle().await.unwrap());
@@ -423,9 +423,10 @@ async fn uncertain_journal_append_globally_fences_another_pending_result() {
             |e| matches!(&e.event,JournalEvent::InputCompleted {task_id,..} if task_id==&b.id)
         )
     );
-    let recovered = Engine::open(store, journal.inner.clone(), commerce_configuration())
-        .await
-        .unwrap();
+    let recovered =
+        Engine::open_checkpointed(store, journal.inner.clone(), commerce_configuration())
+            .await
+            .unwrap();
     assert!(recovered.has_task(&b.id));
     assert!(!recovered.has_task(&a.id));
 }
@@ -520,7 +521,7 @@ fn entry(id: &str) -> JournalEntry {
 async fn automatic_journal_grouping_routes_offsets_and_does_not_cancel_accepted_appends() {
     let journal = Arc::new(MemoryJournal::default());
     let store = Arc::new(SqliteStore::memory().await.unwrap());
-    let mut engine = Engine::open(store, journal.clone(), commerce_configuration())
+    let mut engine = Engine::open_checkpointed(store, journal.clone(), commerce_configuration())
         .await
         .unwrap();
     engine.ingest(change("a", 10)).await.unwrap();
@@ -569,7 +570,7 @@ async fn commerce_parallelism_sweep_has_identical_outputs_and_reopens_file_locks
             let fixture = commerce_scenario(16);
             let changes = fixture.changes.clone();
             let config = fixture.configuration.clone();
-            let mut runner = ConcurrentScenarioRunner::open(
+            let mut runner = ConcurrentScenarioRunner::open_checkpointed(
                 backend.as_ref(),
                 fixture,
                 ConcurrentOptions {
@@ -618,17 +619,19 @@ async fn commerce_parallelism_sweep_has_identical_outputs_and_reopens_file_locks
             }
             let handles = runner.close().await.unwrap();
             assert_eq!(handles.journal.len().await.unwrap(), 193);
-            let mut reopened = Engine::open(handles.store, handles.journal, config.clone())
-                .await
-                .unwrap();
+            let mut reopened =
+                Engine::open_checkpointed(handles.store, handles.journal, config.clone())
+                    .await
+                    .unwrap();
             assert!(reopened.is_idle().await.unwrap());
             drop(reopened);
             drop(handles.diagnostics);
             if file {
                 let handles = backend.open().await.unwrap();
-                let mut reopened = Engine::open(handles.store, handles.journal, config)
-                    .await
-                    .unwrap();
+                let mut reopened =
+                    Engine::open_checkpointed(handles.store, handles.journal, config)
+                        .await
+                        .unwrap();
                 assert!(reopened.is_idle().await.unwrap());
             }
         }
@@ -736,7 +739,7 @@ async fn concurrent_ingress_to_one_entity_preserves_bounds_and_routing_evidence(
 #[tokio::test]
 async fn journal_combiner_failure_fences_queued_and_future_callers() {
     let store = Arc::new(SqliteStore::memory().await.unwrap());
-    let mut engine = Engine::open(
+    let mut engine = Engine::open_checkpointed(
         store,
         Arc::new(MemoryJournal::default()),
         commerce_configuration(),
@@ -785,10 +788,13 @@ async fn concurrent_driver_keeps_paginated_fanout_in_order() {
         .relationships
         .insert(("price-variant".into(), price), targets);
     let changes = fixture.changes.clone();
-    let mut runner =
-        ConcurrentScenarioRunner::open(&SqliteMemoryBackend, fixture, ConcurrentOptions::default())
-            .await
-            .unwrap();
+    let mut runner = ConcurrentScenarioRunner::open_checkpointed(
+        &SqliteMemoryBackend,
+        fixture,
+        ConcurrentOptions::default(),
+    )
+    .await
+    .unwrap();
     runner.ingest(changes).await.unwrap();
     let report = runner
         .run_with_options(
@@ -812,7 +818,7 @@ async fn concurrent_driver_keeps_paginated_fanout_in_order() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn operation_budget_one_drains_accepted_mailbox_requests_on_shutdown() {
     let store = ProbeStore::new(commerce_entity("Price", "a")).await;
-    let coordinator = ConcurrentCoordinator::open(
+    let coordinator = ConcurrentCoordinator::open_checkpointed(
         store.clone(),
         Arc::new(MemoryJournal::default()),
         commerce_configuration(),
@@ -862,10 +868,13 @@ async fn concurrent_scale_commerce() {
         };
         let fixture = commerce_scenario(products);
         let changes = fixture.changes.clone();
-        let mut runner =
-            ConcurrentScenarioRunner::open(backend.as_ref(), fixture, ConcurrentOptions::default())
-                .await
-                .unwrap();
+        let mut runner = ConcurrentScenarioRunner::open_checkpointed(
+            backend.as_ref(),
+            fixture,
+            ConcurrentOptions::default(),
+        )
+        .await
+        .unwrap();
         runner.ingest(changes).await.unwrap();
         let report = runner
             .run_with_options(

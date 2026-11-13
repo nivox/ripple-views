@@ -10,6 +10,7 @@ preserved; generated tables have not been rewritten to suggest new timings.
 
 | Experiment | Fixed conditions | Evidence |
 | --- | --- | --- |
+| [Ephemeral ready-queue rerun](sustained-mixed/policy-comparison/ephemeral-ready-comparison.md) | Both policies; four workers; 1024 chains; 150 changes/s for 300 s each; queue target8/watermark4 | Verified 45,000 changes per policy; previous/new latency and coordination-cost comparison. One run per policy; combined architecture change. |
 | [Policy publication-latency comparison](sustained-mixed/policy-comparison/README.md) | Round robin and max latency; four workers; 1024 product chains; 150 changes/s for 300 s each | Exact per-change min/max/average/p95 with 45,000 observations per policy, zero drops, final output and replay oracles. Raw durations independently verified. One run per policy. |
 | [Sustained mixed-source load](sustained-mixed/README.md) | Previous first-fit selector; real durable multi-input tasks; four sequential workers; zero simulated delay; all three source levels | Calibration plus 300 s at 150 changes/s, full source-version oracle after drain. Includes phase telemetry, oldest-dirty age, backlog and a saved admission-starvation probe. |
 | [Multi-input four-worker comparison](multi-input-four-workers/README.md) | Four sequential workers; zero simulated delay; task caps 1/8/32/128; 64/256 products | 84 verified runs distinguish entity writes from task envelopes, CAS commits and journal syncs. Shows actual task sizes growing with backlog. Finite cases do not establish sustained fairness. |

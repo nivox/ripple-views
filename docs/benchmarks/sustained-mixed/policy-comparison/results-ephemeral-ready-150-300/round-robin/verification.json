@@ -1,0 +1,36 @@
+{
+  "policy": "round-robin",
+  "all": {
+    "count": 45000,
+    "min_ms": 16.1431,
+    "max_ms": 369.390501,
+    "avg_ms": 110.26691924746667,
+    "p95_ms": 207.407536
+  },
+  "by_source_type": {
+    "Price": {
+      "count": 15000,
+      "min_ms": 47.908112,
+      "max_ms": 369.390501,
+      "avg_ms": 174.87524023339998,
+      "p95_ms": 233.856118
+    },
+    "Product": {
+      "count": 15000,
+      "min_ms": 16.1431,
+      "max_ms": 144.223748,
+      "avg_ms": 56.22291038473333,
+      "p95_ms": 82.440587
+    },
+    "Variant": {
+      "count": 15000,
+      "min_ms": 34.695286,
+      "max_ms": 239.93115,
+      "avg_ms": 99.70260712426666,
+      "p95_ms": 136.07677
+    }
+  },
+  "ordinal_range_complete": true,
+  "summary_matches": true,
+  "oracle_verified": true
+}

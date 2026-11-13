@@ -15,7 +15,9 @@ async fn assert_commerce(backend: &dyn BackendFactory, count: usize) {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         changes.swap(index, seed as usize % (index + 1));
     }
-    let mut runner = ScenarioRunner::open(backend, scenario).await.unwrap();
+    let mut runner = ScenarioRunner::open_checkpointed(backend, scenario)
+        .await
+        .unwrap();
     runner.ingest(changes).await.unwrap();
     runner.run_until_idle(100, count * 8 + 32).await.unwrap();
     assert!(runner.engine.is_idle().await.unwrap());
@@ -351,7 +353,7 @@ async fn fixture_errors_preserve_work_and_nonconvergence_is_explicit() {
     let mut scenario = commerce_scenario(1);
     scenario.relationships.clear();
     let changes = scenario.changes.clone();
-    let mut runner = ScenarioRunner::open(&SqliteMemoryBackend, scenario)
+    let mut runner = ScenarioRunner::open_checkpointed(&SqliteMemoryBackend, scenario)
         .await
         .unwrap();
     runner.ingest(changes).await.unwrap();
@@ -362,7 +364,7 @@ async fn fixture_errors_preserve_work_and_nonconvergence_is_explicit() {
         source.fresh_through = 10;
     }
     let changes = scenario.changes.clone();
-    let mut runner = ScenarioRunner::open(&SqliteMemoryBackend, scenario)
+    let mut runner = ScenarioRunner::open_checkpointed(&SqliteMemoryBackend, scenario)
         .await
         .unwrap();
     runner.ingest(changes).await.unwrap();
@@ -377,7 +379,7 @@ async fn seeded_interleavings_converge_to_latest_source_facts() {
     for source in scenario.sources.values_mut() {
         source.fresh_through = 10_000;
     }
-    let mut runner = ScenarioRunner::open(&SqliteMemoryBackend, scenario)
+    let mut runner = ScenarioRunner::open_checkpointed(&SqliteMemoryBackend, scenario)
         .await
         .unwrap();
     let mut expected_amounts: Vec<_> = (0..COUNT).map(|index| index + 100).collect();
@@ -518,7 +520,7 @@ async fn type_cycle_relevance_terminates_for_an_acyclic_instance_hierarchy() {
         .source(leaf.clone(), serde_json::json!("leaf"), 100)
         .assembly("categories", root.clone(), vec![root.clone()])
         .assembly("categories", leaf.clone(), vec![leaf.clone()]);
-    let mut runner = ScenarioRunner::open(&SqliteMemoryBackend, scenario)
+    let mut runner = ScenarioRunner::open_checkpointed(&SqliteMemoryBackend, scenario)
         .await
         .unwrap();
     runner
@@ -578,7 +580,7 @@ async fn identical_ids_in_separate_projects_keep_demand_and_outputs_isolated() {
         changed_at: 10,
         metadata: Metadata::new(),
     });
-    let mut runner = ScenarioRunner::open(&SqliteMemoryBackend, scenario)
+    let mut runner = ScenarioRunner::open_checkpointed(&SqliteMemoryBackend, scenario)
         .await
         .unwrap();
     runner.ingest(changes).await.unwrap();
@@ -646,9 +648,10 @@ async fn category_fanout_crosses_many_pages_and_refreshes_every_product() {
         .insert(("category-products".into(), category), targets);
     let changes = scenario.changes.clone();
     let directory = tempfile::tempdir().unwrap();
-    let mut runner = ScenarioRunner::open(&SqliteFileBackend::new(directory.path()), scenario)
-        .await
-        .unwrap();
+    let mut runner =
+        ScenarioRunner::open_checkpointed(&SqliteFileBackend::new(directory.path()), scenario)
+            .await
+            .unwrap();
     runner.ingest(changes).await.unwrap();
     let report = runner.run_until_idle(100, 100).await.unwrap();
     assert_eq!(report.resolver_pages, PRODUCTS.div_ceil(17));

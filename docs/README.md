@@ -2,7 +2,7 @@
 
 `docs/` is authoritative. `specs/` contains draft or historical design material;
 accepted decisions must be reflected here. General design documents describe the
-system contract, including future distributed/checkpointed capabilities. The
+system contract, including future distributed ownership and richer checkpoints. The
 implementation guides identify the subset that exists in the Rust prototype.
 
 ## Current implementation
@@ -10,7 +10,9 @@ implementation guides identify the subset that exists in the Rust prototype.
 | Topic | Document |
 | --- | --- |
 | Deployment, adapter traits, storage and legacy APIs | [Prototype guide](prototype.md) |
-| Durable multi-entity tasks and four-worker scenarios | [Multi-input tasks](multi-input-tasks.md) |
+| Ephemeral and checkpointed execution, ordering and recovery | [Task execution modes](task-execution.md) |
+| Background ephemeral preparation and atomic worker pulls | [Fixed ready queue](ready-queue.md) |
+| Multi-input task batches and four-worker scenarios | [Multi-input tasks](multi-input-tasks.md) |
 | Configurable round-robin and max-latency admission | [Scheduling policies](scheduling.md) |
 | Owner reservations, concurrent I/O, bounded queues, cancellation and shutdown | [Concurrent coordination](concurrency.md) |
 | Independent CAS outcomes, result groups and append groups | [Batching contracts](batching.md) |
@@ -19,17 +21,18 @@ implementation guides identify the subset that exists in the Rust prototype.
 | Measurement chronology and raw-data navigation | [Experiment index](benchmarks/README.md) |
 
 The current deployment is one process and one logical partition. SQLite stores
-current durable entity demand/coverage with an atomic pending projection. An
-exclusive local journal is read sequentially on recovery and then appended to;
+current durable entity demand/coverage with an atomic pending projection. In
+checkpointed mode an exclusive local journal is read on recovery and appended to;
 it keeps no historical lookup index or full recovered history in the file
 profile's RAM. No snapshots or journal GC are implemented, so disk use and
 startup time grow with execution history.
 
-A durable task is a bounded group of compatible inputs. Each input has its own
+A task is a bounded group of compatible inputs. Each input has its own
 frozen identity, bounds, scopes, lifetime/revision, progress and completion.
 The legacy Rust `Task` type represents an input inside `TaskBatch`; singleton
-APIs remain available. Current execution is restartable: cursors are volatile,
-while creation, completion and reconciliation are durable.
+APIs remain available. Default ephemeral execution keeps task state in memory
+and recovers from durable demand. Checkpointed execution journals creation,
+applied-page continuations, completion and settlement. See [execution modes](task-execution.md).
 
 The concurrent owner serializes short memory transitions while independent
 backend operations overlap. Per-record CAS remains the portable storage
@@ -53,8 +56,8 @@ The memory backend loses its state on process exit. The file backend makes
 coordination and journal state durable; fixture source/output memory is separate.
 
 Admission now selects configurable [round-robin or max-latency policies](scheduling.md)
-over bounded discovery windows. Candidate revalidation still creates substantial
-read amplification, and SQLite reads share the connection/mutex used by writes.
+over bounded discovery windows. Selected validation and bulk reads reduce read
+amplification; SQLite reads still share the connection/mutex used by writes.
 The earlier 150 changes/s five-minute point used the previous first-fit policy,
 with publication lag reaching 32 s. A subsequent
 [policy comparison](benchmarks/sustained-mixed/policy-comparison/README.md)
@@ -62,6 +65,10 @@ measured per-change publication latency for round robin and max latency at the
 same offered rate: average/p95 were 3.255/7.303 s and 1.329/2.355 s respectively.
 Each processed 45,000 changes with zero drops and verified final outputs. One
 run per policy does not establish repeatability or a production latency guarantee.
+The [ephemeral ready-queue rerun](benchmarks/sustained-mixed/policy-comparison/ephemeral-ready-comparison.md)
+matched that workload and measured average/p95 of 110/207 ms for round robin and
+98/188 ms for max latency. Reads and journal traffic fell, but SQLite commits
+and actor busy time increased. Each policy has one measured run.
 
 ## Broader system contract
 
@@ -69,7 +76,7 @@ run per policy does not establish repeatability or a production latency guarante
 - [State model, storage responsibilities and recovery](data-model.md).
 - [Partition ownership and cooperative reassignment](partitioing.md).
 
-Those documents retain future protocols for promoted/checkpointed execution,
+Those documents retain future protocols for promotion and richer checkpoints,
 remote worker claims, project/definition lifecycle, assignment/adoption and
 snapshots/GC. Their presence is not an implementation claim. Bootstrap coverage,
 destination deletion ordering and distributed qualification retain the explicit

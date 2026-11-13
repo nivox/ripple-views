@@ -111,7 +111,7 @@ async fn commerce_content_and_metrics_are_identical_across_worker_caps() {
     for parallelism in [1, 2, 8] {
         let fixture = commerce_scenario(PRODUCTS);
         let changes = fixture.changes.clone();
-        let mut runner = ScenarioRunner::open(&SqliteMemoryBackend, fixture)
+        let mut runner = ScenarioRunner::open_checkpointed(&SqliteMemoryBackend, fixture)
             .await
             .unwrap();
         runner.ingest(changes).await.unwrap();
@@ -312,7 +312,7 @@ impl Materializer for BarrierWorkers {
 async fn callbacks_overlap_but_each_paginated_task_has_only_one_invocation() {
     let fixture = fanout_fixture();
     let changes = fixture.changes.clone();
-    let mut runner = ScenarioRunner::open(&SqliteMemoryBackend, fixture)
+    let mut runner = ScenarioRunner::open_checkpointed(&SqliteMemoryBackend, fixture)
         .await
         .unwrap();
     runner.ingest(changes).await.unwrap();
@@ -412,7 +412,7 @@ impl Materializer for FailureWorkers {
 async fn a_failed_worker_cancels_and_drains_siblings_before_explicit_retry() {
     let fixture = fanout_fixture();
     let changes = fixture.changes.clone();
-    let mut runner = ScenarioRunner::open(&SqliteMemoryBackend, fixture)
+    let mut runner = ScenarioRunner::open_checkpointed(&SqliteMemoryBackend, fixture)
         .await
         .unwrap();
     runner.ingest(changes).await.unwrap();
@@ -456,7 +456,7 @@ async fn a_failed_worker_cancels_and_drains_siblings_before_explicit_retry() {
 async fn invalid_worker_and_admission_limits_fail_before_dispatch() {
     let fixture = commerce_scenario(1);
     let changes = fixture.changes.clone();
-    let mut runner = ScenarioRunner::open(&SqliteMemoryBackend, fixture)
+    let mut runner = ScenarioRunner::open_checkpointed(&SqliteMemoryBackend, fixture)
         .await
         .unwrap();
     runner.ingest(changes).await.unwrap();
@@ -545,7 +545,9 @@ impl BackendFactory for SlowBackend {
 async fn serialized_backend_delays_are_visible_as_bounded_result_backlog() {
     let fixture = commerce_scenario(4);
     let changes = fixture.changes.clone();
-    let mut runner = ScenarioRunner::open(&SlowBackend, fixture).await.unwrap();
+    let mut runner = ScenarioRunner::open_checkpointed(&SlowBackend, fixture)
+        .await
+        .unwrap();
     runner.ingest(changes).await.unwrap();
     let report = runner
         .run_with_options(

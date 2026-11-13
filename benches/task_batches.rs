@@ -244,6 +244,12 @@ async fn inspect_journal(
                     }
                     batch.inputs
                 }
+                JournalEvent::InputProgress { task_id, .. } => {
+                    if !created.contains(&task_id) || completed.contains(&task_id) {
+                        return invalid("benchmark journal has progress for a nonlive input");
+                    }
+                    continue;
+                }
                 JournalEvent::InputCompleted { task_id, .. } => {
                     if !created.contains(&task_id) || !completed.insert(task_id) {
                         return invalid("benchmark journal has unknown/repeated input completion");
@@ -382,7 +388,7 @@ async fn main() -> Result<()> {
                             let fixture = commerce_scenario(products);
                             let changes = fixture.changes.clone();
                             let startup = Instant::now();
-                            let mut runner = BatchScenarioRunner::open(
+                            let mut runner = BatchScenarioRunner::open_checkpointed(
                                 backend.as_ref(),
                                 fixture,
                                 mode.configuration(),
@@ -395,6 +401,7 @@ async fn main() -> Result<()> {
                                 None
                             };
                             let options = BatchRunOptions {
+                                ready_queue: None,
                                 max_inputs_per_task: max_inputs,
                                 max_task_bytes: task_bytes,
                                 max_steps: products.saturating_mul(64).saturating_add(4096),
@@ -457,6 +464,7 @@ async fn main() -> Result<()> {
                                 .zip(after)
                                 .map(|(before, after)| write_delta(&before, &after));
                             let row = json!({
+                                "execution_mode":"checkpointed",
                                 "revision":revision,"backend":backend.name(),"repetition":repetition,
                                 "coordinator_mode":mode.name(),"coordination_operations":mode.operations(),
                                 "worker_slots":WORKERS,"tokio_runtime_threads":WORKERS,"worker_delay_ms":0,

@@ -1,18 +1,41 @@
 # Current validation and measured limits
 
-The latest implementation passes **128 regular tests**, `cargo fmt --check`,
+[Execution-mode tests](../tests/execution_modes.rs) now cover journal-free
+ephemeral operation, demand rediscovery after partial propagation or failed
+reconciliation, stale IDs, actor concurrency/deferred result retry, acknowledged
+continuation recovery, invalid checkpoint transitions and append uncertainty.
+Historical test counts and performance measurements below precede these modes.
+
+[Source-invalidation tests](../tests/source_invalidation.rs) cover both policies,
+clean sibling/identity/byte preservation, resolver revision and metadata refresh,
+duplicate no-ops, assigned-work protection, pending write scopes and cancelled
+callers, concurrent updates, failed reads, unknown commits, malformed write
+acknowledgements, propagated target demand, and updates racing admission reads.
+A tracker lifecycle unit test verifies retirement after the last cloned watch
+and pending mutation scope. The ready-queue idle regression remains covered.
+
+An earlier recorded implementation passed **128 regular tests**, `cargo fmt --check`,
 and strict all-target Clippy in the pinned Nix development shell. Three explicit
 scale/subprocess helpers remain ignored by the default run. These are the last
-recorded checks from implementation work, including scheduling-policy regressions.
+recorded historical checks, including scheduling-policy regressions; they do not
+count the execution-mode, ready-queue and source-invalidation additions above.
 Three additional tests in the sustained example validate publication-latency
 accounting and exact percentile calculation. Performance evidence is separate below.
 
-The current profile has durable multi-input `TaskBatch` envelopes, restartable
+The current profile has multi-input `TaskBatch` envelopes, ephemeral or checkpointed
 per-input execution, a bounded concurrent coordinator, automatic write combiners,
 SQLite's pending-demand index, and index-free sequential file-journal recovery.
 See [the documentation map](README.md) for contracts and usage.
 
 ## What is verified
+
+The reviewed implementation passed the full default test suite, formatting and
+strict all-target Clippy through the Nix development shell. The
+[matched five-minute rerun](benchmarks/sustained-mixed/policy-comparison/ephemeral-ready-comparison.md)
+verified 45,000 changes per policy, zero drops and zero final output debt. Raw
+observations and summaries are retained; temporary backend databases, journals
+and duplicate stdout were removed after verification. Historical measurements
+below retain their original execution protocols and timing boundaries.
 
 | Area | Evidence |
 | --- | --- |

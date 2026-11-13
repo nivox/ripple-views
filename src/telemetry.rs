@@ -187,6 +187,7 @@ impl OperationSnapshot {
 pub struct Telemetry {
     store_initialize: OperationCounters,
     store_get: OperationCounters,
+    store_multi_get: OperationCounters,
     store_scan_pending: OperationCounters,
     store_scan: OperationCounters,
     store_cas: OperationCounters,
@@ -202,6 +203,7 @@ pub struct Telemetry {
 pub struct TelemetrySnapshot {
     pub store_initialize: OperationSnapshot,
     pub store_get: OperationSnapshot,
+    pub store_multi_get: OperationSnapshot,
     pub store_scan_pending: OperationSnapshot,
     pub store_scan: OperationSnapshot,
     pub store_cas: OperationSnapshot,
@@ -218,6 +220,7 @@ impl Telemetry {
         TelemetrySnapshot {
             store_initialize: self.store_initialize.snapshot(),
             store_get: self.store_get.snapshot(),
+            store_multi_get: self.store_multi_get.snapshot(),
             store_scan_pending: self.store_scan_pending.snapshot(),
             store_scan: self.store_scan.snapshot(),
             store_cas: self.store_cas.snapshot(),
@@ -236,6 +239,7 @@ impl TelemetrySnapshot {
         Self {
             store_initialize: self.store_initialize.delta(&earlier.store_initialize),
             store_get: self.store_get.delta(&earlier.store_get),
+            store_multi_get: self.store_multi_get.delta(&earlier.store_multi_get),
             store_scan_pending: self.store_scan_pending.delta(&earlier.store_scan_pending),
             store_scan: self.store_scan.delta(&earlier.store_scan),
             store_cas: self.store_cas.delta(&earlier.store_cas),
@@ -275,6 +279,13 @@ impl CoordinationStore for TimedStore {
     async fn get(&self, entity: &EntityRef) -> Result<Option<EntityState>> {
         let mut timer = self.telemetry.store_get.measure(1);
         let result = self.inner.get(entity).await;
+        timer.failed = result.is_err();
+        result
+    }
+
+    async fn multi_get(&self, entities: &[EntityRef]) -> Result<Vec<Option<EntityState>>> {
+        let mut timer = self.telemetry.store_multi_get.measure(entities.len());
+        let result = self.inner.multi_get(entities).await;
         timer.failed = result.is_err();
         result
     }

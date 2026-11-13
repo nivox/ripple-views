@@ -1,5 +1,11 @@
 # Multi-entity tasks in the single-instance prototype
 
+Tasks use [ephemeral or checkpointed execution](task-execution.md).
+Scenario runners default to ephemeral. Checkpointed mode retains frozen task
+membership and acknowledged continuations through replay. Journal-specific
+creation/recovery descriptions below apply to that explicit mode; saved
+experiments describe the earlier journaled protocol.
+
 The current task API implements the bounded compatible-input task contract in
 [design.md](design.md#scheduling-and-bounded-execution). A `TaskBatch` has one
 stable execution identity and multiple independently frozen inputs. The legacy
@@ -9,7 +15,7 @@ inside a batch. It is not a second worker slot.
 
 | Identity or view | Current meaning |
 | --- | --- |
-| `TaskBatch.id` | Stable durable worker-task/group identity |
+| `TaskBatch.id` | Worker-task/group identity; durable in checkpointed mode |
 | `Task.id` inside `TaskBatch.inputs` | Stable frozen input identity |
 | `TaskResult.task_id` | Input identity, despite the retained field name |
 | `InputCompleted.task_id`, `Reconciled.task_id` | Per-input outcome and settlement identity |
@@ -24,7 +30,7 @@ multi-input task; `TaskBatchCreated` freezes membership explicitly.
 ## Creation, compatibility and recovery
 
 `Engine::schedule_batches(now, max_batches, max_inputs, max_bytes)` discovers
-currently eligible demand and returns at most `max_batches` newly durable tasks.
+currently eligible demand and returns at most `max_batches` newly admitted tasks.
 `CoordinatorHandle::schedule_batches` exposes the same operation through the
 concurrent owner. Inputs in a task share project/incarnation, source namespace,
 entity type, work kind and frozen rule or subscription/view contract. Each input
@@ -42,14 +48,14 @@ not a promise that every eligible input is searched before dispatch.
 
 Count is configurable within 1–256 inputs. Serialized `TaskBatch` JSON must fit
 the configured task-byte budget, itself at most 8 MiB. Exact journal-envelope
-space is also reserved so the creation fits the existing journal record budget.
+space is reserved in checkpointed mode so creation fits the journal record budget.
 A single input that cannot fit fails explicitly. No timer waits for a full task:
 sparse demand can immediately produce a singleton task. The active input cap
 remains 1,024 live inputs, including completed-but-unreconciled inputs, rather
 than 1,024 batches. Active group count is separately observable. Pending durable
 entity demand that has not yet been admitted is not an active task input.
 
-Creation writes one `TaskBatchCreated` record containing the frozen task and all
+Checkpointed creation writes one `TaskBatchCreated` record containing the frozen task and all
 its inputs before dispatch. Existing `TaskCreated` records replay as singleton
 tasks, with their original ID. New readers preserve the durable grouping and
 input ordering across restart. Old readers do not understand the new event and
@@ -63,7 +69,8 @@ complete prefix before making new decisions instead of resending the group.
 Completion and reconciliation remain per input. `TaskResult` carries the input
 ID; applying several results can combine compatible entity mutations before
 conditional writes. Every target merge still precedes that input's continuation
-or completion, and durable completion precedes current-source reconciliation.
+or completion. Checkpointed completion is journaled before current-source
+reconciliation; ephemeral outcomes remain in memory until source CAS settles.
 The storage batch API returns an ordered `Applied`, `Conflict`, or `Unknown`
 outcome for each independent entity mutation. Conflicts and uncertain application
 are recomputed from authoritative current records, with at most three mutation
@@ -74,9 +81,10 @@ but reconciliation is deferred retain their responsibility and task membership.
 
 `batches()` exposes unfinished dispatchable inputs under their stable task IDs.
 `active_batch_count()` includes unreconciled completed responsibility. Recovery
-restarts only unfinished inputs and settles already journaled outcomes without
-requiring another worker callback. Per-input resolver cursors remain volatile:
-these tasks are restartable, not checkpointed.
+restores unfinished checkpointed inputs and settles journaled outcomes without
+requiring another worker callback. Ephemeral recovery instead rediscovers demand
+with fresh identities and volatile cursors. Checkpointed mode journals applied-page
+continuations before acknowledging them.
 
 The actor reserves input-result ownership while I/O runs. Actual journal
 uncertainty sets the shared terminal fence across operations; a peer's successful
@@ -97,8 +105,9 @@ cross-record transaction guarantee. See [concurrency.md](concurrency.md).
   order, with no internal entity fan-out or artificial processing delay.
 - A task slot stays occupied during result application, retries and remaining
   pages. It is released only after all its inputs settle.
-- New tasks are admitted only when a worker slot is free. A waiting backlog is
-  not eagerly frozen into thousands of singleton tasks.
+- Concurrent ephemeral runs prepare a bounded [ready queue](ready-queue.md)
+  independently of free workers, then assign tasks atomically. Sequential,
+  checkpointed and explicit direct-admission controls admit when a slot is free.
 - Each round processes one page per still-unfinished input and submits the ready
   results together. Deferred outputs are retained; accepted nonfinal pages alone
   permit another resolver callback. Fixture lookup/assembly cost is measured
@@ -186,17 +195,17 @@ The [configurable selector](scheduling.md) now supports round robin (one task
 per ready type before moving projects) and max latency (greatest outstanding
 age). Both retain compatible full-task lookahead. Their decisions are local to
 the candidate window, rather than global fairness guarantees. Selection still
-re-fetches candidates that may be skipped because their slots are owned or the
-chosen group is full. The historical
+revalidates only provisionally selected entities with bounded bulk reads,
+recomputing selection after stale or missing records. The historical
 [sustained-load bottleneck analysis](benchmarks/sustained-mixed/README.md#outstanding-bottlenecks-and-recommended-order)
 measured the previous first-fit policy; its saved results do not qualify the new
 policies. The executable fairness probe now checks both configured policies.
 The subsequent [policy comparison](benchmarks/sustained-mixed/policy-comparison/README.md)
 measures both at 150 changes/s using exact per-change publication latency.
 
-Future work still includes checkpoint/promotion protocols, remote worker claims
+Future work still includes live promotion protocols, remote worker claims
 and transports, lifecycle/graph migrations, dynamic partition ownership,
 snapshots and safe history GC, and destination deletion ordering. Current
-per-input cursor recovery restarts traversal; it is not a durable checkpoint.
+checkpointed per-input cursor recovery resumes its acknowledged continuation; live promotion and durable remote claims remain unimplemented.
 Local SQLite/file recovery does not qualify replicated or permanent-host-loss
 storage, and fixture source/output data remain in memory.

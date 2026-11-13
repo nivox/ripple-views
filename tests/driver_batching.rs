@@ -146,7 +146,7 @@ impl Materializer for CountWorkers {
 async fn deferred_results_do_not_repeat_workers(phase: RacePhase) {
     let scenario = commerce_scenario(1);
     let changes = scenario.changes.clone();
-    let mut runner = ScenarioRunner::open(&RacingBackend(phase), scenario)
+    let mut runner = ScenarioRunner::open_checkpointed(&RacingBackend(phase), scenario)
         .await
         .unwrap();
     runner.ingest(changes).await.unwrap();
@@ -248,9 +248,10 @@ async fn unreconciled_outcomes_still_count_toward_admission_capacity() {
     let peak = Arc::new(AtomicUsize::new(0));
     let scenario = commerce_scenario(4);
     let changes = scenario.changes.clone();
-    let mut runner = ScenarioRunner::open(&CappedBackend { peak: peak.clone() }, scenario)
-        .await
-        .unwrap();
+    let mut runner =
+        ScenarioRunner::open_checkpointed(&CappedBackend { peak: peak.clone() }, scenario)
+            .await
+            .unwrap();
     runner.ingest(changes).await.unwrap();
     let result = runner
         .run_with_options(
@@ -324,7 +325,7 @@ async fn a_deferred_single_result_batch_does_not_starve_a_ready_peer() {
         .subscriptions
         .retain(|subscription| subscription.id == "s-price");
     let changes = scenario.changes.clone();
-    let mut runner = ScenarioRunner::open(
+    let mut runner = ScenarioRunner::open_checkpointed(
         &FairBackend {
             gate: gate.clone(),
             journal: journal.clone(),

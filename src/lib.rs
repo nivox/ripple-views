@@ -1,11 +1,13 @@
-//! Durable demand, replayable execution, and backend-neutral scenario tooling.
+//! Durable demand, ephemeral or checkpointed execution, and backend-neutral tooling.
 pub mod batching;
 pub mod concurrent;
 pub mod engine;
 pub mod journal;
 pub mod model;
+pub mod ready;
 pub mod scenario;
 mod scheduling;
+mod source_tracking;
 pub mod storage;
 pub mod telemetry;
 pub mod traits;
@@ -29,6 +31,8 @@ pub enum Error {
     Invalid(String),
     #[error("backend unavailable: {0}")]
     Backend(String),
+    #[error("multi_get response exceeds its byte budget")]
+    ReadBatchTooLarge,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

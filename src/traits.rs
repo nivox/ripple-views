@@ -21,6 +21,23 @@ pub const MAX_CAS_BATCH_ITEMS: usize = 256;
 pub const MAX_CAS_BATCH_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_JOURNAL_BATCH_ITEMS: usize = 256;
 pub const MAX_JOURNAL_BATCH_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_GET_BATCH_ITEMS: usize = 256;
+pub const MAX_GET_BATCH_BYTES: usize = 8 * 1024 * 1024;
+
+pub fn validate_multi_get(entities: &[EntityRef]) -> Result<()> {
+    if entities.len() > MAX_GET_BATCH_ITEMS
+        || entities
+            .iter()
+            .map(|entity| entity.key().len())
+            .sum::<usize>()
+            > MAX_GET_BATCH_BYTES
+    {
+        return Err(crate::Error::Invalid(
+            "multi_get exceeds 256 keys/8 MiB".into(),
+        ));
+    }
+    Ok(())
+}
 
 pub fn validate_cas_batch(writes: &[CasWrite]) -> Result<()> {
     if writes.len() > MAX_CAS_BATCH_ITEMS {
@@ -64,6 +81,25 @@ pub trait CoordinationStore: Send + Sync {
     /// Persist immutable configuration and return the database's stable identity.
     async fn initialize(&self, configuration: &Configuration) -> Result<String>;
     async fn get(&self, entity: &EntityRef) -> Result<Option<EntityState>>;
+    /// Bounded authoritative independent reads, preserving request order and
+    /// missing records. No cross-record snapshot is required. Errors are never
+    /// absence. Both encoded keys and returned records are limited to 8 MiB.
+    async fn multi_get(&self, entities: &[EntityRef]) -> Result<Vec<Option<EntityState>>> {
+        validate_multi_get(entities)?;
+        let mut records = Vec::with_capacity(entities.len());
+        let mut bytes = 0usize;
+        for entity in entities {
+            let record = self.get(entity).await?;
+            if let Some(record) = &record {
+                bytes = bytes.saturating_add(serde_json::to_vec(record)?.len());
+                if bytes > MAX_GET_BATCH_BYTES {
+                    return Err(crate::Error::ReadBatchTooLarge);
+                }
+            }
+            records.push(record);
+        }
+        Ok(records)
+    }
     /// Conditional creation if expected=None; otherwise lifetime+sequence CAS.
     /// New sequence must be 1 on create, or expected.sequence+1 on update.
     async fn compare_and_set(

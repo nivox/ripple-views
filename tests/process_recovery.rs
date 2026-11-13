@@ -164,9 +164,10 @@ async fn crash_child() {
         inner: handles.journal,
         stage: stage.clone(),
     });
-    let mut engine = Engine::open(handles.store, journal, scenario.configuration.clone())
-        .await
-        .unwrap();
+    let mut engine =
+        Engine::open_checkpointed(handles.store, journal, scenario.configuration.clone())
+            .await
+            .unwrap();
     for change in scenario.changes.clone() {
         engine.ingest(change).await.unwrap();
     }
@@ -234,7 +235,7 @@ async fn committed_state_survives_process_termination() {
             .open()
             .await
             .unwrap();
-        let mut engine = Engine::open(
+        let mut engine = Engine::open_checkpointed(
             handles.store.clone(),
             handles.journal.clone(),
             fixture.configuration.clone(),
@@ -278,9 +279,10 @@ async fn committed_state_survives_process_termination() {
             .open()
             .await
             .unwrap();
-        let mut engine = Engine::open(handles.store, handles.journal, scenario().configuration)
-            .await
-            .unwrap();
+        let mut engine =
+            Engine::open_checkpointed(handles.store, handles.journal, scenario().configuration)
+                .await
+                .unwrap();
         assert!(engine.is_idle().await.unwrap());
     }
 }

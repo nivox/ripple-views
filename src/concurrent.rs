@@ -1,6 +1,8 @@
 //! One owner for volatile reservations, bounded concurrent durable operations.
 use crate::{
     engine::{ApplyResult, MAX_ACTIVE_TASKS, TaskResult},
+    ready::{ReadyQueue, ReadyQueueOptions, ReadyQueueSnapshot},
+    source_tracking::SourceTracker,
     *,
 };
 use serde::Serialize;
@@ -10,7 +12,7 @@ use std::{
     time::Instant,
 };
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
 };
 
@@ -53,10 +55,13 @@ pub struct CoordinatorSnapshot {
     pub reserved_task_count: usize,
     pub poisoned: bool,
     pub metrics: CoordinatorMetrics,
+    pub ready_queue: Option<ReadyQueueSnapshot>,
 }
 #[derive(Clone)]
 pub struct CoordinatorHandle {
     sender: mpsc::Sender<Envelope>,
+    control_sender: mpsc::Sender<Envelope>,
+    ready_notifications: watch::Receiver<u64>,
 }
 pub struct ConcurrentCoordinator {
     handle: CoordinatorHandle,
@@ -81,9 +86,53 @@ enum Command {
     Idle(oneshot::Sender<Result<bool>>),
     Snapshot(oneshot::Sender<Result<CoordinatorSnapshot>>),
     ResetMetrics(oneshot::Sender<Result<()>>),
+    ConfigureReady(Timestamp, ReadyQueueOptions, oneshot::Sender<Result<()>>),
+    ReadyTime(Timestamp, oneshot::Sender<Result<()>>),
+    TakeReady(oneshot::Sender<Result<Option<TaskBatch>>>),
     Shutdown,
 }
 impl CoordinatorHandle {
+    /// Opt into background ephemeral preparation. Configure only with no live
+    /// tasks; direct schedule calls are disabled until this owner is closed.
+    pub async fn configure_ready_queue(
+        &self,
+        now: Timestamp,
+        options: ReadyQueueOptions,
+    ) -> Result<()> {
+        options.validate()?;
+        let (tx, rx) = oneshot::channel();
+        self.send_control(Command::ConfigureReady(now, options, tx))
+            .await?;
+        receive(rx).await
+    }
+    /// Atomic, nonblocking assignment. A cancelled reply is put back if delivery
+    /// fails. Once delivery succeeds the caller owns the assignment, even if its
+    /// future is subsequently cancelled; snapshots retain assigned work.
+    pub async fn take_ready(&self) -> Result<Option<TaskBatch>> {
+        let (tx, rx) = oneshot::channel();
+        self.send_control(Command::TakeReady(tx)).await?;
+        receive(rx).await
+    }
+    /// Caller-controlled logical eligibility time, independent of the retry timer.
+    pub async fn set_ready_time(&self, now: Timestamp) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.send_control(Command::ReadyTime(now, tx)).await?;
+        receive(rx).await
+    }
+    /// Register once, mark observed before attempting pulls, then select changes
+    /// alongside worker completion to refill idle worker slots promptly.
+    pub fn ready_notifications(&self) -> watch::Receiver<u64> {
+        self.ready_notifications.clone()
+    }
+    async fn send_control(&self, command: Command) -> Result<()> {
+        self.control_sender
+            .send(Envelope {
+                sent: Instant::now(),
+                command,
+            })
+            .await
+            .map_err(|_| Error::Backend("coordinator is closed".into()))
+    }
     /// Begin a measurement interval only when prior accepted I/O has settled.
     pub async fn reset_metrics(&self) -> Result<()> {
         let (tx, rx) = oneshot::channel();
@@ -150,7 +199,7 @@ impl CoordinatorHandle {
     }
     pub async fn snapshot(&self) -> Result<CoordinatorSnapshot> {
         let (tx, rx) = oneshot::channel();
-        self.send(Command::Snapshot(tx)).await?;
+        self.send_control(Command::Snapshot(tx)).await?;
         receive(rx).await
     }
 }
@@ -160,13 +209,50 @@ async fn receive<T>(rx: oneshot::Receiver<Result<T>>) -> Result<T> {
     })?
 }
 impl ConcurrentCoordinator {
+    /// Ephemeral execution; the compatibility journal argument is unused.
     pub async fn open(
+        store: Arc<dyn CoordinationStore>,
+        _journal: Arc<dyn Journal>,
+        configuration: Configuration,
+        options: ConcurrentOptions,
+    ) -> Result<Self> {
+        Self::open_ephemeral_with_policy(store, configuration, options, SchedulingPolicy::default())
+            .await
+    }
+    pub async fn open_with_policy(
+        store: Arc<dyn CoordinationStore>,
+        _journal: Arc<dyn Journal>,
+        configuration: Configuration,
+        options: ConcurrentOptions,
+        policy: SchedulingPolicy,
+    ) -> Result<Self> {
+        Self::open_ephemeral_with_policy(store, configuration, options, policy).await
+    }
+    pub async fn open_ephemeral(
+        store: Arc<dyn CoordinationStore>,
+        configuration: Configuration,
+        options: ConcurrentOptions,
+    ) -> Result<Self> {
+        Self::open_ephemeral_with_policy(store, configuration, options, SchedulingPolicy::default())
+            .await
+    }
+    pub async fn open_ephemeral_with_policy(
+        store: Arc<dyn CoordinationStore>,
+        configuration: Configuration,
+        options: ConcurrentOptions,
+        policy: SchedulingPolicy,
+    ) -> Result<Self> {
+        Self::validate_options(&options)?;
+        let engine = Engine::open_ephemeral_with_policy(store, configuration, policy).await?;
+        Ok(Self::start(engine, options))
+    }
+    pub async fn open_checkpointed(
         store: Arc<dyn CoordinationStore>,
         journal: Arc<dyn Journal>,
         configuration: Configuration,
         options: ConcurrentOptions,
     ) -> Result<Self> {
-        Self::open_with_policy(
+        Self::open_checkpointed_with_policy(
             store,
             journal,
             configuration,
@@ -175,13 +261,19 @@ impl ConcurrentCoordinator {
         )
         .await
     }
-    pub async fn open_with_policy(
+    pub async fn open_checkpointed_with_policy(
         store: Arc<dyn CoordinationStore>,
         journal: Arc<dyn Journal>,
         configuration: Configuration,
         options: ConcurrentOptions,
         policy: SchedulingPolicy,
     ) -> Result<Self> {
+        Self::validate_options(&options)?;
+        let engine =
+            Engine::open_checkpointed_with_policy(store, journal, configuration, policy).await?;
+        Ok(Self::start(engine, options))
+    }
+    fn validate_options(options: &ConcurrentOptions) -> Result<()> {
         if options.max_operations == 0
             || options.max_operations > 1024
             || options.mailbox_capacity == 0
@@ -191,25 +283,40 @@ impl ConcurrentCoordinator {
                 "coordinator operations must be 1..=1024 and mailbox 1..=4096".into(),
             ));
         }
-        let engine = Engine::open_with_policy(store, journal, configuration, policy).await?;
+        Ok(())
+    }
+    fn start(engine: Engine, options: ConcurrentOptions) -> Self {
         let (sender, receiver) = mpsc::channel(options.mailbox_capacity);
-        let owner = tokio::spawn(run(engine, receiver, options));
-        Ok(Self {
-            handle: CoordinatorHandle { sender },
+        let (control_sender, control_receiver) = mpsc::channel(options.mailbox_capacity);
+        let (ready_sender, ready_notifications) = watch::channel(0);
+        let owner = tokio::spawn(run(
+            engine,
+            receiver,
+            control_receiver,
+            ready_sender,
+            options,
+        ));
+        Self {
+            handle: CoordinatorHandle {
+                sender,
+                control_sender,
+                ready_notifications,
+            },
             owner,
-        })
+        }
     }
     pub fn handle(&self) -> CoordinatorHandle {
         self.handle.clone()
     }
     /// Close acceptance, finish every accepted request, then join the owner.
     pub async fn shutdown(self) -> Result<CoordinatorMetrics> {
-        let _ = self.handle.send(Command::Shutdown).await;
+        let _ = self.handle.send_control(Command::Shutdown).await;
         self.owner.await?
     }
 }
 
 enum Job {
+    ReadyRefill(Result<Vec<TaskBatch>>, u64),
     Ingest(oneshot::Sender<Result<()>>, Result<()>),
     Schedule(
         oneshot::Sender<Result<Vec<Task>>>,
@@ -237,11 +344,15 @@ struct Finished {
 enum OwnerEvent {
     Finished(Box<std::result::Result<Finished, tokio::task::JoinError>>),
     Command(Option<Envelope>),
+    Tick,
+    Sources,
 }
 
 async fn run(
     mut engine: Engine,
     mut receiver: mpsc::Receiver<Envelope>,
+    mut control_receiver: mpsc::Receiver<Envelope>,
+    ready_sender: watch::Sender<u64>,
     options: ConcurrentOptions,
 ) -> Result<CoordinatorMetrics> {
     let mut jobs = JoinSet::<Finished>::new();
@@ -252,20 +363,42 @@ async fn run(
     let mut metrics = CoordinatorMetrics::default();
     let mut stopping = false;
     let mut generation = 0_u64;
+    let mut ready_queue: Option<ReadyQueue> = None;
+    let source_tracker = Arc::new(SourceTracker::default());
     loop {
-        if stopping && receiver.is_empty() && jobs.is_empty() {
+        if stopping && receiver.is_empty() && control_receiver.is_empty() && jobs.is_empty() {
             break;
         }
+        let refill_due = ready_queue
+            .as_ref()
+            .filter(|queue| {
+                !stopping
+                    && queue.requested
+                    && queue.stats.last_error.is_none()
+                    && !admitting
+                    && jobs.len() < options.max_operations
+                    && engine.active_task_count() < MAX_ACTIVE_TASKS
+                    && queue.refill_limit() > 0
+            })
+            .map(|queue| queue.next_refill);
         let event = tokio::select! {
             finished=jobs.join_next(), if !jobs.is_empty() => OwnerEvent::Finished(Box::new(finished.expect("nonempty jobs"))),
             envelope=receiver.recv(), if jobs.len()<options.max_operations && (!stopping || !receiver.is_empty()) => OwnerEvent::Command(envelope),
+            envelope=control_receiver.recv(), if !stopping || !control_receiver.is_empty() => OwnerEvent::Command(envelope),
+            _=async { tokio::time::sleep_until(refill_due.expect("guarded deadline")).await }, if refill_due.is_some() => OwnerEvent::Tick,
+            _=source_tracker.changed.notified(), if ready_queue.is_some() => OwnerEvent::Sources,
         };
         let owner_started = Instant::now();
         match event {
+            OwnerEvent::Tick => {}
+            OwnerEvent::Sources => {
+                ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+            }
             OwnerEvent::Finished(finished) => {
                 match *finished {
                     Err(_) => {
                         engine.fence.store(true, Ordering::SeqCst);
+                        ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
                     }
                     Ok(Finished {
                         mut fragment,
@@ -278,7 +411,78 @@ async fn run(
                             engine.fence.store(true, Ordering::SeqCst);
                         }
                         match job {
+                            Job::ReadyRefill(result, observed_wake) => {
+                                engine.discovery_cursor = fragment.discovery_cursor;
+                                engine.scheduler = fragment.scheduler;
+                                admitting = false;
+                                admission_reserved = 0;
+                                admission_batches_reserved = 0;
+                                let queue = ready_queue.as_mut().expect("configured refill");
+                                queue.stats.refill_seconds += seconds;
+                                let mut progress = false;
+                                match result {
+                                    Ok(batches) => {
+                                        for mut batch in batches {
+                                            let sources = source_tracker.lock();
+                                            let before = batch.inputs.len();
+                                            batch.inputs.retain(|input| {
+                                                !fragment.source_watches[&input.entity]
+                                                    .stale(&sources)
+                                            });
+                                            queue.stats.discarded_preparation_inputs +=
+                                                (before - batch.inputs.len()) as u64;
+                                            // A concurrent update already supplied fresh demand;
+                                            // don't lose its wake behind the sparse retry delay.
+                                            progress |= before != batch.inputs.len();
+                                            if batch.inputs.is_empty() {
+                                                continue;
+                                            }
+                                            let watches = batch
+                                                .inputs
+                                                .iter()
+                                                .map(|input| {
+                                                    (
+                                                        input.entity.clone(),
+                                                        fragment.source_watches[&input.entity]
+                                                            .clone(),
+                                                    )
+                                                })
+                                                .collect();
+                                            drop(sources);
+                                            let ids: Vec<_> = batch
+                                                .inputs
+                                                .iter()
+                                                .map(|input| input.id.clone())
+                                                .collect();
+                                            if let Err(error) = queue.push(batch, watches) {
+                                                queue.stats.last_error = Some(error.to_string());
+                                                break;
+                                            }
+                                            for id in ids {
+                                                if let Some(execution) =
+                                                    fragment.executions.remove(&id)
+                                                {
+                                                    engine.executions.insert(id, execution);
+                                                }
+                                            }
+                                            progress = true;
+                                        }
+                                    }
+                                    Err(error) => queue.stats.last_error = Some(error.to_string()),
+                                }
+                                queue.requested = queue.batches.len() < queue.options.target;
+                                queue.next_refill = tokio::time::Instant::now()
+                                    + if progress || observed_wake != queue.wake_generation {
+                                        std::time::Duration::ZERO
+                                    } else {
+                                        queue.options.retry_interval
+                                    };
+                                ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+                            }
                             Job::Ingest(tx, result) => {
+                                if let Some(queue) = &mut ready_queue {
+                                    queue.wake();
+                                }
                                 let _ = tx.send(result.and_then(|()| engine.ready()));
                             }
                             Job::Schedule(tx, result, previous_ids) => {
@@ -337,18 +541,29 @@ async fn run(
                             Job::Apply(tx, result, ids) => {
                                 merge(&mut engine, &mut fragment, &ids);
                                 busy.retain(|id| !ids.contains(id));
+                                if !ids.is_empty()
+                                    && let Some(queue) = &mut ready_queue
+                                {
+                                    queue.wake();
+                                }
                                 let _ = tx
                                     .send(result.and_then(|value| engine.ready().map(|()| value)));
                             }
                             Job::Reconcile(tx, result, ids) => {
                                 merge(&mut engine, &mut fragment, &ids);
                                 busy.retain(|id| !ids.contains(id));
+                                if !ids.is_empty()
+                                    && let Some(queue) = &mut ready_queue
+                                {
+                                    queue.wake();
+                                }
                                 let _ = tx.send(result.and_then(|()| engine.ready()));
                             }
                             Job::Idle(tx, result, observed_generation) => {
                                 let quiet = observed_generation == generation
                                     && jobs.is_empty()
                                     && receiver.is_empty()
+                                    && control_receiver.is_empty()
                                     && engine.executions.is_empty()
                                     && !admitting;
                                 let _ = tx.send(
@@ -363,10 +578,92 @@ async fn run(
                 let Some(Envelope { sent, command }) = envelope else {
                     stopping = true;
                     receiver.close();
+                    control_receiver.close();
                     continue;
                 };
                 metrics.queue_wait_seconds += sent.elapsed().as_secs_f64();
                 match command {
+                    Command::ConfigureReady(now, queue_options, tx) => {
+                        let validation = engine.ready().and_then(|()| queue_options.validate()).and_then(|()| {
+                            if engine.execution_mode() != ExecutionMode::Ephemeral || admitting || !engine.executions.is_empty() || !jobs.is_empty() {
+                                Err(Error::Invalid("configure ready queue requires ephemeral mode with no live tasks/admission/I/O".into()))
+                            } else { Ok(()) }
+                        });
+                        if validation.is_ok() {
+                            engine.source_tracker = Some(source_tracker.clone());
+                            ready_queue = Some(ReadyQueue::new(queue_options, now));
+                            generation = generation.wrapping_add(1);
+                        }
+                        let _ = tx.send(validation);
+                    }
+                    Command::ReadyTime(now, tx) => {
+                        let result = engine.ready().and_then(|()| {
+                            let queue = ready_queue.as_mut().ok_or_else(|| {
+                                Error::Invalid("ready queue is not configured".into())
+                            })?;
+                            if now < queue.now {
+                                return Err(Error::Invalid(
+                                    "ready queue logical time cannot move backward".into(),
+                                ));
+                            }
+                            queue.now = now;
+                            queue.wake();
+                            Ok(())
+                        });
+                        let _ = tx.send(result);
+                    }
+                    Command::TakeReady(tx) => {
+                        if tx.is_closed() {
+                            continue;
+                        }
+                        if let Err(error) = engine.ready() {
+                            let _ = tx.send(Err(error));
+                        } else if let Some(queue) = &mut ready_queue {
+                            let sources = source_tracker.lock();
+                            let (removed, retired) = queue.invalidate(&sources);
+                            for id in removed {
+                                engine.executions.remove(&id);
+                            }
+                            let mut claimed = None;
+                            if let Some(error) = &queue.stats.last_error {
+                                let _ = tx.send(Err(Error::Backend(format!(
+                                    "ready refill failed: {error}"
+                                ))));
+                            } else if let Some(mut entry) = queue.pop(&sources) {
+                                let count = entry.batch.inputs.len();
+                                let batch = std::mem::replace(
+                                    &mut entry.batch,
+                                    TaskBatch {
+                                        id: String::new(),
+                                        inputs: Vec::new(),
+                                    },
+                                );
+                                match tx.send(Ok(Some(batch))) {
+                                    Ok(()) => {
+                                        queue.stats.claimed_tasks += 1;
+                                        queue.stats.claimed_inputs += count as u64;
+                                        generation = generation.wrapping_add(1);
+                                        queue.wake();
+                                        claimed = Some(entry);
+                                    }
+                                    Err(Ok(Some(batch))) => {
+                                        entry.batch = batch;
+                                        queue.restore_position(entry);
+                                    }
+                                    _ => unreachable!("sent a prepared batch"),
+                                }
+                            } else {
+                                queue.stats.empty_pulls += 1;
+                                let _ = tx.send(Ok(None));
+                            }
+                            drop(sources);
+                            drop(retired);
+                            drop(claimed);
+                        } else {
+                            let _ = tx
+                                .send(Err(Error::Invalid("ready queue is not configured".into())));
+                        }
+                    }
                     Command::ResetMetrics(tx) => {
                         if jobs.is_empty() {
                             metrics = CoordinatorMetrics::default();
@@ -380,6 +677,8 @@ async fn run(
                     Command::Shutdown => {
                         stopping = true;
                         receiver.close();
+                        control_receiver.close();
+                        ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
                     }
                     Command::Snapshot(tx) => {
                         let poisoned = engine.ready().is_err();
@@ -389,14 +688,20 @@ async fn run(
                             engine
                                 .executions
                                 .iter()
-                                .filter(|(id, e)| e.outcome.is_none() && !busy.contains(*id))
+                                .filter(|(id, e)| {
+                                    e.outcome.is_none()
+                                        && !busy.contains(*id)
+                                        && ready_queue
+                                            .as_ref()
+                                            .is_none_or(|queue| !queue.contains_input(id))
+                                })
                                 .map(|(_, e)| TaskSnapshot {
                                     task: e.task.clone(),
                                     continuation: e.continuation.clone(),
                                 })
                                 .collect()
                         };
-                        let busy_batches: BTreeSet<_> = busy
+                        let mut busy_batches: BTreeSet<_> = busy
                             .iter()
                             .filter_map(|id| {
                                 engine
@@ -405,11 +710,10 @@ async fn run(
                                     .map(|execution| execution.batch_id.clone())
                             })
                             .collect();
-                        let batches = engine
-                            .batches()
-                            .into_iter()
-                            .filter(|batch| !busy_batches.contains(&batch.id))
-                            .collect();
+                        if let Some(queue) = &ready_queue {
+                            busy_batches.extend(queue.batch_ids.iter().cloned());
+                        }
+                        let batches = engine.batches_excluding(&busy_batches);
                         let _ = tx.send(Ok(CoordinatorSnapshot {
                             tasks,
                             batches,
@@ -427,6 +731,9 @@ async fn run(
                             reserved_task_count: admission_reserved,
                             poisoned,
                             metrics: metrics.clone(),
+                            ready_queue: ready_queue
+                                .as_ref()
+                                .map(|queue| queue.snapshot(admitting)),
                         }));
                     }
                     Command::Ingest(change, tx) => {
@@ -435,7 +742,12 @@ async fn run(
                         } else {
                             generation = generation.wrapping_add(1);
                             let mut fragment = engine.fragment(BTreeMap::new());
+                            let scope = engine
+                                .source_tracker
+                                .as_ref()
+                                .map(|tracker| tracker.begin([change.entity.clone()]));
                             jobs.spawn(async move {
+                                let _scope = scope;
                                 let start = Instant::now();
                                 let result = fragment.ingest(change).await;
                                 Finished {
@@ -447,7 +759,11 @@ async fn run(
                         }
                     }
                     Command::Schedule(now, limit, tx) => {
-                        if let Err(error) = engine.ready() {
+                        if ready_queue.is_some() {
+                            let _ = tx.send(Err(Error::Invalid(
+                                "use take_ready while ready queue is configured".into(),
+                            )));
+                        } else if let Err(error) = engine.ready() {
                             let _ = tx.send(Err(error));
                         } else if admitting || limit == 0 {
                             let _ = tx.send(Ok(Vec::new()));
@@ -475,7 +791,11 @@ async fn run(
                         let validation = engine.ready().and_then(|()| {
                             crate::engine::validate_batch_limits(max_batches, max_inputs, max_bytes)
                         });
-                        if let Err(error) = validation {
+                        if ready_queue.is_some() {
+                            let _ = tx.send(Err(Error::Invalid(
+                                "use take_ready while ready queue is configured".into(),
+                            )));
+                        } else if let Err(error) = validation {
                             let _ = tx.send(Err(error));
                         } else if admitting || max_batches == 0 {
                             let _ = tx.send(Ok(Vec::new()));
@@ -511,7 +831,11 @@ async fn run(
                         let validation = engine.ready().and_then(|()| {
                             if ids.len() != results.len()
                                 || ids.iter().any(|id| {
-                                    busy.contains(id) || !engine.executions.contains_key(id)
+                                    busy.contains(id)
+                                        || !engine.executions.contains_key(id)
+                                        || ready_queue
+                                            .as_ref()
+                                            .is_some_and(|queue| queue.contains_input(id))
                                 })
                             {
                                 Err(Error::Invalid(
@@ -531,7 +855,20 @@ async fn run(
                                     .map(|id| (id.clone(), engine.executions[id].clone()))
                                     .collect(),
                             );
+                            let scope = engine.source_tracker.as_ref().map(|tracker| {
+                                tracker.begin(results.iter().flat_map(|result| {
+                                    match result {
+                                        TaskResult::Resolution { page, .. } => page
+                                            .targets
+                                            .iter()
+                                            .map(|target| target.entity.clone())
+                                            .collect::<Vec<_>>(),
+                                        TaskResult::Refresh { .. } => Vec::new(),
+                                    }
+                                }))
+                            });
                             jobs.spawn(async move {
+                                let _scope = scope;
                                 let start = Instant::now();
                                 let result = fragment.apply_results(&results).await;
                                 Finished {
@@ -594,6 +931,62 @@ async fn run(
                 metrics.peak_operations = metrics.peak_operations.max(jobs.len());
             }
         }
+        if let Some(queue) = &mut ready_queue {
+            let sources = source_tracker.lock();
+            let (removed, retired) = queue.invalidate(&sources);
+            drop(sources);
+            if !removed.is_empty() {
+                for id in removed {
+                    engine.executions.remove(&id);
+                }
+                generation = generation.wrapping_add(1);
+                ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+            }
+            drop(retired);
+        }
+        if let Some(queue) = &mut ready_queue
+            && !stopping
+            && queue.requested
+            && queue.stats.last_error.is_none()
+            && !admitting
+            && jobs.len() < options.max_operations
+            && engine.active_task_count() < MAX_ACTIVE_TASKS
+            && queue.refill_limit() > 0
+            && queue.next_refill <= tokio::time::Instant::now()
+        {
+            let max_batches = queue.refill_limit();
+            let max_inputs = queue.options.max_inputs_per_task;
+            let max_bytes = queue.options.max_task_bytes;
+            let total_bytes = queue.options.max_ready_bytes - queue.bytes;
+            let now = queue.now;
+            let observed_wake = queue.wake_generation;
+            admitting = true;
+            admission_batches_reserved = max_batches;
+            admission_reserved = max_batches
+                .saturating_mul(max_inputs)
+                .min(MAX_ACTIVE_TASKS - engine.active_task_count());
+            queue.stats.refill_calls += 1;
+            generation = generation.wrapping_add(1);
+            let mut fragment = engine.fragment(engine.executions.clone());
+            jobs.spawn(async move {
+                let start = Instant::now();
+                let result = fragment
+                    .discover_and_admit_batches_budget(
+                        now,
+                        max_batches,
+                        max_inputs,
+                        max_bytes,
+                        total_bytes,
+                    )
+                    .await;
+                Finished {
+                    fragment,
+                    job: Job::ReadyRefill(result, observed_wake),
+                    seconds: start.elapsed().as_secs_f64(),
+                }
+            });
+        }
+        metrics.peak_operations = metrics.peak_operations.max(jobs.len());
         metrics.owner_busy_seconds += owner_started.elapsed().as_secs_f64();
     }
     engine.ready()?;
@@ -605,5 +998,76 @@ fn merge(engine: &mut Engine, fragment: &mut Engine, ids: &BTreeSet<String>) {
         if let Some(execution) = fragment.executions.remove(id) {
             engine.executions.insert(id.clone(), execution);
         }
+    }
+}
+
+#[cfg(test)]
+mod ready_tests {
+    use super::*;
+    use crate::{
+        ready::ReadyQueueOptions,
+        scenario::{commerce_configuration, commerce_entity},
+        storage::SqliteStore,
+    };
+
+    #[tokio::test]
+    async fn cancelled_pull_reply_does_not_remove_a_prepared_assignment() {
+        let store = Arc::new(SqliteStore::memory().await.unwrap());
+        let owner = ConcurrentCoordinator::open_ephemeral(
+            store,
+            commerce_configuration(),
+            ConcurrentOptions::default(),
+        )
+        .await
+        .unwrap();
+        let handle = owner.handle();
+        handle
+            .ingest(Change {
+                entity: commerce_entity("Product", "one"),
+                changed_at: 10,
+                metadata: Metadata::new(),
+            })
+            .await
+            .unwrap();
+        handle
+            .configure_ready_queue(100, ReadyQueueOptions::default())
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if handle
+                    .snapshot()
+                    .await
+                    .unwrap()
+                    .ready_queue
+                    .unwrap()
+                    .ready_tasks
+                    == 1
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // Enqueue a cancelled pull deterministically, rather than racing an abort
+        // against reply delivery. The owner still accepts the control request.
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        handle.send_control(Command::TakeReady(tx)).await.unwrap();
+        assert_eq!(
+            handle
+                .snapshot()
+                .await
+                .unwrap()
+                .ready_queue
+                .unwrap()
+                .ready_tasks,
+            1
+        );
+        assert!(handle.take_ready().await.unwrap().is_some());
+        assert!(handle.take_ready().await.unwrap().is_none());
+        owner.shutdown().await.unwrap();
     }
 }

@@ -1,12 +1,30 @@
 # Concurrent single-instance coordinator
 
+Ephemeral callers can enable a [fixed ready queue](ready-queue.md). Its bounded
+control mailbox remains responsive to worker pulls while the I/O budget is full.
+The concurrent ephemeral batch driver uses this queue by default; direct
+admission and checkpointed execution remain comparison profiles.
+
+Queued ephemeral inputs are invalidated when owner-registered ingestion or resolver
+target-demand writes supersede their source. Pending mutation scopes block affected
+batches while unrelated batches remain claimable; already assigned inputs keep
+their frozen contract. Admission watches cover updates racing selected reads and
+installation. No cancellation journal entry or per-pull backend read is needed.
+The exact registration boundary, conservative conflict/unknown handling, bounded
+tracking and cancellation counters are in [source-change invalidation](ready-queue.md#source-change-invalidation).
+
+Default **ephemeral** execution performs no task-journal operations. Explicit
+**checkpointed** execution adds creation/progress/completion/settlement durability;
+see [execution modes](task-execution.md). Journal-specific barriers below describe
+that mode. Both modes retain outcomes until guarded source reconciliation settles.
+
 `ConcurrentCoordinator` owns the live task registry and reservations on one
 Tokio actor. It serializes short memory transitions; it does not hold an engine
 mutex while waiting on the coordination store or journal. Independent ingestion,
 result application, and admission can perform I/O concurrently. The original
 `Engine` and `ScenarioRunner` remain available as a sequential comparison profile.
 The storage and journal protocols in [batching.md](batching.md) still apply.
-Current worker tasks are durable [multi-input `TaskBatch` envelopes](multi-input-tasks.md).
+Current worker tasks are [multi-input `TaskBatch` envelopes](multi-input-tasks.md).
 The fixed four-worker experiment runs each task's inputs sequentially with zero
 mocked processing delay. Configurable-worker singleton runners remain older
 controls and do not define that experiment's task granularity or capacity.
@@ -31,7 +49,7 @@ execution state and immutable configuration, uses the existing engine protocol,
 and returns its updated continuation/outcome to the owner. Only those reserved
 IDs are merged back; an operation cannot overwrite another input's progress.
 The actor retains occupied slots while operations are pending, including
-journal-completed inputs awaiting source reconciliation.
+completed inputs awaiting source reconciliation in either execution mode.
 Dispatch snapshots omit busy input callbacks and omit a whole batch from the
 batch view while one of its inputs is reserved. The in-process task driver also
 keeps one worker assigned to a batch until its members settle. These reservations
@@ -39,7 +57,9 @@ do not implement a remote executor claim, lease, or transport protocol.
 
 Admission has one exclusive discovery reservation. It snapshots all occupied
 slots, reserves its requested capacity, reads pending demand, revalidates
-candidate records, and appends creations before returning dispatchable tasks.
+selected candidate records, and installs ephemeral inputs in memory or appends
+checkpointed creations before returning dispatchable tasks. Ready-queue pulls
+instead claim already prepared ephemeral batches.
 Other operations continue during those awaits. A concurrent schedule call during
 this discovery returns an empty list and may poll again. The discovery snapshot
 conservatively excludes slots released while it was running; the next scan can
@@ -56,7 +76,7 @@ original output. Captured resolver revisions, lifetime checks, original bounds,
 and strict refresh coverage are unchanged. No cross-record transaction is
 required by the public storage contract.
 
-Every operation retains these durability dependencies:
+Checkpointed operations retain these durability dependencies:
 
 1. Durable `TaskBatchCreated` with complete frozen membership before task
    dispatch, or legacy `TaskCreated` for the singleton API.
@@ -138,7 +158,7 @@ legacy driver awaits admission. Running callbacks, results waiting for applicati
 deferred outputs share the worker invocation cap. A task's next resolver page
 cannot start until its previous page settles.
 
-`reconcile()` retries unreserved journal-completed inputs. A deferred result can
+`reconcile()` retries unreserved completed inputs. A deferred result can
 be settled by that explicit pass; direct callers should check the live-ID
 snapshot before retrying a previously deferred input. Arbitrary unknown IDs
 remain errors. `is_idle()` observes no live tasks, active operations, pending
@@ -199,14 +219,18 @@ supplies a repeated-update experiment with bounded open-loop ingress and an
 independent publication-debt oracle. It identified first-fit starvation and
 candidate revalidation read amplification. Admission now uses configurable
 [round-robin or max-latency policies](scheduling.md); only the exclusive admission
-job installs their volatile cursor state. Revalidation still amplifies point reads
-and delays worker refill. The historical report predates these policies and separates the
+job installs their volatile cursor state. Selected validation now avoids rereading
+unused candidates. The [ephemeral ready-queue rerun](benchmarks/sustained-mixed/policy-comparison/ephemeral-ready-comparison.md)
+measures fewer reads and lower publication latency, with more SQLite commits and
+actor work. The historical report predates these changes and separates the
 workload-specific validated rate from ingestion-only throughput and retains the
 failing upper points; do not substitute an earlier preload drain number for
 sustained capacity.
 
-All of these profiles still use one exclusive local journal stream and one
-engine instance. The actor is concurrency within that owner, not distributed
-ownership. Checkpointed execution, remote claims/leases, dynamic reassignment,
+File-backed scenario factories retain an exclusive local journal handle for
+ownership; only checkpointed execution reads/appends task history. Direct ephemeral
+constructors require no journal and leave exclusion to the caller. All profiles
+use one engine instance. The actor is concurrency within that owner, not distributed
+ownership. Live promotion, remote claims/leases, dynamic reassignment,
 snapshot/GC publication, source deletion ordering, and live configuration
 migration remain outside the implemented profile.

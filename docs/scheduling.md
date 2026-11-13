@@ -1,5 +1,17 @@
 # Configurable admission policies
 
+The optional [fixed ready queue](ready-queue.md) amortizes discovery across
+background ephemeral preparation. Worker pulls assign prepared batches without
+running selection. Selected entities are authoritatively refreshed with bounded
+bulk reads; unused discovery rows are not all re-read.
+An [adaptive target controller](ready-queue.md#further-optimization-adaptive-sizing-not-implemented)
+is documented as a further optimization; runtime queue sizing remains fixed.
+
+Both policies support [ephemeral and checkpointed execution](task-execution.md).
+Policy state advances with admitted memory transitions in ephemeral mode and
+acknowledged creation chunks in checkpointed mode. Existing `open` APIs now
+default to ephemeral; explicit `open_checkpointed_with_policy` replays history.
+
 Admission ordering is a runtime choice, independent of domain configuration and
 execution durability. The prototype supports `SchedulingPolicy::RoundRobin`
 (the default) and `SchedulingPolicy::MaxLatency`. Other policies can be added at
@@ -17,7 +29,8 @@ last argument. For example, substitute `SchedulingPolicy::MaxLatency` to choose
 age-based admission in either sequential or concurrent coordination.
 
 Policy is not part of persisted `Configuration`. A reopen may choose another
-policy while retaining all existing frozen tasks and responsibilities. Cursors
+policy while checkpointed execution retains its frozen responsibilities;
+ephemeral execution rediscovers demand with fresh identities. Cursors
 are volatile and reset on reopen. No new journal format or database migration is
 required. There is no live policy-switch command in this implementation.
 
@@ -31,7 +44,7 @@ Selection operates on a bounded candidate window, not a globally indexed ready
 queue. Rotating pending-index scans visit up to 256 entity records and collect up
 to 1024 eligible input candidates per call. This lookahead is independent of free
 active-input capacity; packing subsequently enforces the 1024 live-input limit.
-Candidates are re-read authoritatively, and slots already owned by active inputs
+Selected candidate entities are re-read authoritatively, and slots already owned by active inputs
 are excluded. Existing resolver eligibility, refresh stability/max-latency
 eligibility, record-lifetime/revision checks, and completion ordering still apply.
 
@@ -52,8 +65,8 @@ explicitly, as before.
 Policies see only the eligible candidates collected in this call. Thus neither
 policy promises global project ordering, global maximum age, or a bounded
 service time across arbitrary backlogs. Achieving that would require broader
-discovery or an additional index. Candidate revalidation read amplification and
-SQLite read/write coupling remain follow-up work.
+discovery or an additional index. Selected validation reduces read amplification;
+scan frequency and SQLite read/write coupling remain follow-up work.
 
 ## Round robin
 
@@ -84,9 +97,11 @@ If a call has room for only two tasks, its successor resumes at A/Z. Projects
 with more ready types receive more tasks per visit; this is not equal task
 allocation per project, equal CPU time, or a completion-latency guarantee.
 
-Cursor planning uses a private copy. Only acknowledged durable creations install
-cursor changes, one successful journal chunk at a time. A failed later chunk
-does not install the cursor of uncreated tasks. Concurrent admission owns an
+Cursor planning uses a private copy. Ephemeral admission installs memory state;
+background preparation advances the cursor even if a later source update discards
+its inputs. Checkpointed admission installs changes only for acknowledged durable
+creations, one journal chunk at a time. A failed later chunk does not install the
+cursor of uncreated tasks. Concurrent admission owns an
 exclusive discovery reservation; only that job installs its policy state.
 Unrelated ingestion/results cannot overwrite it. Accepted actor operations still
 survive caller cancellation, and uncertain journal appends still fence until

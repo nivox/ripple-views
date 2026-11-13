@@ -1,14 +1,19 @@
 # Ripple Views
 
+Task execution defaults to **ephemeral** (memory-only execution state backed by
+durable entity demand). Explicit **checkpointed** execution journals frozen
+inputs, applied-page continuations and final outcomes. See
+[execution modes](docs/task-execution.md) for APIs and recovery guarantees.
+
 Ripple Views maintains materialized views by propagating incoming changes through
 affected entities and scheduling view refreshes. **Ripple** names that propagation;
 **Views** names the derived representations.
 
 The Rust/Tokio prototype runs as one process and logical partition, using SQLite
-for durable demand/coverage and an exclusive local append-only execution journal.
+for durable demand/coverage and an optional checkpointed execution journal.
 Storage, journal, resolver and materializer traits permit replacement adapters.
 
-It now supports durable **multi-entity tasks**, per-input completion/recovery,
+It supports **multi-entity tasks**, per-input completion/recovery,
 bounded concurrent coordination, and opportunistic CAS/journal write combining.
 The current comparison uses **four task workers**, sequential entity callbacks
 within each task, and zero simulated processing delay. Task size grows with ready
@@ -62,6 +67,6 @@ in `docs/` distinguish the implemented prototype from the broader system design:
 - [Decision log](docs/prototype-decisions.md), [validation](docs/validation.md), and [experiment history](docs/benchmarks/README.md).
 
 `specs/` contains draft or consolidated historical work, not authoritative
-implementation documentation. The prototype implements restartable execution;
+implementation documentation. The prototype implements ephemeral and checkpointed execution;
 checkpoint promotion, distributed claims/reassignment, lifecycle changes and
 snapshot/GC protocols remain separate work.

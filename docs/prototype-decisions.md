@@ -1,5 +1,8 @@
 # Prototype decision log
 
+P35 supersedes P04's former execution-mode terminology and durability default.
+Earlier measurements and protocol decisions remain historical evidence.
+
 This log records implementation choices for the single-instance prototype.
 “Implemented” means the prototype uses the choice; it does not mean the user has
 approved it as the permanent system design. The full design and invariants in
@@ -24,7 +27,7 @@ single owner for short volatile transitions remain; P26–P29 describe concurren
 | P01 | Rust library with Tokio and asynchronous, object-safe storage, journal, resolver, and materializer traits | Supports backend and worker replacement without a transport commitment. Review trait ergonomics against a second backend and a real source/destination integration. |
 | P02 | Immutable configuration persisted in SQLite and the journal initialization record; reopen rejects changes, including reordered configuration vectors | Prevents historical tasks from acquiring different rule, subscription, or definition meanings. Validate a separate lifecycle/migration protocol before enabling runtime changes; representation ordering should eventually be canonicalized or explicitly versioned. |
 | P03 | One owner for volatile transitions and one logical partition; P30 adds compatible multi-input tasks alongside the legacy singleton API | Preserves per-input ordering and durable responsibility. P26 extends the original serialized owner with concurrent I/O; partitions and remote ownership remain separate decisions. |
-| P04 | Restartable execution only; creation, completion, and reconciliation are durable while resolver cursors are volatile | Repeating work is safe when target merges precede cursor advancement. Validate fan-out/replay cost before selecting promotion thresholds and implementing checkpointed progress. |
+| P04 | Historical journaled creation/completion/settlement with volatile cursors; superseded by P35 | Original implementation used one recovery protocol for all tasks. Historical benchmarks retain this meaning. |
 | P05 | Concurrent in-process workers and independent result operations, with at most one outstanding result operation per input; a task batch is the worker dispatch unit; no claims, leases, renewals, or remote answer protocol | P26 extends originally serialized result application. Remote execution or overlapping attempts for the same input need explicit attempt identity, expiry, stale-answer rejection, and cancellation semantics. |
 | P06 | Routing metadata is an additive map from keys to sets of strings, capped at 1 MiB per record | Retains old and new routing evidence, including equal-time updates, without choosing a destructive winner. Domain resolvers must interpret all retained values. Validate deletion routing, key semantics, record growth, and whether applications need a configurable merge policy. This does not permit secondary-key reuse excluded by the system assumptions. |
 | P07 | Source time is an unsigned integer in caller-selected consistent units; scheduling receives explicit logical `now` | Makes coverage equality, stability delay, maximum latency, and scenario interleavings deterministic. Validate source adapters' units and timestamp/visibility assumptions. Wall-clock conversion and lease-clock policies are not implemented. |
@@ -55,6 +58,7 @@ single owner for short volatile transitions remain; P26–P29 describe concurren
 | P32 | Sustained-load profiling uses 1024 product chains, equal mixed-level changes, coherent source-version/coverage mocks, bounded open-loop ingress and publication-debt checks | Keeps four sequential workers and zero simulated processing delay; calibration/qualification distinguish acknowledgements from materialization. Store/journal wrappers measure overlapping caller elapsed time, not fsync-only service or CPU. Validate real payloads, API/destination latency, skew and more machines before treating the 150/s observed point as capacity. Selection fairness remains a measured defect, not an accepted permanent policy. |
 | P33 | User-selected configurable admission policies: default round robin and max latency; policy is runtime state separate from persisted domain configuration | Round robin keeps two global cursors and admits one task per ready type before moving projects. Max latency selects maximum outstanding age per project/type, with stable ties. Both select within bounded discovery, preserve batch limits and durability, and share sequential/concurrent behavior. Cursor updates follow durable creation; reopen resets them and may change policy. See [scheduling policies](scheduling.md). Historical first-fit benchmarks do not qualify these policies; P34 records the subsequent comparison, while global fairness and production latency guarantees remain unqualified. |
 | P34 | Exact per-change publication-latency measurement in the sustained fixture; one matched five-minute run per policy at 150 changes/s | Each accepted change completes one observation after all affected views publish, including coalesced changes and tail drain. Bootstrap is excluded. Both runs verified 45,000 changes with zero drops; max latency had lower average/p95/max in this workload. See the [policy comparison](benchmarks/sustained-mixed/policy-comparison/README.md). The single runs do not qualify repeatability, multiple projects, overload capacity, or real source/destination latency. Round robin remains the API default. |
+| P35 | User-selected ephemeral (default) and checkpointed task execution; retire “restartable” as a mode name | Ephemeral execution performs no task-journal operations and recovers from current durable demand with fresh IDs. Checkpointed execution journals creation, applied-page continuations, completion and settlement. Guarded source CAS follows durable effects in both modes. Constructors, recovery, old-journal compatibility and mode-switching limitations are in [execution modes](task-execution.md). Remote claims and live promotion remain future work. |
 
 No choice here resolves bootstrap coverage, live subscription retirement,
 graph/resolver migration, automatic reassignment, snapshot publication/GC, or
@@ -64,6 +68,14 @@ tests.
 
 ## Open measured issues
 
+P36: The user selected a fixed bounded FIFO ready queue for ephemeral execution,
+with background refill to a high target after reaching half that target. Prepared
+and assigned inputs share live capacity; pulls remain responsive during admission
+I/O. P37: Pending-scan snapshots provide provisional policy candidates; only
+selected entities are authoritatively refreshed using bounded `multi_get`, with
+portable independent-read semantics and native SQLite acquisition amortization.
+Exact limits, assignment, error and measurement semantics are in [ready queue](ready-queue.md).
+
 The [sustained mixed-load report](benchmarks/sustained-mixed/README.md) records
 first-fit admission starvation under replenished demand, repeated candidate reads,
 and SQLite read/write connection contention. P33 replaces first-fit selection
@@ -71,3 +83,22 @@ with configurable policies, but guarantees apply only to observed candidates.
 Reading only selected candidates and reducing SQLite contention remain follow-ups. The
 observed 150 changes/s point is workload-specific and includes long publication
 delays; it is not a production latency qualification.
+
+P38: Prepared ephemeral inputs are invalidated on changed ingestion or propagated
+source demand. Owner-registered mutation scopes block affected batch assignment;
+per-source watches detect changes racing authoritative admission reads. Clean
+siblings retain identity/order, assigned work is unchanged, and cancellation
+releases only volatile responsibility. No-op merges and pure reconciliation do
+not invalidate. Conflicting/unknown demand writes invalidate conservatively, as
+do malformed acknowledgements after attempted writes. Source entries retire
+with their last watch/scope; claims need no backend read. Details and observed
+boundaries are in [source-change invalidation](ready-queue.md#source-change-invalidation).
+
+P39: Adaptive ready-queue sizing is a documented further optimization, not an
+implemented controller. The proposed bounded multiplier responds to repeated
+worker-consumption refill intervals, with tolerance, cooldown and slower
+downscaling. Invalidation, blocked work and demand/resource limits must not be
+mistaken for worker consumption. Refill-tail runway, waiting age, publication
+latency and existing byte/input limits constrain growth. A future live-resize
+operation and per-cycle instrumentation are prerequisites; shrinking preserves
+valid work and controller state remains volatile. See [adaptive sizing](ready-queue.md#further-optimization-adaptive-sizing-not-implemented).

@@ -68,6 +68,9 @@ impl CoordinationStore for BatchedStore {
     async fn get(&self, e: &EntityRef) -> Result<Option<EntityState>> {
         self.inner.get(e).await
     }
+    async fn multi_get(&self, entities: &[EntityRef]) -> Result<Vec<Option<EntityState>>> {
+        self.inner.multi_get(entities).await
+    }
     async fn compare_and_set(
         &self,
         expected: Option<&Version>,
