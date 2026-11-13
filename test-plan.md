@@ -3,10 +3,174 @@
 Status: Phase 0 audit and instrumentation screens executed; Phase 1 repeated
 baseline executed with a failed repeatability gate. Phase 2 benchmark controls
 and initial contribution screens executed; promoted claims and Phases 3–5 remain gated.
+The H6 discovery-productivity and H4 tail-observation stages A/B below have now
+executed with the consolidated storage design held fixed; see the
+[final report](docs/benchmarks/discovery-productivity/report.md). H6 avoidability
+and H4 historical-tail attribution remain unresolved; stage C is not justified.
+The subsequent [worker protocol correction](docs/worker-protocol.md) changed the
+drivers to use assignments and submission acknowledgements instead of internal
+state inspection. Its correctness gates passed; new performance claims require
+fresh baseline/observer screens with that protocol, rather than pooling old runs.
 The contracts in [docs/](docs/README.md) remain authoritative. This plan tests
 the [execution modes](docs/task-execution.md), [ready queue](docs/ready-queue.md)
 and [scheduling policies](docs/scheduling.md), and identifies which changes to
 implement next. Do not run the entire matrix before reviewing each phase.
+
+## Next experiment: discovery amplification and publication tails
+
+Status: stages A/B executed. Two overhead pairs passed their screen; the
+five-minute run verified all 45000 changes with zero diagnostic drops. Repeated
+occupied-slot discovery was observed, but safely removable wake redundancy was
+not established; no refill-coalescing variant was run. No commit/publication
+crossed the predeclared diagnostic thresholds, so historical outliers remain
+unattributed. See the [final report](docs/benchmarks/discovery-productivity/report.md)
+for accounting, costs, limitations and the decision. Keep the
+accepted [storage design](docs/batching.md#storage-batches): separate file write,
+point-read and scan connections, independent bounded read/write combiners,
+unbatched scans and WAL/FULL. Do not restore shared-connection or direct-read
+controls. Keep the current policy, task sizing and ready-queue behavior fixed
+during the observational stage.
+
+### Evidence and questions
+
+The [last matched five-minute pair](docs/benchmarks/read-lanes/load-comparison.md)
+verified 45000 changes per configuration at 150/s. Compared with shared/off,
+separated/on reduced p95 from 180.71 to 48.24 ms, but increased process CPU 39.3%,
+pending scans 10.23 times, returned rows 4.06 times and refills 8.10 times.
+Admitted tasks nearly doubled for the same 105000 completed inputs. Maximum
+publication latency increased from 290 ms to 1236 ms; the largest observed explicit
+commit was about 551 ms versus 30 ms. These are leads, not causal attribution.
+Transient raw results were removed; the written report is historical context,
+not a baseline to pool with new measurements.
+
+Primary question, H6: does repeated discovery consume avoidable CPU through
+unproductive scans or refills? Secondary question, H4: do publication outliers
+coincide with slow writer queueing/commits, discovery delays or another phase?
+An unproductive scan is not automatically avoidable: cursor progress, concurrent
+mutations and bounded repair can require it. More tasks, point reads and commits
+are competing explanations for the CPU increase and must remain visible.
+
+### A. Add observations without changing scheduling
+
+Record arrival-only counter deltas separately from bootstrap, drain and reopen.
+Use a shared monotonic run clock for timestamped observations.
+
+| Boundary | Required observations |
+| --- | --- |
+| Discovery scan | Calls, rows, duration, cursor advance/wrap, and caller purpose: admission, idle/oracle check or other. Associate admission scans with a refill ID; a refill may perform multiple scans. |
+| Candidate processing | Mutually exclusive outcomes at each filter stage: occupied, ineligible, selected, stale/missing after validation, or excluded by input/byte limits. Record validation calls/items and inputs ultimately installed. Keep row, work-slot and input units distinct. |
+| Refill | Requested, started and completed timestamps; trigger reasons; pending wake generation at start/end; scans, rows, installed tasks/inputs, stale discards and limiting condition. Distinguish empty scans, rows yielding no installation and productive installation. |
+| Wake | Count reasons at their origin: ingestion, changed target/result settlement, explicit logical-time advance, watermark crossing, productive continuation and sparse retry. Preserve a reason set when several coalesce; separately count wake requests, actual refills and suppressed duplicate requests. |
+| Revisit and progress | Within a bounded diagnostic sample, count repeat entity/work-slot visits and inter-visit/wrap intervals; distinguish still-occupied work from new revisions/lifetimes. Measure time from newly eligible demand to discovery and assignment where the fixture can establish eligibility. |
+| Cost and capacity | Process user/system CPU and RSS; scan/refill durations; actor work; tasks and inputs; point-read calls/items; write batches, applied writes and commits. Record runnable versus blocked depth and resource limits so lack of preparation is not mistaken for lack of eligible work. |
+| Publication tails | Exact per-change offer-to-publication latency, source type and unfinished observations; sample dependency-path IDs and phase timestamps for ingestion, discovery, preparation/claim, result application and settlement. |
+| Slow storage | Timestamp writer queue entry/start/end and native transaction/commit start/end, with batch IDs/items and lane identity. Separate executor wait, mutex wait and operation/commit spans. Link sampled write batches to the publication path when possible. |
+
+Use fixed counters/histograms on the hot path and bounded diagnostic buffers;
+do not retain an unbounded entity history or log every scan synchronously.
+Start with diagnostic thresholds of 50 ms per commit and 200 ms per publication,
+fixed before measurement. Retain context around slow events in a bounded buffer,
+record buffer overflow/dropped-event counts, and report how much work was sampled.
+An overflow or missing dependency link limits attribution. Timestamp overlap alone
+does not prove a particular commit caused a publication delay. Never add
+overlapping durations or describe mutex waits as CPU utilization.
+
+Validate accounting with small deterministic fixtures: refill IDs group their
+scans correctly; filter outcomes reconcile at each stage; installed inputs agree
+with ready-queue accounting; wake causes can overlap without double-counting
+refills. Use existing correctness checks for behavior preservation. Check bounded
+buffer behavior without tests that merely repeat implementation details.
+
+### B. Measure the unchanged implementation
+
+1. Run formatting, strict all-target Clippy, the default suite, and both sustained
+   and policy-probe example tests through `nix develop --command`. Build release
+   before measurement; no concurrent builds, tests, profilers or load processes.
+2. Run a two-second correctness smoke. Then run two matched 60s instrumentation
+   on/off pairs, reversing order in the second pair. Keep the same optional
+   SQLite timing setting in both; only the new observations differ. Report CPU,
+   p95 and task/scan counts to expose observer effects. If instrumentation changes
+   CPU or p95 by more than 5% in either direction, investigate with another pair
+   before using detailed traces for attribution; reduce sampling if necessary.
+   These screens cannot establish negligible overhead statistically.
+3. Run the instrumented unchanged design for 300s at 150 offered changes/s:
+   1024 chains, equal Price/Variant/Product counts, interleaved sequence/seed17,
+   max-latency policy, ephemeral execution, four sequential workers, no injected
+   callback delay, cap 32/1MiB, ready target 8/watermark 4 and existing sparse retry,
+   actor 16/mailbox 128/ingress 64, generator capacity 4096, zero stability and logical
+   time MAX. Keep native reads and existing byte limits. Verify 45000 changes,
+   trace hash, final outputs/coverage and idle reopen. Record actual offers;
+   concurrent ingestion need not apply them in ordinal order.
+4. Review this observational run before implementing an optimization. Report
+   productive/empty/filtered scan and refill fractions, reasons for repeated
+   work, revisits, CPU/change and CPU/input, task size, commits, debt trajectories,
+   p50/p95/p99/max publication latency and slow-event timelines. If the run is
+   dominated by a storage stall or classification is incomplete, repeat the
+   unchanged design; do not infer steady behavior from one successful drain.
+
+No new load-rate, policy, worker-count, queue-size or storage-topology sweep is
+part of this stage. Use a separate profiling run only if these observations do
+not explain the CPU work; provision any profiler through `flake.nix` first.
+
+### C. Conditional refill-coalescing experiment
+
+Proceed only if stage B identifies repeated no-progress refills driven by
+redundant wake requests that can be merged while preserving discovery progress.
+If scans are mostly productive or required for cursor advance, retain behavior
+and redirect investigation to the measured task/actor/read/write cost instead.
+
+Compare current scheduling with one experimental change: coalesce redundant
+pending refill requests. Preserve meaningful wake generations and immediate
+follow-up when a wake arrives during discovery, watermark behavior, productive
+continuation, cursor progress and the existing bounded sparse-repair interval.
+Do not add a fill timer, lengthen sparse retry, change read/write batching or
+bundle a cursor/fairness repair into this variant. If the proposed coalescing
+cannot preserve those contracts, revise the experiment before implementation.
+
+Before performance runs, add deterministic gated tests for idle arrival,
+update-during-refill, a wake immediately before/after completion, multiple wakes
+in flight, target propagation, result settlement freeing an occupied slot,
+explicit logical-time eligibility changes, stale preparation, capacity release,
+and shutdown/error handling. Preserve no-op wake suppression, bounded repair
+while the queue is nonempty and the known bounded-visibility policy limits.
+Re-run correctness/recovery gates; no timing assertion substitutes for a
+lost-wake/progress test.
+
+Screen current versus coalesced behavior for 60s at the fixed stage B workload.
+Only if correctness passes and CPU/scans improve without a visible debt or
+latency regression, run five paired 300s blocks with alternating order, fresh
+backends, identical offered trace hashes and identical instrumentation. Record
+all runs; failed or interrupted runs remain failures until explicitly diagnosed.
+Uninstrumented confirmation is required if observer effects remain material.
+
+### D. Acceptance and report
+
+The primary improvement metric is process user+system CPU per acknowledged
+change, with bootstrap/drain/reopen CPU identified separately where measurable;
+also report whole-process CPU so phase attribution cannot hide costs. Target
+at least 15% lower CPU with supporting reduction in redundant scans/refills.
+Scan count alone is not sufficient. Report every pair and paired run-level
+effects/spread; do not treat individual changes as independent trials. If the
+paired uncertainty does not establish the 15% gate, call the result inconclusive.
+
+Require zero drops/lost acknowledged work, complete ordinal/output/coverage
+verification, bounded queues/memory, recovery gates and no sustained growth in
+publication debt. No more than 10% p95 regression is allowed in the paired
+run-level comparison. Report p99/max, unfinished age, sampled peak debt and
+per-source tails separately. A repeated or unexplained tail/progress regression
+blocks adoption even when p95 passes; maxima from a single pair are diagnostic,
+not a statistical latency guarantee. Do not discard storage-stall runs merely
+because they are unfavorable. If external contamination is demonstrated, report
+the exclusion and replace the entire affected pair.
+
+Write the final decision and measurement tables to one report under
+`docs/benchmarks/`, linking it from the experiment index. Generate raw traces,
+events, provenance and verification output only in fresh temporary directories;
+verify before cleanup and commit only the final report plus reusable code/tests.
+State whether H6 is supported, rejected or unresolved, whether H4 has a linked
+tail explanation or only correlation, and which implementation is justified.
+Any accepted scheduling change must also update the authoritative documents.
+No capacity gain or global max-latency guarantee follows from this experiment.
 
 ## Starting evidence and questions
 
@@ -151,10 +315,8 @@ run-level effects. Increase repetitions if variation obscures the effect.
 
 Current reproduction entry points are:
 
-```sh
-nix develop --command cargo build --release --example sustained
-nix develop --command bash docs/benchmarks/sustained-mixed/policy-comparison/run.sh /tmp/ripple-plan-baseline-01 150 300
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 The existing script always runs round robin first. Alternating order requires
 calling `run-stage.sh` separately in the chosen order, or extending that script
@@ -166,7 +328,7 @@ Create a benchmark-only harness with explicit, recorded switches. The current
 sustained example does **not** expose all these controls. Preserve production
 defaults, bounds and correctness checks in experimental variants.
 
-The [contribution-screen harness](docs/benchmarks/contribution-screens/README.md)
+The [contribution-screen harness](docs/benchmarks/contribution-screens/report.md)
 now exposes ready/direct admission, ephemeral/checkpointed execution and
 native/portable reads, plus explicit interleaved/grouped/seeded-permuted traces.
 Trace generation preserves the exact update multiset, including partial cycles;
@@ -205,20 +367,20 @@ Screen variants for 60 seconds at fixed load, inspect correctness and trends, an
 promote promising variants to five paired 300-second runs against their control.
 Screening results are not stable-capacity claims.
 
-1. **Storage contention:** compare the current shared connection with a bounded
-   WAL reader pool; independently compare sequential mutation reads with bounded
-   phase `multi_get`. Keep WAL/FULL and per-record CAS unchanged. Test same-key
-   conflicts, missing records and response-byte limits. If connection wait falls
-   without publication improvement, investigate the next phase instead.
+1. **Storage contention:** connection separation and external point-read batching
+   are accepted and fixed. Follow the next experiment above to link writer
+   queueing/commit events to publication tails; do not reopen the retired shared
+   connection/reader-pool comparison. Keep WAL/FULL and per-record CAS unchanged.
 2. **Write formation:** combine already-ready results across tasks, preserving
    per-input ordering and independent outcomes. Start without a collection timer.
    Record successful writes/commit, attempted items/native batch, result waiting
    and actor operations/change. Test any deliberate collection delay as a separate
    latency/cost experiment, never an unreported batching change.
-3. **Discovery:** compare event-driven wakes plus bounded repair scans with
-   current polling. Screen sparse retry intervals 1/10/50 ms while keeping logical
-   eligibility time separate. Test idle, newly eligible, update-during-refill and
-   wake-loss cases. Never stop repair discovery merely because a queue is nonempty.
+3. **Discovery:** execute the H6 measurement and conditional coalescing plan above
+   first. Existing discovery already combines wakes and bounded sparse repair;
+   do not assume it is pure polling. Defer retry-interval sweeps until measured
+   wake causes/productivity justify them, keeping logical eligibility separate.
+   Never stop repair discovery merely because a queue is nonempty.
 4. **Queue and packing:** sweep targets 2/4/8/16/32 with half-target watermark at
    fixed task cap 32; then sweep input caps 1/8/32/128 for selected targets. Keep
    byte limits fixed and report when they prevent reaching the target. Do not
@@ -305,7 +467,7 @@ Retain per-source/project tails so an overall mean cannot conceal starvation.
   counters at boundaries. Use original offer time for publication latency and
   account for every offered ordinal, including drops and unfinished observations.
 - Verify raw per-change statistics with the existing
-  [verifier](docs/benchmarks/sustained-mixed/policy-comparison/verify.jq), extending
+  verifier (historical artifact removed), extending
   it explicitly when new workload types or incomplete overload runs require it.
   A successful drain cannot by itself qualify steady-state service.
 - Generate summaries, independent verification, provenance, raw observations and
@@ -331,7 +493,7 @@ Retain per-source/project tails so an overall mean cannot conceal starvation.
   rejection, final content/coverage and idle reopen. See
   [validation](docs/validation.md) for scope and remaining work.
 - Phase 0 audit is recorded in
-  [instrumentation coverage](docs/benchmarks/test-plan-baseline/instrumentation-audit.md).
+  [instrumentation coverage](docs/benchmarks/test-plan-baseline/report.md#historical-instrumentation-audit).
   Added optional SQLite executor/mutex/operation/commit spans and pinned GNU time
   for process CPU/RSS; outcome-preservation tests and all required checks passed.
 - Executed four 60-second instrumentation screens, five uncontaminated alternating

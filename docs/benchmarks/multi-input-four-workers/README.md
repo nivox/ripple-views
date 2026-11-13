@@ -169,16 +169,13 @@ They do not establish an optimal task cap or a production arrival-rate limit.
 
 ## Reproduction
 
-- [Main rows](preloaded.jsonl), [operation controls](operation-controls.jsonl),
-  [memory rows](memory.jsonl), [live arrivals](arrivals.jsonl).
-- [Machine-readable summary](analysis.json), [analysis program](analyze.jq),
-  [source checksums](sources.sha256), [campaign script](run.sh).
+- Main rows (historical artifact removed), operation controls (historical artifact removed),
+  memory rows (historical artifact removed), live arrivals (historical artifact removed).
+- Machine-readable summary (historical artifact removed), analysis program (historical artifact removed),
+  source checksums (historical artifact removed), campaign script (historical artifact removed).
 
-```sh
-nix develop --command cargo bench --bench task_batches --no-run
-nix develop --command env RIPPLE_TASK_SWEEP_OUTPUT=/tmp/ripple-multi-input-new bash docs/benchmarks/multi-input-four-workers/run.sh
-nix develop --command bash -c 'jq -s -f docs/benchmarks/multi-input-four-workers/analyze.jq /tmp/ripple-multi-input-new/*.jsonl'
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 The script refuses to overwrite an existing primary artifact. The benchmark
 supports `RIPPLE_TASK_BENCH_BACKENDS`, `BACKLOGS`, `INPUTS`, `MODES`, `REPETITIONS`,
@@ -194,3 +191,9 @@ changes at Price, Variant and Product levels, with the same four sequential
 workers and zero simulated delay. It exposes selection starvation and repeated
 candidate reads that these preload-and-drain timings do not qualify. Those
 issues remain open; task batching alone does not establish publication fairness.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

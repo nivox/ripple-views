@@ -107,10 +107,8 @@ attribution before promoting an efficiency claim or changing discovery behavior.
 
 ## Reproduction and evidence
 
-```sh
-nix develop --command cargo build --release --example sustained
-nix develop --command bash docs/benchmarks/read-lanes/run.sh /tmp/ripple-read-lanes-new 300
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 This command measures the consolidated separated/on design. The experimental
 shared/off switches were removed after the comparison, so this command does not
@@ -121,3 +119,9 @@ final storage comparison report is retained: transient raw observations, logs,
 generated summaries and source/provenance snapshots were removed. Reusable
 harnesses remain. The original statistics can no longer be recalculated from
 repository artifacts.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

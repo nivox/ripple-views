@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     batching::{BatchedJournal, BatchedStore},
     concurrent::{ConcurrentCoordinator, ConcurrentOptions, CoordinatorHandle},
-    engine::{ApplyResult, TaskResult},
+    engine::TaskResult,
+    worker::{AssignedInput, InputAck, SubmissionStatus, WorkRequest},
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -218,27 +219,30 @@ impl ConcurrentScenarioRunner {
         let mut timings = Timings::default();
         let stats = Arc::new(WorkerStats::default());
         let mut in_flight = BTreeSet::new();
+        let mut assigned = BTreeMap::<String, AssignedInput>::new();
         let mut task_times = BTreeMap::<String, TaskTiming>::new();
         for round in 0..options.max_steps {
             report.rounds = round + 1;
-            let snapshot = handle.snapshot().await?;
-            if snapshot.poisoned {
-                return Err(Error::Backend("coordinator requires reopen".into()));
-            }
-            let capacity = options
-                .max_admitted_tasks
-                .saturating_sub(snapshot.active_task_count + snapshot.reserved_task_count);
+            let capacity = options.max_admitted_tasks.saturating_sub(assigned.len());
             if capacity > 0 {
                 let admission_started = Instant::now();
                 let tasks = handle
-                    .schedule(now, capacity.min(options.admission_batch))
+                    .worker()
+                    .request_work(WorkRequest::Tasks {
+                        now,
+                        limit: capacity.min(options.admission_batch),
+                        max_live_inputs: options.max_admitted_tasks,
+                    })
                     .await?;
                 timings.admission.record(admission_started.elapsed());
-                report.tasks_created += tasks.len();
+                report.tasks_created += tasks.admitted_inputs;
+                report.peak_admitted_tasks = report.peak_admitted_tasks.max(tasks.live_inputs);
                 let observed = Instant::now();
-                for task in tasks {
+                for input in tasks.assignments.into_iter().flat_map(|a| a.inputs) {
+                    let id = input.task.id.clone();
+                    assigned.insert(id.clone(), input);
                     task_times.insert(
-                        task.id,
+                        id,
                         TaskTiming {
                             admitted: observed,
                             ready: observed,
@@ -246,11 +250,7 @@ impl ConcurrentScenarioRunner {
                     );
                 }
             }
-            let snapshot = handle.snapshot().await?;
-            report.peak_admitted_tasks = report
-                .peak_admitted_tasks
-                .max(snapshot.active_task_count + snapshot.reserved_task_count);
-            let mut tasks = snapshot.tasks;
+            let mut tasks: Vec<_> = assigned.values().cloned().collect();
             tasks.sort_by(|a, b| {
                 a.task
                     .entity
@@ -306,6 +306,7 @@ impl ConcurrentScenarioRunner {
                         .send(PendingResult {
                             input,
                             first_apply: None,
+                            submission: None,
                             reply,
                         })
                         .await
@@ -345,6 +346,7 @@ impl ConcurrentScenarioRunner {
                 settled,
                 &mut in_flight,
                 &mut task_times,
+                &mut assigned,
                 &mut report,
                 &mut timings,
             );
@@ -353,6 +355,7 @@ impl ConcurrentScenarioRunner {
                     settled??,
                     &mut in_flight,
                     &mut task_times,
+                    &mut assigned,
                     &mut report,
                     &mut timings,
                 );
@@ -365,13 +368,14 @@ impl ConcurrentScenarioRunner {
     }
 }
 struct Accepted {
-    finished: bool,
+    acknowledgement: InputAck,
     first_apply: Instant,
     settled_at: Instant,
 }
 struct PendingResult {
     input: TaskResult,
     first_apply: Option<Instant>,
+    submission: Option<String>,
     reply: oneshot::Sender<Accepted>,
 }
 struct SettledWorker {
@@ -386,6 +390,7 @@ fn settle(
     item: SettledWorker,
     in_flight: &mut BTreeSet<String>,
     task_times: &mut BTreeMap<String, TaskTiming>,
+    assigned: &mut BTreeMap<String, AssignedInput>,
     report: &mut RunReport,
     timings: &mut Timings,
 ) {
@@ -410,7 +415,8 @@ fn settle(
         timings.materializer.record(execution);
     }
     in_flight.remove(&item.task_id);
-    if item.accepted.finished {
+    if item.accepted.acknowledgement == InputAck::Complete {
+        assigned.remove(&item.task_id);
         report.tasks_completed += 1;
         if let Some(timing) = task_times.remove(&item.task_id) {
             timings
@@ -418,6 +424,12 @@ fn settle(
                 .record(item.accepted.settled_at.duration_since(timing.admitted));
         }
     } else if let Some(timing) = task_times.get_mut(&item.task_id) {
+        if let InputAck::Continue { continuation } = item.accepted.acknowledgement {
+            assigned
+                .get_mut(&item.task_id)
+                .expect("assigned input")
+                .continuation = Some(continuation);
+        }
         timing.ready = item.accepted.settled_at;
     }
 }
@@ -431,7 +443,8 @@ struct PumpStats {
 }
 struct Applied {
     batch: Vec<PendingResult>,
-    outcomes: Result<Vec<ApplyResult>>,
+    outcomes: Result<SubmissionStatus>,
+    submission: String,
     elapsed: Duration,
 }
 async fn apply_pump(
@@ -455,10 +468,25 @@ async fn apply_pump(
             }
             let mut batch = Vec::new();
             let mut bytes = 0_usize;
-            while batch.len() < batch_limit {
+            let retry_submission = pending.front().and_then(|r| r.submission.clone());
+            if let Some(id) = &retry_submission {
+                let mut kept = VecDeque::new();
+                while let Some(item) = pending.pop_front() {
+                    if item.submission.as_ref() == Some(id) {
+                        batch.push(item);
+                    } else {
+                        kept.push_back(item);
+                    }
+                }
+                pending = kept;
+            }
+            while retry_submission.is_none() && batch.len() < batch_limit {
                 let Some(front) = pending.front() else {
                     break;
                 };
+                if front.submission.is_some() {
+                    break;
+                }
                 let size = front.input.estimated_bytes()?;
                 if !batch.is_empty() && bytes.saturating_add(size) > MAX_CAS_BATCH_BYTES {
                     break;
@@ -472,13 +500,19 @@ async fn apply_pump(
             stats.attempts += batch.len();
             stats.max_batch = stats.max_batch.max(batch.len());
             let handle = handle.clone();
+            let submission = retry_submission.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             jobs.spawn(async move {
                 let inputs = batch.iter().map(|item| item.input.clone()).collect();
                 let start = Instant::now();
-                let outcomes = handle.apply_results(inputs).await;
+                let outcomes = if batch[0].submission.is_some() {
+                    handle.worker().retry_submission(&submission).await
+                } else {
+                    handle.worker().submit_results(&submission, inputs).await
+                };
                 Applied {
                     batch,
                     outcomes,
+                    submission,
                     elapsed: start.elapsed(),
                 }
             });
@@ -489,15 +523,16 @@ async fn apply_pump(
         tokio::select! {
             input=receiver.recv(),if !closed=>{match input{Some(input)=>pending.push_back(input),None=>closed=true}},
             applied=jobs.join_next(),if !jobs.is_empty()=>{
-                let Applied {batch,outcomes,elapsed}=applied.expect("nonempty jobs")?;stats.batch_apply.record(elapsed);
-                let outcomes=outcomes?;
-                if outcomes.len()!=batch.len(){return Err(Error::Invalid("incomplete concurrent result outcomes".into()));}
-                for (item,outcome) in batch.into_iter().zip(outcomes) {
-                    match outcome {
-                        ApplyResult::Applied {finished}=>{let _=item.reply.send(Accepted {finished,first_apply:item.first_apply.expect("attempted"),settled_at:Instant::now()});}
-                        ApplyResult::Deferred {..}=>{stats.deferred+=1;pending.push_back(item);}
+                let Applied {batch,outcomes,elapsed,submission}=applied.expect("nonempty jobs")?;stats.batch_apply.record(elapsed);
+                let status=outcomes?;
+                for mut item in batch {
+                    let ack=status.inputs.iter().find(|a|a.input_id==item.input.id()).ok_or_else(||Error::Invalid("missing worker acknowledgement".into()))?;
+                    match &ack.state {
+                        InputAck::Complete|InputAck::Continue{..}=>{let _=item.reply.send(Accepted {acknowledgement:ack.state.clone(),first_apply:item.first_apply.expect("attempted"),settled_at:Instant::now()});}
+                        InputAck::Pending=>{stats.deferred+=1;item.submission=Some(submission.clone());pending.push_back(item);}
                     }
                 }
+                if status.is_complete(){handle.worker().acknowledge_submission(&submission).await?;}
             }
         }
     }

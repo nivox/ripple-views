@@ -104,6 +104,8 @@ pub(crate) struct ReadyQueue {
     pub(crate) wake_generation: u64,
     pub(crate) next_refill: tokio::time::Instant,
     pub(crate) stats: ReadyQueueSnapshot,
+    pub(crate) wake_reasons: BTreeSet<&'static str>,
+    pub(crate) requested_ns: u64,
 }
 
 impl ReadyQueue {
@@ -123,6 +125,8 @@ impl ReadyQueue {
             requested: true,
             wake_generation: 0,
             next_refill: tokio::time::Instant::now(),
+            wake_reasons: BTreeSet::from(["configuration"]),
+            requested_ns: crate::observations::active().map_or(0, |o| o.now()),
         }
     }
     pub(crate) fn snapshot(&self, refilling: bool) -> ReadyQueueSnapshot {
@@ -136,13 +140,26 @@ impl ReadyQueue {
     pub(crate) fn contains_input(&self, id: &str) -> bool {
         self.input_ids.contains(id)
     }
-    pub(crate) fn wake(&mut self) {
+    pub(crate) fn wake(&mut self, reason: &'static str) {
+        if let Some(o) = crate::observations::active() {
+            o.count("wake_calls", 1);
+            o.count(reason, 1);
+            if self.requested {
+                o.count("wake_already_pending", 1);
+            }
+            if !self.requested && self.batches.len() <= self.options.low_watermark() {
+                self.requested_ns = o.now();
+            }
+            self.wake_reasons.insert(reason);
+        }
         if self.batches.len() <= self.options.low_watermark() {
             self.requested = true;
         }
         if self.requested {
             self.wake_generation = self.wake_generation.wrapping_add(1);
             self.next_refill = tokio::time::Instant::now();
+        } else if let Some(o) = crate::observations::active() {
+            o.count("wake_suppressed_above_watermark", 1);
         }
     }
     pub(crate) fn refill_limit(&self) -> usize {
@@ -164,6 +181,11 @@ impl ReadyQueue {
             return Err(Error::Invalid("ready queue reservation exceeded".into()));
         }
         self.stats.prepared_tasks += 1;
+        if let Some(o) = crate::observations::active() {
+            for input in &batch.inputs {
+                o.task("prepared", input);
+            }
+        }
         self.stats.prepared_inputs += batch.inputs.len() as u64;
         *self
             .stats
@@ -261,7 +283,7 @@ impl ReadyQueue {
             .filter(|entry| entry.watches.values().any(|watch| watch.blocked(sources)))
             .count();
         if !removed.is_empty() {
-            self.wake();
+            self.wake("wake_invalidation");
         }
         (removed, retired)
     }

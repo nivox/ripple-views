@@ -4,6 +4,7 @@ pub mod concurrent;
 pub mod engine;
 pub mod journal;
 pub mod model;
+pub mod observations;
 pub mod ready;
 pub mod scenario;
 mod scheduling;
@@ -11,6 +12,7 @@ mod source_tracking;
 pub mod storage;
 pub mod telemetry;
 pub mod traits;
+pub mod worker;
 
 pub use engine::Engine;
 pub use model::*;
@@ -29,6 +31,10 @@ pub enum Error {
     Join(#[from] tokio::task::JoinError),
     #[error("invalid operation: {0}")]
     Invalid(String),
+    #[error("worker submission is busy")]
+    WorkerBusy,
+    #[error("worker submission failed; stop and reopen the owner: {0}")]
+    WorkerSubmissionFailed(String),
     #[error("backend unavailable: {0}")]
     Backend(String),
     #[error("multi_get response exceeds its byte budget")]

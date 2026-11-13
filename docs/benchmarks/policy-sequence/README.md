@@ -92,15 +92,18 @@ it does not retrospectively isolate the cause of the historical slow runs.
 
 ## Reproduction and artifacts
 
-```sh
-nix develop --command cargo test --example policy_backlog_probe
-nix develop --command cargo build --release --example policy_backlog_probe
-nix develop --command bash docs/benchmarks/policy-sequence/run.sh /tmp/ripple-policy-sequence-new
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 The 11 trace configurations run under both policies. Independent verification
 checks identity uniqueness, latency arithmetic, maximum delay and per-slot backlog
 conservation. The fixture checks settled demand, coverage and final idle.
 Transient generated results and provenance were removed at user request; the
-final findings above and reusable probe/verifier remain. Memory storage does not
+final findings above and the source-code probe remain; the one-off verifier was removed. Memory storage does not
 qualify restart durability. These logical-slot results are deterministic.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

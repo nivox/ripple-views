@@ -201,13 +201,13 @@ pub struct JournalEntry {
     pub event: JournalEvent,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
     pub entity: EntityRef,
     pub metadata: Metadata,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolutionPage {
     pub targets: Vec<Target>,
     /// None marks exhaustion. A nonfinal page must advance its opaque cursor.

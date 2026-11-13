@@ -148,6 +148,15 @@ admitted, the remaining candidates determine the next selection.
 
 ## Evidence
 
+Proposed discovery caches remain unimplemented. Occupied-slot knowledge and
+positive candidate retention are different optimizations: the latter changes
+which projects/types the policy can see. A bounded global candidate cache can
+concentrate on hot projects or thrash when project count exceeds cache capacity.
+Any experiment must preserve project/type discovery progress independently of
+cache hits and test many-project skew, arrivals behind cursors and delayed
+eligibility. The recent single-project load measurements cannot qualify these
+fairness properties. See the [refill timing report](benchmarks/discovery-productivity/refill-time.md).
+
 `tests/scheduling.rs` checks exact project/type sequences, continuation across
 calls, replenishment, singleton/circular behavior, task caps, age aggregation,
 future-time ties, and policy changes on reopen. The same behavioral cases cover

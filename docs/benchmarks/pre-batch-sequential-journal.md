@@ -12,3 +12,9 @@ Medians across repetitions; wait p95 is the median of per-run histogram upper bo
 | 64 | 10 | sqlite-memory+journal-memory | 4 | 2 | 0.914 | 280.1 | 60.4 | 11.055 | 0.943 | 4.325 | 0.218 | 4.31 |
 | 64 | 10 | sqlite-memory+journal-memory | 8 | 2 | 0.470 | 545.2 | 83.4 | 11.023 | 1.844 | 10.224 | 0.147 | 8.40 |
 | 64 | 10 | sqlite-memory+journal-memory | 16 | 2 | 0.362 | 708.6 | 94.5 | 10.998 | 9.750 | 28.312 | 0.110 | 10.91 |
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

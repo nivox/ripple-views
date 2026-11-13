@@ -187,12 +187,12 @@ single-input methods report a deferred outcome as an error and stop immediately
 on an uncertain mutation instead of making the explicit batch path's unknown
 write retries.
 
-`schedule` or another reconciliation pass may settle a previously deferred,
-journal-backed completion. Before resubmitting that known deferred result,
-check `has_task(task_id)`; absence means that deferred input has already settled.
-This check does not make an arbitrary unknown task ID a successful result. The
-scenario driver keeps this distinction and acknowledges only previously
-attempted deferred inputs through that path.
+`schedule` or another reconciliation pass may settle a previously deferred
+completion. Low-level coordinator callers can check `has_task(task_id)` for a
+known previously attempted result; arbitrary unknown IDs remain errors. Worker
+drivers use the [submission protocol](worker-protocol.md) instead: the coordinator
+retains the accepted answer and explicitly acknowledges settlement on receipt
+retry. Workers never inspect live IDs or infer completion from absence.
 
 The checkpointed ordering is:
 
@@ -220,7 +220,8 @@ atomic multi-entity output snapshot.
 The current `BatchScenarioRunner` reserves four task-worker slots and executes
 each task's inputs sequentially with zero mocked processing time. One pass
 produces a page or materialization result for each still-unfinished input, then
-submits those ready results together. Deferred outputs remain with that task;
+submits those ready results together. Deferred answers remain in coordinator-owned
+receipts, and the worker polls its submission IDs for explicit acknowledgements;
 accepted nonfinal inputs alone get another callback. Successful final inputs
 are removed independently, while the worker slot remains until every member
 settles. The sequential mode uses explicit native backend batches; concurrent
@@ -242,10 +243,10 @@ always allowed so a valid maximum-size page can progress; this estimate is
 separate from the exact serialized byte limits enforced by storage/journal
 requests and from each page's validation limit.
 
-The sequential coordinator applies one explicit result batch at a time. Deferred results
-remain in its bounded ready queue and their input IDs remain in-flight, blocking
-worker redispatch. A retry submits their original pages/coverage while the engine
-rereads current coordination records. Running workers, completed results, and
+The sequential coordinator applies one explicit result batch at a time. Deferred
+submission IDs remain in the driver's bounded ready queue and their inputs stay
+assigned, blocking worker redispatch. A retry asks the coordinator to apply its
+retained original answers while rereading current records. Running workers, completed results, and
 deferred inputs share the configured invocation-capacity accounting; paging
 cannot overlap an input's previous invocation.
 Ready and deferred results share a FIFO: after a deferred attempt it goes to
@@ -268,8 +269,8 @@ async fn drain(runner: &mut ScenarioRunner) -> ripple_views::Result<()> {
 }
 ```
 
-The step budget still bounds a scenario that repeatedly defers. It fails with
-the latest deferred reason instead of claiming convergence. The driver does not
+The step budget still bounds a scenario that repeatedly defers. It reports pending
+submission status instead of claiming convergence. The driver does not
 install automatic backend writers or a new retry backoff policy. The concurrent
 scenario profile does install the combiners; neither profile waits on a
 timer to collect a full write batch.

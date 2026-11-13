@@ -10,7 +10,7 @@ coordinator operations**. The memory profile improves through four operations,
 then regresses at eight. These are workload-specific observations, not general
 backend concurrency limits.
 
-![Coordinator concurrency, observed ranges and medians](results.svg)
+
 
 ## Setup
 
@@ -120,11 +120,9 @@ experimental; larger concurrency is not a local durable-throughput tuning rule.
 
 ## Reproduction and artifacts
 
-- [All 70 raw results](results.jsonl); individual raw trial files retain the
-  original process output, while the aggregate assigns campaign repetition IDs.
-- [Machine-readable analysis](analysis.json), [analysis program](analyze.jq).
-- [Detailed summary](summary.md), [SVG chart](results.svg),
-  [source checksums](sources.sha256), [execution script](run.sh).
+The 70 raw trial records, aggregate data, machine-readable analysis, generated
+chart, checksums and execution/analysis scripts were removed. The
+[full measured table](#full-measured-table) below preserves the accepted summary.
 
 The benchmark now accepts a fixed worker list without requiring a one-worker
 control. Such runs record `speedup_vs_one_worker` as null; summaries show a dash
@@ -134,10 +132,34 @@ Nix development shell for repeatable analysis; flake inputs were unchanged.
 
 Run from the repository root, using a fresh output directory:
 
-```sh
-nix develop --command cargo bench --bench backends --no-run
-nix develop --command env RIPPLE_SWEEP_OUTPUT=/tmp/ripple-doubling-new bash docs/benchmarks/coordinator-doubling/run.sh
-nix develop --command bash -c 'jq -s -f docs/benchmarks/coordinator-doubling/analyze.jq /tmp/ripple-doubling-new/results.jsonl > /tmp/ripple-doubling-new/analysis.json'
-nix develop --command cargo run --release --example plot_coordinator_sweep -- /tmp/ripple-doubling-new/results.jsonl /tmp/ripple-doubling-new/results.svg
-nix develop --command cargo run --release --example summarize_benchmark -- /tmp/ripple-doubling-new/results.jsonl
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
+
+## Full measured table
+
+Medians across repetitions; wait p95 is the median of per-run histogram upper bounds.
+
+| Products | Delay ms | Revision | Mode | Ops | Backend | Workers | Samples | Drain s | Tasks/s | Owner % | Worker mean ms | Result wait mean ms | Result wait p95 ms | Apply mean ms | Speedup |
+| ---: | ---: | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 10 | coordinator-doubling | concurrent | 1 | sqlite-file+journal-file | 16 | 5 | 0.808 | 317.0 | 2.3 | 11.202 | 10.016 | 18.874 | 17.853 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 1 | sqlite-memory+journal-memory | 16 | 5 | 0.273 | 938.0 | 10.5 | 10.759 | 0.784 | 2.621 | 1.173 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 2 | sqlite-file+journal-file | 16 | 5 | 0.952 | 268.8 | 3.2 | 11.200 | 6.399 | 20.972 | 24.903 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 2 | sqlite-memory+journal-memory | 16 | 5 | 0.260 | 986.0 | 11.2 | 10.902 | 0.218 | 0.590 | 0.956 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 4 | sqlite-file+journal-file | 16 | 5 | 1.354 | 189.1 | 2.7 | 11.147 | 7.369 | 27.263 | 38.486 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 4 | sqlite-memory+journal-memory | 16 | 5 | 0.255 | 1004.0 | 12.3 | 10.980 | 0.153 | 0.655 | 0.877 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 8 | sqlite-file+journal-file | 16 | 5 | 1.469 | 174.3 | 2.3 | 11.147 | 6.564 | 29.360 | 45.142 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 8 | sqlite-memory+journal-memory | 16 | 5 | 0.262 | 978.6 | 10.9 | 10.847 | 0.114 | 0.852 | 1.107 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 16 | sqlite-file+journal-file | 16 | 5 | 1.354 | 189.0 | 2.2 | 11.241 | 0.007 | 0.018 | 48.097 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 16 | sqlite-memory+journal-memory | 16 | 5 | 0.271 | 945.3 | 10.3 | 10.836 | 0.006 | 0.018 | 1.494 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 32 | sqlite-file+journal-file | 16 | 5 | 1.334 | 191.9 | 2.2 | 11.212 | 0.008 | 0.025 | 50.881 | — |
+| 64 | 10 | coordinator-doubling | concurrent | 32 | sqlite-memory+journal-memory | 16 | 5 | 0.262 | 978.8 | 11.9 | 10.954 | 0.006 | 0.015 | 1.134 | — |
+| 64 | 10 | coordinator-doubling | sequential | 1 | sqlite-file+journal-file | 16 | 5 | 0.672 | 381.1 | 98.1 | 11.233 | 8.587 | 14.680 | 15.676 | — |
+| 64 | 10 | coordinator-doubling | sequential | 1 | sqlite-memory+journal-memory | 16 | 5 | 0.229 | 1119.9 | 54.4 | 11.063 | 0.896 | 2.884 | 0.759 | — |
+
+Sequential owner occupancy includes awaited I/O; concurrent occupancy excludes it. Concurrent result application includes actor queueing, and batch durations overlap. Rows from different revisions or operation budgets are never pooled.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

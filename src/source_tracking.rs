@@ -66,6 +66,14 @@ impl SourceTracker {
     /// Called only for changed demand/metadata or an uncertain/conflicting
     /// demand write. Pure coverage/reconciliation changes do not invalidate.
     pub(crate) fn invalidate(&self, entity: &EntityRef) {
+        if let Some(o) = crate::observations::active() {
+            o.count("changed_demand_notifications", 1);
+            o.event(
+                "changed_demand",
+                o.entity_sampled(entity),
+                || serde_json::json!({"entity":entity,"context":crate::observations::context()}),
+            );
+        }
         let mut state = self.lock();
         if let Some(source) = state.entries.get_mut(entity) {
             source.epoch = source.epoch.checked_add(1).expect("source epoch exhausted");

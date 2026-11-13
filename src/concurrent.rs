@@ -1,4 +1,6 @@
 //! One owner for volatile reservations, bounded concurrent durable operations.
+use crate::observations::{self, Context};
+use crate::worker::{Assignment, InputAck, SubmissionStatus, WorkOffer, WorkRequest};
 use crate::{
     engine::{ApplyResult, MAX_ACTIVE_TASKS, TaskResult},
     ready::{ReadyQueue, ReadyQueueOptions, ReadyQueueSnapshot},
@@ -63,6 +65,48 @@ pub struct CoordinatorHandle {
     control_sender: mpsc::Sender<Envelope>,
     ready_notifications: watch::Receiver<u64>,
 }
+/// Worker-facing connection. It exposes assignments and result receipts, with
+/// no access to snapshots, scheduling registries or reconciliation internals.
+#[derive(Clone)]
+pub struct WorkerHandle {
+    handle: CoordinatorHandle,
+}
+impl WorkerHandle {
+    pub async fn request_work(&self, request: WorkRequest) -> Result<WorkOffer> {
+        request.validate()?;
+        let (tx, rx) = oneshot::channel();
+        self.handle.send(Command::AssignWork(request, tx)).await?;
+        receive(rx).await
+    }
+    pub async fn take_ready(&self) -> Result<Option<Assignment>> {
+        Ok(self.handle.take_ready().await?.map(Assignment::fresh))
+    }
+    pub async fn submit_results(
+        &self,
+        id: &str,
+        results: Vec<TaskResult>,
+    ) -> Result<SubmissionStatus> {
+        let (tx, rx) = oneshot::channel();
+        self.handle
+            .send(Command::WorkerResult(id.into(), Some(results), tx))
+            .await?;
+        receive(rx).await
+    }
+    pub async fn retry_submission(&self, id: &str) -> Result<SubmissionStatus> {
+        let (tx, rx) = oneshot::channel();
+        self.handle
+            .send(Command::WorkerResult(id.into(), None, tx))
+            .await?;
+        receive(rx).await
+    }
+    pub async fn acknowledge_submission(&self, id: &str) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.handle
+            .send(Command::AcknowledgeSubmission(id.into(), tx))
+            .await?;
+        receive(rx).await
+    }
+}
 pub struct ConcurrentCoordinator {
     handle: CoordinatorHandle,
     owner: JoinHandle<Result<CoordinatorMetrics>>,
@@ -72,6 +116,13 @@ struct Envelope {
     command: Command,
 }
 enum Command {
+    AssignWork(WorkRequest, oneshot::Sender<Result<WorkOffer>>),
+    WorkerResult(
+        String,
+        Option<Vec<TaskResult>>,
+        oneshot::Sender<Result<SubmissionStatus>>,
+    ),
+    AcknowledgeSubmission(String, oneshot::Sender<Result<()>>),
     Ingest(Change, oneshot::Sender<Result<()>>),
     Schedule(Timestamp, usize, oneshot::Sender<Result<Vec<Task>>>),
     ScheduleBatches(
@@ -92,6 +143,11 @@ enum Command {
     Shutdown,
 }
 impl CoordinatorHandle {
+    pub fn worker(&self) -> WorkerHandle {
+        WorkerHandle {
+            handle: self.clone(),
+        }
+    }
     /// Opt into background ephemeral preparation. Configure only with no live
     /// tasks; direct schedule calls are disabled until this owner is closed.
     pub async fn configure_ready_queue(
@@ -316,7 +372,18 @@ impl ConcurrentCoordinator {
 }
 
 enum Job {
-    ReadyRefill(Result<Vec<TaskBatch>>, u64),
+    AssignWork(
+        oneshot::Sender<Result<WorkOffer>>,
+        Result<WorkOffer>,
+        BTreeSet<String>,
+    ),
+    WorkerResult(
+        oneshot::Sender<Result<SubmissionStatus>>,
+        Result<SubmissionStatus>,
+        String,
+        BTreeSet<String>,
+    ),
+    ReadyRefill(Result<Vec<TaskBatch>>, u64, u64, u64),
     Ingest(oneshot::Sender<Result<()>>, Result<()>),
     Schedule(
         oneshot::Sender<Result<Vec<Task>>>,
@@ -357,6 +424,7 @@ async fn run(
 ) -> Result<CoordinatorMetrics> {
     let mut jobs = JoinSet::<Finished>::new();
     let mut busy = BTreeSet::<String>::new();
+    let mut busy_submissions = BTreeSet::<String>::new();
     let mut admission_reserved = 0;
     let mut admission_batches_reserved = 0;
     let mut admitting = false;
@@ -411,13 +479,57 @@ async fn run(
                             engine.fence.store(true, Ordering::SeqCst);
                         }
                         match job {
-                            Job::ReadyRefill(result, observed_wake) => {
+                            Job::AssignWork(tx, result, previous_ids) => {
+                                for (id, execution) in fragment.executions {
+                                    if !previous_ids.contains(&id) {
+                                        engine.executions.insert(id, execution);
+                                    }
+                                }
+                                engine.discovery_cursor = fragment.discovery_cursor;
+                                engine.scheduler = fragment.scheduler;
+                                admitting = false;
+                                admission_reserved = 0;
+                                admission_batches_reserved = 0;
+                                match result.and_then(|offer| engine.ready().map(|()| offer)) {
+                                    Ok(offer) => {
+                                        let ids: Vec<_> = offer
+                                            .assignments
+                                            .iter()
+                                            .flat_map(|a| {
+                                                a.inputs.iter().map(|i| i.task.id.clone())
+                                            })
+                                            .collect();
+                                        if tx.send(Ok(offer)).is_ok() {
+                                            engine.worker_claims.extend(ids);
+                                        }
+                                    }
+                                    Err(error) => {
+                                        let _ = tx.send(Err(error));
+                                    }
+                                }
+                            }
+                            Job::WorkerResult(tx, result, id, ids) => {
+                                merge(&mut engine, &mut fragment, &ids);
+                                busy.retain(|id| !ids.contains(id));
+                                busy_submissions.remove(&id);
+                                if let Some(submission) = fragment.worker_submissions.remove(&id) {
+                                    engine.worker_submissions.insert(id, submission);
+                                }
+                                if let Some(queue) = &mut ready_queue {
+                                    queue.wake("wake_result_settlement");
+                                }
+                                let _ = tx.send(result.and_then(|r| engine.ready().map(|()| r)));
+                            }
+                            Job::ReadyRefill(result, observed_wake, refill_id, started_ns) => {
                                 engine.discovery_cursor = fragment.discovery_cursor;
                                 engine.scheduler = fragment.scheduler;
                                 admitting = false;
                                 admission_reserved = 0;
                                 admission_batches_reserved = 0;
                                 let queue = ready_queue.as_mut().expect("configured refill");
+                                let prepared_before = queue.stats.prepared_inputs;
+                                let tasks_before = queue.stats.prepared_tasks;
+                                let stale_before = queue.stats.discarded_preparation_inputs;
                                 queue.stats.refill_seconds += seconds;
                                 let mut progress = false;
                                 match result {
@@ -477,11 +589,117 @@ async fn run(
                                     } else {
                                         queue.options.retry_interval
                                     };
+                                if let Some(o) = observations::active() {
+                                    let installed = queue.stats.prepared_inputs - prepared_before;
+                                    let report = fragment.admission_observation.as_ref();
+                                    let rows: u64 = report.map_or(0, |r| {
+                                        r.scans.iter().filter_map(|s| s["rows"].as_u64()).sum()
+                                    });
+                                    o.count("refills_completed", 1);
+                                    let elapsed_ns = o.now() - started_ns;
+                                    let work_ns = (seconds * 1e9) as u64;
+                                    let outcome = if installed > 0 {
+                                        "productive"
+                                    } else if rows == 0 {
+                                        "empty"
+                                    } else {
+                                        "filtered"
+                                    };
+                                    o.count("refill_elapsed_ns", elapsed_ns);
+                                    o.count("refill_work_ns", work_ns);
+                                    o.count(
+                                        match outcome {
+                                            "productive" => "productive_refill_elapsed_ns",
+                                            "empty" => "empty_refill_elapsed_ns",
+                                            _ => "filtered_refill_elapsed_ns",
+                                        },
+                                        elapsed_ns,
+                                    );
+                                    o.count(
+                                        match outcome {
+                                            "productive" => "productive_refill_work_ns",
+                                            "empty" => "empty_refill_work_ns",
+                                            _ => "filtered_refill_work_ns",
+                                        },
+                                        work_ns,
+                                    );
+                                    let scan_ns: u64 = report.map_or(0, |r| {
+                                        r.scans
+                                            .iter()
+                                            .map(|s| {
+                                                s["end_ns"].as_u64().unwrap()
+                                                    - s["start_ns"].as_u64().unwrap()
+                                            })
+                                            .sum()
+                                    });
+                                    o.count(
+                                        match outcome {
+                                            "productive" => "productive_refill_scan_ns",
+                                            "empty" => "empty_refill_scan_ns",
+                                            _ => "filtered_refill_scan_ns",
+                                        },
+                                        scan_ns,
+                                    );
+                                    if let Some(report) = report {
+                                        for scan in &report.scans {
+                                            o.count(
+                                                if scan["rows"].as_u64().unwrap_or(0) == 0 {
+                                                    "admission_scans_empty"
+                                                } else if installed > 0 {
+                                                    "admission_scans_productive"
+                                                } else {
+                                                    "admission_scans_filtered"
+                                                },
+                                                1,
+                                            );
+                                        }
+                                    }
+                                    o.count(
+                                        if installed > 0 {
+                                            "refills_productive"
+                                        } else if rows == 0 {
+                                            "refills_empty"
+                                        } else {
+                                            "refills_filtered"
+                                        },
+                                        1,
+                                    );
+                                    o.count("installed_inputs", installed);
+                                    o.count(
+                                        "installed_tasks",
+                                        queue.stats.prepared_tasks - tasks_before,
+                                    );
+                                    o.count(
+                                        "stale_install_discards",
+                                        queue.stats.discarded_preparation_inputs - stale_before,
+                                    );
+                                    o.span("refill_ns", o.now() - started_ns);
+                                    if progress {
+                                        o.count("productive_continuations", 1);
+                                        queue.wake_reasons.insert("productive_continuation");
+                                    }
+                                    if installed == 0 && progress {
+                                        o.count("refills_stale_progress", 1);
+                                    }
+                                    if observed_wake != queue.wake_generation {
+                                        o.count("wake_during_refill", 1);
+                                    }
+                                    if !progress && observed_wake == queue.wake_generation {
+                                        queue.wake_reasons.insert("sparse_retry");
+                                    }
+                                    queue.requested_ns = o.now();
+                                    o.event("refill_complete",o.sampled(refill_id)||o.now()-started_ns>=200_000_000,||serde_json::json!({
+                                        "refill":refill_id,"start_ns":started_ns,"end_ns":o.now(),"wake_start":observed_wake,
+                                        "wake_end":queue.wake_generation,"installed_inputs":installed,"installed_tasks":queue.stats.prepared_tasks-tasks_before,
+                                        "stale_discards":queue.stats.discarded_preparation_inputs-stale_before,"report":report,
+                                        "ready_tasks":queue.batches.len(),"ready_bytes":queue.bytes,"active_inputs":engine.active_task_count(),
+                                        "requested_again":queue.requested,"failed":queue.stats.last_error}));
+                                }
                                 ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
                             }
                             Job::Ingest(tx, result) => {
                                 if let Some(queue) = &mut ready_queue {
-                                    queue.wake();
+                                    queue.wake("wake_ingestion_completion");
                                 }
                                 let _ = tx.send(result.and_then(|()| engine.ready()));
                             }
@@ -544,7 +762,7 @@ async fn run(
                                 if !ids.is_empty()
                                     && let Some(queue) = &mut ready_queue
                                 {
-                                    queue.wake();
+                                    queue.wake("wake_result_settlement");
                                 }
                                 let _ = tx
                                     .send(result.and_then(|value| engine.ready().map(|()| value)));
@@ -555,7 +773,7 @@ async fn run(
                                 if !ids.is_empty()
                                     && let Some(queue) = &mut ready_queue
                                 {
-                                    queue.wake();
+                                    queue.wake("wake_reconciliation");
                                 }
                                 let _ = tx.send(result.and_then(|()| engine.ready()));
                             }
@@ -583,6 +801,135 @@ async fn run(
                 };
                 metrics.queue_wait_seconds += sent.elapsed().as_secs_f64();
                 match command {
+                    Command::AssignWork(request, tx) => {
+                        let validation =
+                            engine
+                                .ready()
+                                .and_then(|()| request.validate())
+                                .and_then(|()| {
+                                    if ready_queue.is_some() {
+                                        Err(Error::Invalid(
+                                            "use worker take_ready while ready queue is configured"
+                                                .into(),
+                                        ))
+                                    } else {
+                                        Ok(())
+                                    }
+                                });
+                        if let Err(error) = validation {
+                            let _ = tx.send(Err(error));
+                        } else if admitting || request.limit() == 0 {
+                            let _ = tx.send(Ok(WorkOffer::default()));
+                        } else {
+                            admitting = true;
+                            admission_reserved = request
+                                .reservation()
+                                .min(MAX_ACTIVE_TASKS - engine.active_task_count());
+                            admission_batches_reserved = request.limit();
+                            generation = generation.wrapping_add(1);
+                            let previous_ids = engine.executions.keys().cloned().collect();
+                            let mut fragment = engine.fragment(engine.executions.clone());
+                            jobs.spawn(async move {
+                                let start = Instant::now();
+                                let result = fragment.dispatch_work(request).await;
+                                Finished {
+                                    fragment,
+                                    job: Job::AssignWork(tx, result, previous_ids),
+                                    seconds: start.elapsed().as_secs_f64(),
+                                }
+                            });
+                        }
+                    }
+                    Command::AcknowledgeSubmission(id, tx) => {
+                        let result = if busy_submissions.contains(&id) {
+                            Err(Error::WorkerBusy)
+                        } else {
+                            engine.acknowledge_submission(&id)
+                        };
+                        let _ = tx.send(result);
+                    }
+                    Command::WorkerResult(id, results, tx) => {
+                        let validation = engine.ready().and_then(|()| {
+                            if busy_submissions.contains(&id) {
+                                return Err(Error::WorkerBusy);
+                            }
+                            if let Some(results) = &results {
+                                if results.iter().any(|r| busy.contains(r.id())) {
+                                    return Err(Error::WorkerBusy);
+                                }
+                                engine.register_submission(&id, results)?;
+                            }
+                            let submission =
+                                engine.worker_submissions.get(&id).ok_or_else(|| {
+                                    Error::Invalid("unknown worker submission".into())
+                                })?;
+                            if submission.results.iter().zip(&submission.states).any(
+                                |(r, state)| *state == InputAck::Pending && busy.contains(r.id()),
+                            ) {
+                                return Err(Error::WorkerBusy);
+                            }
+                            Ok(())
+                        });
+                        if let Err(error) = validation {
+                            let _ = tx.send(Err(error));
+                        } else {
+                            let submission = engine.worker_submissions[&id].clone();
+                            let ids: BTreeSet<_> = submission
+                                .results
+                                .iter()
+                                .zip(&submission.states)
+                                .filter(|(_, s)| **s == InputAck::Pending)
+                                .filter(|(r, _)| engine.executions.contains_key(r.id()))
+                                .map(|(r, _)| r.id().to_string())
+                                .collect();
+                            busy.extend(ids.iter().cloned());
+                            busy_submissions.insert(id.clone());
+                            generation = generation.wrapping_add(1);
+                            let mut fragment = engine.fragment(
+                                ids.iter()
+                                    .map(|id| (id.clone(), engine.executions[id].clone()))
+                                    .collect(),
+                            );
+                            fragment.worker_submissions.insert(id.clone(), submission);
+                            let scope = engine.source_tracker.as_ref().map(|tracker| {
+                                tracker.begin(
+                                    engine.worker_submissions[&id].results.iter().flat_map(|r| {
+                                        match r {
+                                            TaskResult::Resolution { page, .. } => page
+                                                .targets
+                                                .iter()
+                                                .map(|t| t.entity.clone())
+                                                .collect::<Vec<_>>(),
+                                            TaskResult::Refresh { .. } => Vec::new(),
+                                        }
+                                    }),
+                                )
+                            });
+                            jobs.spawn(async move {
+                                let _scope = scope;
+                                let start = Instant::now();
+                                let operation = observations::next_id();
+                                let sampled=observations::active().is_some_and(|o|fragment.executions.values().any(|e|o.entity_sampled(&e.task.entity)));
+                                let paths:Vec<_>=if sampled {fragment.executions.values().map(|e|e.task.clone()).collect()}else{Vec::new()};
+                                let started_ns=observations::active().map_or(0,|o|o.now());
+                                let result = observations::scope(
+                                    Context {
+                                        operation,
+                                        ..Default::default()
+                                    },
+                                    fragment.retry_worker_submission(&id),
+                                )
+                                .await;
+                                if let Some(o)=observations::active(){o.event("result_application",sampled,||serde_json::json!({
+                                    "operation":operation,"submission":id,"inputs":paths,"start_ns":started_ns,"end_ns":o.now(),"failed":result.is_err()}));}
+                                Finished {
+                                    fragment,
+                                    job: Job::WorkerResult(tx, result, id, ids),
+                                    seconds: start.elapsed().as_secs_f64(),
+                                }
+                            });
+                        }
+                    }
                     Command::ConfigureReady(now, queue_options, tx) => {
                         let validation = engine.ready().and_then(|()| queue_options.validate()).and_then(|()| {
                             if engine.execution_mode() != ExecutionMode::Ephemeral || admitting || !engine.executions.is_empty() || !jobs.is_empty() {
@@ -607,7 +954,7 @@ async fn run(
                                 ));
                             }
                             queue.now = now;
-                            queue.wake();
+                            queue.wake("wake_logical_time");
                             Ok(())
                         });
                         let _ = tx.send(result);
@@ -638,12 +985,26 @@ async fn run(
                                         inputs: Vec::new(),
                                     },
                                 );
+                                if let Some(o) = observations::active() {
+                                    for input in &batch.inputs {
+                                        o.task("claim", input);
+                                    }
+                                }
+                                let assigned_ids: Vec<_> =
+                                    batch.inputs.iter().map(|i| i.id.clone()).collect();
                                 match tx.send(Ok(Some(batch))) {
                                     Ok(()) => {
+                                        engine.worker_claims.extend(assigned_ids);
                                         queue.stats.claimed_tasks += 1;
                                         queue.stats.claimed_inputs += count as u64;
+                                        if queue.batches.len() == queue.options.low_watermark()
+                                            && let Some(o) = observations::active()
+                                        {
+                                            o.count("watermark_crossings", 1);
+                                            queue.wake_reasons.insert("watermark_crossing");
+                                        }
                                         generation = generation.wrapping_add(1);
-                                        queue.wake();
+                                        queue.wake("wake_pull");
                                         claimed = Some(entry);
                                     }
                                     Err(Ok(Some(batch))) => {
@@ -749,7 +1110,13 @@ async fn run(
                             jobs.spawn(async move {
                                 let _scope = scope;
                                 let start = Instant::now();
-                                let result = fragment.ingest(change).await;
+                                let operation = observations::next_id();
+                                let entity = change.entity.clone();
+                                let stamp = change.changed_at;
+                                let started_ns = observations::active().map_or(0,|o|o.now());
+                                let result = observations::scope(Context{operation,..Default::default()},fragment.ingest(change)).await;
+                                if let Some(o) = observations::active() { o.event("ingestion",o.entity_sampled(&entity),||serde_json::json!({
+                                    "operation":operation,"entity":entity,"logical_time":stamp,"start_ns":started_ns,"end_ns":o.now(),"failed":result.is_err()})); }
                                 Finished {
                                     fragment,
                                     job: Job::Ingest(tx, result),
@@ -870,7 +1237,13 @@ async fn run(
                             jobs.spawn(async move {
                                 let _scope = scope;
                                 let start = Instant::now();
-                                let result = fragment.apply_results(&results).await;
+                                let operation = observations::next_id();
+                                let sampled = observations::active().is_some_and(|o|fragment.executions.values().any(|e|o.entity_sampled(&e.task.entity)));
+                                let paths: Vec<_> = if sampled { fragment.executions.values().map(|e|e.task.clone()).collect() } else {Vec::new()};
+                                let started_ns=observations::active().map_or(0,|o|o.now());
+                                let result = observations::scope(Context{operation,..Default::default()},fragment.apply_results(&results)).await;
+                                if let Some(o) = observations::active() { o.event("result_application",sampled,||serde_json::json!({
+                                    "operation":operation,"inputs":paths,"start_ns":started_ns,"end_ns":o.now(),"failed":result.is_err()})); }
                                 Finished {
                                     fragment,
                                     job: Job::Apply(tx, result, ids),
@@ -960,6 +1333,23 @@ async fn run(
             let total_bytes = queue.options.max_ready_bytes - queue.bytes;
             let now = queue.now;
             let observed_wake = queue.wake_generation;
+            let refill_id = observations::next_id();
+            let started_ns = observations::active().map_or(0, |o| o.now());
+            if let Some(o) = observations::active() {
+                o.count("refills_started", 1);
+                if queue.wake_reasons.contains("sparse_retry") {
+                    o.count("refills_with_sparse_retry", 1);
+                }
+                if queue.wake_reasons.contains("productive_continuation") {
+                    o.count("refills_with_continuation", 1);
+                }
+                o.event("refill_start",o.sampled(refill_id),||serde_json::json!({"refill":refill_id,
+                    "requested_ns":queue.requested_ns,"start_ns":started_ns,"wake_generation":observed_wake,
+                    "reasons":queue.wake_reasons,"ready_tasks":queue.batches.len(),"ready_bytes":queue.bytes,
+                    "active_inputs":engine.active_task_count(),"operation_slots_used":jobs.len(),"operation_limit":options.max_operations,
+                    "max_batches":max_batches,"input_cap":max_inputs,"task_bytes":max_bytes,"remaining_ready_bytes":total_bytes}));
+                queue.wake_reasons.clear();
+            }
             admitting = true;
             admission_batches_reserved = max_batches;
             admission_reserved = max_batches
@@ -970,18 +1360,23 @@ async fn run(
             let mut fragment = engine.fragment(engine.executions.clone());
             jobs.spawn(async move {
                 let start = Instant::now();
-                let result = fragment
-                    .discover_and_admit_batches_budget(
+                let result = observations::scope(
+                    Context {
+                        refill: refill_id,
+                        ..Default::default()
+                    },
+                    fragment.discover_and_admit_batches_budget(
                         now,
                         max_batches,
                         max_inputs,
                         max_bytes,
                         total_bytes,
-                    )
-                    .await;
+                    ),
+                )
+                .await;
                 Finished {
                     fragment,
-                    job: Job::ReadyRefill(result, observed_wake),
+                    job: Job::ReadyRefill(result, observed_wake, refill_id, started_ns),
                     seconds: start.elapsed().as_secs_f64(),
                 }
             });
@@ -999,6 +1394,7 @@ fn merge(engine: &mut Engine, fragment: &mut Engine, ids: &BTreeSet<String>) {
             engine.executions.insert(id.clone(), execution);
         }
     }
+    engine.prune_worker_claims();
 }
 
 #[cfg(test)]

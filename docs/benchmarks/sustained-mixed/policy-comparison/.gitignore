@@ -1,4 +1,0 @@
-# Fresh runs generate these; retain compressed raw measurements in Git instead.
-*.stdout.json
-publication-latencies.jsonl
-samples.jsonl

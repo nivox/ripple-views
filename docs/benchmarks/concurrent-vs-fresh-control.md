@@ -14,3 +14,9 @@ Medians within each revision; latency p95 values are per-run histogram upper bou
 | sqlite-memory+journal-memory | 64 | 10 | 16 | 0.227 | 0.263 | 0.86 | 3.277 / 0.819 | 11.4 | 1.28 | 0 / 0 | 234 |
 
 Append syncs use measured counts when present; legacy unbatched controls use their one-sync-per-record count. CAS commits exclude configuration, migration, deletion, and uncertain outcomes. Sequential owner occupancy includes I/O; concurrent owner occupancy counts only synchronous transitions, so those percentages have different meanings. Result wait ends at submission; concurrent actor queueing is included in result application.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

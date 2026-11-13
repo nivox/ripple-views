@@ -109,8 +109,10 @@ cross-record transaction guarantee. See [concurrency.md](concurrency.md).
   independently of free workers, then assign tasks atomically. Sequential,
   checkpointed and explicit direct-admission controls admit when a slot is free.
 - Each round processes one page per still-unfinished input and submits the ready
-  results together. Deferred outputs are retained; accepted nonfinal pages alone
-  permit another resolver callback. Fixture lookup/assembly cost is measured
+  results together using [submission receipts](worker-protocol.md). The coordinator
+  retains deferred answers; workers retry receipt IDs and advance only on explicit
+  completion/continuation acknowledgements. Resume cursors arrive in assignments.
+  Fixture lookup/assembly cost is measured
   separately; zero simulated delay is not literally zero CPU instructions.
 
 The sequential profile serializes owner operations through one Tokio mutex.

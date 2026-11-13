@@ -3,8 +3,9 @@ use super::*;
 use crate::{
     batching::{BatchedJournal, BatchedStore},
     concurrent::{ConcurrentCoordinator, ConcurrentOptions, CoordinatorHandle},
-    engine::{ApplyResult, TaskResult},
+    engine::TaskResult,
     ready::{ReadyQueueOptions, ReadyQueueSnapshot},
+    worker::{Assignment, InputAck, SubmissionStatus, WorkOffer, WorkRequest, WorkerResults},
 };
 use std::sync::atomic::AtomicU64;
 
@@ -76,10 +77,18 @@ enum Control {
     Sequential(Arc<Mutex<Engine>>),
     Concurrent(CoordinatorHandle),
 }
-struct View {
-    batches: Vec<TaskBatch>,
-    live: BTreeSet<String>,
-    cursors: BTreeMap<String, Option<String>>,
+struct LocalResults(Arc<Mutex<Engine>>);
+#[async_trait]
+impl WorkerResults for LocalResults {
+    async fn submit_results(&self, id: &str, inputs: Vec<TaskResult>) -> Result<SubmissionStatus> {
+        self.0.lock().await.submit_worker_results(id, &inputs).await
+    }
+    async fn retry_submission(&self, id: &str) -> Result<SubmissionStatus> {
+        self.0.lock().await.retry_worker_submission(id).await
+    }
+    async fn acknowledge_submission(&self, id: &str) -> Result<()> {
+        self.0.lock().await.acknowledge_submission(id)
+    }
 }
 impl Control {
     async fn ingest(&self, change: Change, stats: &BatchStats) -> Result<()> {
@@ -100,67 +109,22 @@ impl Control {
         stats.ingested.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
-    async fn schedule(&self, options: &BatchRunOptions, slots: usize) -> Result<Vec<TaskBatch>> {
+    async fn schedule(&self, options: &BatchRunOptions, slots: usize) -> Result<WorkOffer> {
+        let request = WorkRequest::Batches {
+            now: 100,
+            limit: slots,
+            max_inputs: options.max_inputs_per_task,
+            max_bytes: options.max_task_bytes,
+        };
         match self {
-            Self::Sequential(engine) => {
-                engine
-                    .lock()
-                    .await
-                    .schedule_batches(
-                        100,
-                        slots,
-                        options.max_inputs_per_task,
-                        options.max_task_bytes,
-                    )
-                    .await
-            }
-            Self::Concurrent(handle) => {
-                handle
-                    .schedule_batches(
-                        100,
-                        slots,
-                        options.max_inputs_per_task,
-                        options.max_task_bytes,
-                    )
-                    .await
-            }
+            Self::Sequential(engine) => engine.lock().await.request_work(request).await,
+            Self::Concurrent(handle) => handle.worker().request_work(request).await,
         }
     }
-    async fn view(&self) -> Result<View> {
+    fn results(&self) -> Arc<dyn WorkerResults> {
         match self {
-            Self::Sequential(engine) => {
-                let engine = engine.lock().await;
-                let tasks = engine.tasks();
-                Ok(View {
-                    batches: engine.batches(),
-                    live: engine.executions.keys().cloned().collect(),
-                    cursors: tasks
-                        .iter()
-                        .map(|t| (t.id.clone(), engine.continuation(&t.id)))
-                        .collect(),
-                })
-            }
-            Self::Concurrent(handle) => {
-                let snapshot = handle.snapshot().await?;
-                if snapshot.poisoned {
-                    return Err(Error::Backend("coordinator requires reopen".into()));
-                }
-                Ok(View {
-                    batches: snapshot.batches,
-                    live: snapshot.active_task_ids,
-                    cursors: snapshot
-                        .tasks
-                        .into_iter()
-                        .map(|t| (t.task.id, t.continuation))
-                        .collect(),
-                })
-            }
-        }
-    }
-    async fn apply(&self, inputs: Vec<TaskResult>) -> Result<Vec<ApplyResult>> {
-        match self {
-            Self::Sequential(engine) => engine.lock().await.apply_results(&inputs).await,
-            Self::Concurrent(handle) => handle.apply_results(inputs).await,
+            Self::Sequential(engine) => Arc::new(LocalResults(engine.clone())),
+            Self::Concurrent(handle) => Arc::new(handle.worker()),
         }
     }
     async fn idle(&self) -> Result<bool> {
@@ -408,12 +372,12 @@ impl BatchScenarioRunner {
             notifications.borrow_and_update();
             while jobs.len() < BATCH_WORKERS {
                 let started = Instant::now();
-                let batch = handle.take_ready().await?;
+                let batch = handle.worker().take_ready().await?;
                 report.dispatch_seconds += started.elapsed().as_secs_f64();
                 let Some(batch) = batch else {
                     break;
                 };
-                let control = self.control.clone();
+                let control = self.control.results();
                 let workers = self.workers.clone();
                 let stats = stats.clone();
                 let steps = options.max_steps;
@@ -494,22 +458,21 @@ impl BatchScenarioRunner {
                     .await?;
                 report.admission_seconds += start.elapsed().as_secs_f64();
                 report.creation_calls += 1;
-                report.admitted_batches += created.len();
-                report.admitted_inputs += created.iter().map(|b| b.inputs.len()).sum::<usize>();
-                for batch in created {
+                report.admitted_batches += created.admitted_tasks;
+                report.admitted_inputs += created.admitted_inputs;
+                for batch in &created.assignments {
                     report.max_batch_inputs = report.max_batch_inputs.max(batch.inputs.len());
                     *report
                         .batch_input_histogram
                         .entry(batch.inputs.len())
                         .or_default() += 1;
                 }
-                let view = self.control.view().await?;
-                for batch in view.batches {
+                for batch in created.assignments {
                     if jobs.len() >= BATCH_WORKERS {
                         break;
                     }
                     if assigned.insert(batch.id.clone()) {
-                        let control = self.control.clone();
+                        let control = self.control.results();
                         let workers = self.workers.clone();
                         let stats = stats.clone();
                         let steps = options.max_steps;
@@ -615,8 +578,8 @@ async fn feed(
 }
 
 async fn execute(
-    batch: TaskBatch,
-    control: Control,
+    batch: Assignment,
+    control: Arc<dyn WorkerResults>,
     workers: Arc<FixtureWorkers>,
     stats: Arc<BatchStats>,
     max_steps: usize,
@@ -630,40 +593,38 @@ async fn execute(
         }
     }
     let _slot = Slot(stats.clone());
-    let order: Vec<_> = batch.inputs.iter().map(|input| input.id.clone()).collect();
+    let order: Vec<_> = batch
+        .inputs
+        .iter()
+        .map(|input| input.task.id.clone())
+        .collect();
     let mut remaining: BTreeMap<_, _> = batch
         .inputs
         .into_iter()
-        .map(|input| (input.id.clone(), input))
+        .map(|input| (input.task.id.clone(), input))
         .collect();
-    let mut pending = BTreeMap::<String, TaskResult>::new();
+    let mut pending = VecDeque::<(String, BTreeSet<String>)>::new();
     let mut completed = 0;
     for _ in 0..max_steps {
-        let view = control.view().await?;
-        // An explicit reconciliation pass may settle an already attempted result.
-        let retired: Vec<_> = pending
-            .keys()
-            .filter(|id| !view.live.contains(*id))
-            .cloned()
+        let waiting: BTreeSet<_> = pending
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().cloned())
             .collect();
-        for id in retired {
-            pending.remove(&id);
-            remaining.remove(&id);
-            completed += 1;
-        }
+        let mut results = Vec::new();
         for id in &order {
-            let Some(input) = remaining.get(id) else {
+            let Some(assigned) = remaining.get(id) else {
                 continue;
             };
-            if pending.contains_key(id) {
+            if waiting.contains(id) {
                 continue;
             }
+            let input = &assigned.task;
             let count = stats.entities.active.fetch_add(1, Ordering::SeqCst) + 1;
             stats.entities.peak.fetch_max(count, Ordering::SeqCst);
             let start = Instant::now();
             let result = match input.kind {
                 WorkKind::Resolve { .. } => workers
-                    .resolve(input, view.cursors.get(id).and_then(|c| c.as_deref()))
+                    .resolve(input, assigned.continuation.as_deref())
                     .await
                     .map(|page| TaskResult::Resolution {
                         task_id: id.clone(),
@@ -683,31 +644,38 @@ async fn execute(
                 .callbacks
                 .fetch_add(nanos(start.elapsed()), Ordering::Relaxed);
             stats.entities.active.fetch_sub(1, Ordering::SeqCst);
-            pending.insert(id.clone(), result?);
+            results.push(result?);
         }
-        if pending.is_empty() {
-            return Ok(completed);
+        if !results.is_empty() {
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut waiting = results.iter().map(|r| r.id().to_string()).collect();
+            let start = Instant::now();
+            stats.apply_calls.fetch_add(1, Ordering::Relaxed);
+            let status = control.submit_results(&id, results).await?;
+            stats
+                .apply
+                .fetch_add(nanos(start.elapsed()), Ordering::Relaxed);
+            completed += accept_acknowledgements(&status, &mut waiting, &mut remaining)?;
+            if status.is_complete() {
+                control.acknowledge_submission(&id).await?;
+            } else {
+                pending.push_back((id, waiting));
+            }
         }
-        let inputs: Vec<_> = pending.values().cloned().collect();
-        let start = Instant::now();
-        stats.apply_calls.fetch_add(1, Ordering::Relaxed);
-        let outcomes = control.apply(inputs.clone()).await?;
-        stats
-            .apply
-            .fetch_add(nanos(start.elapsed()), Ordering::Relaxed);
-        if outcomes.len() != inputs.len() {
-            return Err(Error::Backend("incomplete batch outcomes".into()));
-        }
-        for (input, outcome) in inputs.into_iter().zip(outcomes) {
-            match outcome {
-                ApplyResult::Applied { finished } => {
-                    pending.remove(input.id());
-                    if finished {
-                        remaining.remove(input.id());
-                        completed += 1;
-                    }
-                }
-                ApplyResult::Deferred { .. } => {}
+        let retries = pending.len();
+        for _ in 0..retries {
+            let (id, mut waiting) = pending.pop_front().expect("pending receipt");
+            let start = Instant::now();
+            stats.apply_calls.fetch_add(1, Ordering::Relaxed);
+            let status = control.retry_submission(&id).await?;
+            stats
+                .apply
+                .fetch_add(nanos(start.elapsed()), Ordering::Relaxed);
+            completed += accept_acknowledgements(&status, &mut waiting, &mut remaining)?;
+            if status.is_complete() {
+                control.acknowledge_submission(&id).await?;
+            } else {
+                pending.push_back((id, waiting));
             }
         }
         if remaining.is_empty() {
@@ -716,4 +684,36 @@ async fn execute(
         tokio::task::yield_now().await;
     }
     Err(Error::Backend("batch result retry budget exhausted".into()))
+}
+
+fn accept_acknowledgements(
+    status: &SubmissionStatus,
+    waiting: &mut BTreeSet<String>,
+    remaining: &mut BTreeMap<String, crate::worker::AssignedInput>,
+) -> Result<usize> {
+    let mut completed = 0;
+    for acknowledgement in &status.inputs {
+        if acknowledgement.state == InputAck::Pending || !waiting.remove(&acknowledgement.input_id)
+        {
+            continue;
+        }
+        match &acknowledgement.state {
+            InputAck::Complete => {
+                remaining.remove(&acknowledgement.input_id).ok_or_else(|| {
+                    Error::Invalid("completion for unassigned worker input".into())
+                })?;
+                completed += 1;
+            }
+            InputAck::Continue { continuation } => {
+                let input = remaining
+                    .get_mut(&acknowledgement.input_id)
+                    .ok_or_else(|| {
+                        Error::Invalid("continuation for unassigned worker input".into())
+                    })?;
+                input.continuation = Some(continuation.clone());
+            }
+            InputAck::Pending => unreachable!(),
+        }
+    }
+    Ok(completed)
 }

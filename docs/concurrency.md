@@ -166,9 +166,10 @@ deferred outputs share the worker invocation cap. A task's next resolver page
 cannot start until its previous page settles.
 
 `reconcile()` retries unreserved completed inputs. A deferred result can
-be settled by that explicit pass; direct callers should check the live-ID
-snapshot before retrying a previously deferred input. Arbitrary unknown IDs
-remain errors. `is_idle()` observes no live tasks, active operations, pending
+be settled by that explicit pass. Worker clients retry the accepted submission
+ID and receive an explicit completion response from the bounded
+[receipt registry](worker-protocol.md), without a live-ID snapshot. Arbitrary
+unknown IDs remain errors. `is_idle()` observes no live tasks, active operations, pending
 mailbox requests, or pending durable demand; it is not a barrier against later
 producers. Shutdown drains accepted operations, not all unscheduled demand.
 

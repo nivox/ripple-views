@@ -39,6 +39,12 @@ the caller owns the assignment; cancelling that caller later does not unassign
 it. Assigned tasks remain visible in snapshots for an in-process supervisor.
 There are no remote claims, leases or automatic lost-worker reassignment.
 
+`CoordinatorHandle::worker()` provides a restricted worker connection whose
+`take_ready()` returns an [assignment](worker-protocol.md) with frozen inputs and
+initial cursors. Workers submit results through bounded receipt APIs and advance
+from explicit completion/continuation responses. They do not inspect ready-queue
+or live-ID snapshots; snapshots are for supervision and diagnostics.
+
 ## Refill and limits
 
 One exclusive background admission job fills toward the target. Above the low
@@ -171,7 +177,69 @@ drain queue snapshots so cumulative counters are not confused with measured
 arrival-only work. Saved benchmark artifacts predate this architecture; no speedup
 or capacity improvement is claimed without new measurements.
 
+### Optional discovery diagnostics
+
+`observations::enable(stride)` installs process-wide diagnostics for one run per
+process; production defaults leave them disabled. It does not alter admission,
+wakes, cursor advancement or queue sizing. The sustained harness enables them
+with `RIPPLE_LOAD_OBSERVATIONS=1`, default stride 128, and snapshots counters
+before arrivals, at arrival stop, after drain and after reopen. Subtract the
+appropriate boundary counters/histograms; bootstrap and drain are separate.
+
+Admission scans carry refill IDs, cursor bounds, returned rows and monotonic
+spans; idle checks are counted separately. Discovery and validation work-slot
+partitions are `slots = ineligible + occupied + candidates`. Validation replaces
+provisional candidates; stale/missing counts describe that replacement stage,
+not an additional disjoint outcome of the discovery partition. Planned inputs,
+installed inputs, cancelled preparation and remaining packing candidates have
+separate units. A productive scan/refill installs inputs; a filtered scan/refill
+returns rows but installs none. A wrap's empty first scan remains an empty scan
+even when its second scan produces inputs. Failed installation/errors must also
+be inspected before interpreting productivity.
+
+Wake counters describe calls at their origin, including completion, pull and
+invalidation calls. `wake_already_pending` counts calls while the request flag
+was already set; those calls still advance the existing generation and are not
+evidence of redundant refills. Suppressed calls above the watermark are counted
+separately. Sampled refill-start reason sets collect observed causes since the
+previous start, including suppressed calls; they are not exclusive causal
+classifications. Productive continuation, sparse retry, watermark crossings and
+wakes during discovery have separate counters. The existing request flag already
+merges multiple calls before the next admission starts.
+
+Entity/work-slot revisits use a deterministic bounded sample and distinguish
+the same lifetime/revision/latest-demand signature from new demand. They do not
+retain an unbounded history or claim globally oldest eligible-demand visibility.
+Log2 duration histograms cover scans, refills, revisits, wraps, writer queueing
+and native commits. Sampled entity/input IDs connect discovery, validation,
+installation, assignment attempts and publication. Writer batch IDs link logical
+ingestion/result operations to native transaction/commit spans and distinguish
+queue/backpressure, executor, connection-mutex and operation intervals. Spans
+overlap; commit time is contained in operation time, and waits are not CPU time.
+
+Diagnostics retain at most 8192 events and 8 MiB of encoded JSON between exports, plus 512 visit
+entries. Event eviction/oversize drops and visit-history evictions are explicit.
+The harness exports outside the actor once per second and after drain. All
+commits at least 50 ms and publications at least 200 ms retain diagnostic events;
+other detailed events are sampled. Missing upstream version/dependency links
+still limit tail attribution, even without buffer drops. See the
+[experiment report](benchmarks/discovery-productivity/report.md) for overhead,
+measurement scope and decisions.
+
 ## Further optimization: adaptive sizing (not implemented)
+
+Occupied-slot caching and targeted reconsideration are also **unimplemented
+investigation options**. The [refill timing report](benchmarks/discovery-productivity/refill-time.md)
+measured 46.14 elapsed seconds in refills that installed nothing, mostly examining
+occupied work. This is elapsed time including I/O waits, not avoidable CPU time.
+A bounded occupied-slot memo would track existing live ownership; a positive
+candidate cache would additionally change policy visibility. The latter must
+not let hot projects suppress discovery of uncached projects. Round robin needs
+bounded discovery progress across projects/types, and cache misses must not be
+treated as proof of no demand. New lifetime/revision/eligibility changes and
+assignment settlement require reconsideration and authoritative validation.
+No candidate cache, event-driven scan suppression, new project index or fairness
+guarantee has been adopted. Current rotating scans and sparse repair remain.
 
 The current target is fixed. A future controller could adjust the waiting-task
 target to amortize admission across different worker counts and task costs.

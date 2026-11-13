@@ -398,7 +398,10 @@ impl SqliteStore {
         let timings = self.timings.clone();
         let enabled = timings.enabled.load(Ordering::Relaxed);
         let submitted = Instant::now();
+        let context = crate::observations::context();
+        let lane_name = ["write", "point-read", "scan"][lane as usize];
         tokio::task::spawn_blocking(move || {
+            let executor_started=Instant::now();
             let lane = &timings.lanes[lane as usize];
             if enabled {
                 timings.executor_wait.record_elapsed(submitted, false);
@@ -409,6 +412,7 @@ impl SqliteStore {
             let mut guard = connection
                 .lock()
                 .map_err(|_| Error::Backend("SQLite connection mutex poisoned".into()))?;
+            let lock_acquired=Instant::now();
             if let Some(timer) = &mut lock_timer {
                 timer.failed = false;
             }
@@ -428,6 +432,13 @@ impl SqliteStore {
                 ));
             }
             let result = operation(&mut guard);
+            if let Some(o) = crate::observations::active() {
+                let duration=lock_acquired.elapsed().as_nanos();
+                o.event("sqlite_operation",context.sampled || o.sampled(context.write_batch.max(context.refill).max(context.operation)) || duration>=50_000_000,||serde_json::json!({
+                    "context":context,"lane":lane_name,
+                    "submitted_ns":o.at(submitted),"executor_started_ns":o.at(executor_started),"lock_acquired_ns":o.at(lock_acquired),
+                    "end_ns":o.now(),"failed":result.is_err()}));
+            }
             if let Some(timer) = &mut lane_operation_timer {
                 timer.failed = result.is_err();
             }
@@ -570,8 +581,10 @@ impl CoordinationStore for SqliteStore {
         }
         let counters = self.write_counters.clone();
         let timings = self.timings.clone();
+        let context = crate::observations::context();
         let result = self
             .with_connection(move |connection| {
+                let transaction_start = crate::observations::active().map_or(0,|o|o.now());
                 let transaction =
                     connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let mut outcomes = Vec::with_capacity(prepared.len());
@@ -601,7 +614,16 @@ impl CoordinationStore for SqliteStore {
                     .enabled
                     .load(Ordering::Relaxed)
                     .then(|| timings.batch_commit.measure(1));
+                let commit_start = crate::observations::active().map_or(0,|o|o.now());
                 let commit = transaction.commit();
+                if let Some(o) = crate::observations::active() {
+                    let end=o.now();
+                    o.span("native_commit_ns",end-commit_start);
+                    if end-commit_start>=crate::observations::COMMIT_THRESHOLD_NS {o.count("slow_commits",1);}
+                    o.event("sqlite_commit",context.sampled || o.sampled(context.write_batch)||end-commit_start>=crate::observations::COMMIT_THRESHOLD_NS,||serde_json::json!({
+                        "context":context,"lane":"write","transaction_start_ns":transaction_start,
+                        "commit_start_ns":commit_start,"end_ns":end,"items":outcomes.len(),"applied":applied,"failed":commit.is_err()}));
+                }
                 if let Some(timer) = &mut timer {
                     timer.failed = commit.is_err();
                 }

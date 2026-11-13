@@ -78,7 +78,7 @@ Each row contains 15,000 observations. Values are milliseconds.
   to the bounded candidate window.
 - File-backed SQLite WAL/FULL plus synchronized local journal on ext4; source
   and published view versions remain in RAM. Intel N100, NixOS x86_64 Linux;
-  [environment details](results-150-300/environment.txt).
+  environment details (historical artifact removed).
 - A release executable ran the policies sequentially, round robin first. No
   builds or tests ran alongside either measured run. Both used fresh backends
   and bootstrapped before their measurement interval. Tail drain was 0.321 s
@@ -87,7 +87,7 @@ Each row contains 15,000 observations. Values are milliseconds.
   changes arriving between publications, bootstrap exclusion, and exact
   percentile calculation. Both policy modes passed a short smoke run before
   the measured runs.
-- Independent [jq verification](verify.jq) recomputed overall/per-source
+- Independent jq verification (historical artifact removed) recomputed overall/per-source
   statistics from raw observations, matched summaries, and verified that every
   ordinal 0–44,999 occurs exactly once. Source checksums remained unchanged
   throughout both runs.
@@ -100,35 +100,36 @@ used identical instrumentation, without an uninstrumented control.
 
 ## Artifacts and reproduction
 
-- Round robin: [summary](results-150-300/round-robin/summary.json),
-  [compressed raw latencies](results-150-300/round-robin/publication-latencies.jsonl.gz),
-  [compressed per-second samples](results-150-300/round-robin/samples.jsonl.gz),
-  [independent verification](results-150-300/round-robin/verification.json).
-- Max latency: [summary](results-150-300/max-latency/summary.json),
-  [compressed raw latencies](results-150-300/max-latency/publication-latencies.jsonl.gz),
-  [compressed per-second samples](results-150-300/max-latency/samples.jsonl.gz),
-  [independent verification](results-150-300/max-latency/verification.json).
-- [Source checksums](results-150-300/sources.sha256),
-  [release executable checksum](results-150-300/executable.sha256).
+- Round robin: summary (historical artifact removed),
+  compressed raw latencies (historical artifact removed),
+  compressed per-second samples (historical artifact removed),
+  independent verification (historical artifact removed).
+- Max latency: summary (historical artifact removed),
+  compressed raw latencies (historical artifact removed),
+  compressed per-second samples (historical artifact removed),
+  independent verification (historical artifact removed).
+- Source checksums (historical artifact removed),
+  release executable checksum (historical artifact removed).
 
 Raw JSONL is retained as deterministic gzip archives. Runtime databases/journals
 and duplicate stdout summaries are discarded; summaries and independent
 verification records remain. Fresh runs produce uncompressed JSONL and ignored
 runtime assets. To verify a saved archive, pipe `gzip -dc` into the verifier:
 
-```sh
-nix develop --command bash -c 'gzip -dc docs/benchmarks/sustained-mixed/policy-comparison/results-150-300/round-robin/publication-latencies.jsonl.gz | jq -s --slurpfile summary docs/benchmarks/sustained-mixed/policy-comparison/results-150-300/round-robin/summary.json -f docs/benchmarks/sustained-mixed/policy-comparison/verify.jq'
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 Run from the repository root, using a fresh artifact root:
 
-```sh
-nix develop --command cargo build --release --example sustained
-nix develop --command bash docs/benchmarks/sustained-mixed/policy-comparison/run.sh /tmp/ripple-policy-new 150 300
-nix develop --command jq -s --slurpfile summary /tmp/ripple-policy-new/round-robin/summary.json -f docs/benchmarks/sustained-mixed/policy-comparison/verify.jq /tmp/ripple-policy-new/round-robin/publication-latencies.jsonl
-nix develop --command jq -s --slurpfile summary /tmp/ripple-policy-new/max-latency/summary.json -f docs/benchmarks/sustained-mixed/policy-comparison/verify.jq /tmp/ripple-policy-new/max-latency/publication-latencies.jsonl
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 For a single stage, the sustained runner accepts `RIPPLE_LOAD_POLICY=round-robin`
 or `max-latency`. `run-stage.sh` accepts that policy as its optional fourth
-argument. The saved earlier first-fit experiment artifacts are unchanged.
+argument. The earlier first-fit report tables are unchanged; raw artifacts were removed.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

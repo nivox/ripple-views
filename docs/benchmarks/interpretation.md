@@ -10,7 +10,7 @@ Additional workers chiefly increase the time completed results wait for the
 coordinator. The memory comparison continues to benefit from concurrency until
 its own coordinator starts approaching saturation.
 
-![Throughput, result queueing, and coordinator occupancy](coordination-explained.svg)
+
 
 This chart uses the recorded 64-product workload: 64 incoming Price changes,
 256 engine tasks, and 128 output documents. Each change creates a Price refresh,
@@ -117,9 +117,14 @@ has a different relationship between those rates.
 The SVG is a standalone, scalable artifact generated with Plotters from the
 recorded JSONL. The plotting example reproduces this specific 64-product report.
 
-```sh
-nix develop --command cargo run --example plot_benchmark -- docs/benchmarks/coordination-concurrency.jsonl docs/benchmarks/coordination-zero-delay.jsonl docs/benchmarks/coordination-explained.svg
-```
+Historical reproduction commands using removed experiment artifacts were retired.
 
-See the [raw sweep](coordination-concurrency.jsonl), [raw control](coordination-zero-delay.jsonl),
+
+See the raw sweep (historical artifact removed), raw control (historical artifact removed),
 [numeric comparison](coordination-concurrency.md), and [validation record](../validation.md).
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

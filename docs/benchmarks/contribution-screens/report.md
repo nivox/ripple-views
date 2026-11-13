@@ -150,3 +150,9 @@ logs, source snapshots and generated summaries were removed at user request.
 Reusable harnesses and verifiers remain available. Historical timings describe
 the measured implementation and are not automatically reproducible on the
 consolidated storage design.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

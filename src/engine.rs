@@ -1,6 +1,7 @@
 //! Serialized single-partition owner. Mutating calls require `&mut self` so a
 //! caller can place the engine behind one Tokio mutex or drive it as an actor.
 use crate::SchedulingPolicy;
+use crate::observations::{self, Admission, add};
 use crate::scheduling::{Candidates, Scheduler};
 use crate::source_tracking::{SourceTracker, SourceWatch};
 use crate::{
@@ -20,7 +21,7 @@ const MAX_METADATA_BYTES: usize = 1024 * 1024;
 const MUTATION_ATTEMPTS: usize = 3;
 
 /// Worker results remain reusable until this coordinator durably accepts them.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TaskResult {
     Resolution {
         task_id: String,
@@ -117,6 +118,9 @@ pub struct Engine {
     pub(crate) fence: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) source_tracker: Option<Arc<SourceTracker>>,
     pub(crate) source_watches: BTreeMap<EntityRef, SourceWatch>,
+    pub(crate) admission_observation: Option<Admission>,
+    pub(crate) worker_claims: BTreeSet<String>,
+    pub(crate) worker_submissions: BTreeMap<String, crate::worker::Submission>,
 }
 
 impl Engine {
@@ -132,12 +136,15 @@ impl Engine {
             fence: self.fence.clone(),
             source_tracker: self.source_tracker.clone(),
             source_watches: BTreeMap::new(),
+            admission_observation: None,
+            worker_claims: self.worker_claims.clone(),
+            worker_submissions: BTreeMap::new(),
         }
     }
 
     pub(crate) async fn pending_exists(&self) -> Result<bool> {
         self.ready()?;
-        Ok(!self.store.scan_pending(None, 1).await?.is_empty())
+        Ok(!self.observed_scan(None, 1, "idle", None).await?.is_empty())
     }
 
     /// Open ephemeral execution. The retained journal argument is unused;
@@ -231,6 +238,9 @@ impl Engine {
             fence: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             source_tracker: None,
             source_watches: BTreeMap::new(),
+            admission_observation: None,
+            worker_claims: BTreeSet::new(),
+            worker_submissions: BTreeMap::new(),
         };
         if engine.journal.is_none() {
             return Ok(engine);
@@ -465,16 +475,83 @@ impl Engine {
         Ok(tasks)
     }
 
-    async fn discover_candidates(&mut self, now: Timestamp) -> Result<Vec<Task>> {
+    async fn observed_scan(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+        purpose: &'static str,
+        mut report: Option<&mut Admission>,
+    ) -> Result<Vec<EntityState>> {
+        let started = observations::active().map(|o| o.now());
+        let result = self.store.scan_pending(after, limit).await;
+        if let Some(o) = observations::active() {
+            let rows = result.as_ref().map_or(0, Vec::len);
+            let duration = o.now() - started.unwrap();
+            o.count(
+                if purpose == "admission" {
+                    "admission_scan_calls"
+                } else {
+                    "idle_scan_calls"
+                },
+                1,
+            );
+            o.count(
+                if purpose == "admission" {
+                    "admission_scan_rows"
+                } else {
+                    "idle_scan_rows"
+                },
+                rows as u64,
+            );
+            o.count(
+                if rows == 0 {
+                    "empty_scan_calls"
+                } else {
+                    "nonempty_scan_calls"
+                },
+                1,
+            );
+            o.span("scan_ns", duration);
+            let scan = serde_json::json!({"context":observations::context(),"purpose":purpose,
+                "start_ns":started,"end_ns":o.now(),"rows":rows,"after":after,
+                "last_returned":result.as_ref().ok().and_then(|r|r.last()).map(|r|r.entity.key()),
+                "failed":result.is_err()});
+            if let Some(report) = &mut report {
+                report.scans.push(scan.clone());
+            }
+            o.event(
+                "scan",
+                o.sampled(observations::context().refill) || duration >= 200_000_000,
+                || scan,
+            );
+        }
+        result
+    }
+
+    async fn discover_candidates(
+        &mut self,
+        now: Timestamp,
+        report: &mut Option<Admission>,
+    ) -> Result<Vec<Task>> {
         self.ready()?;
         let capacity = MAX_ACTIVE_TASKS;
         let mut states = self
-            .store
-            .scan_pending(self.discovery_cursor.as_deref(), DISCOVERY_WINDOW)
+            .observed_scan(
+                self.discovery_cursor.as_deref(),
+                DISCOVERY_WINDOW,
+                "admission",
+                report.as_mut(),
+            )
             .await?;
         if states.is_empty() && self.discovery_cursor.is_some() {
             self.discovery_cursor = None;
-            states = self.store.scan_pending(None, DISCOVERY_WINDOW).await?;
+            add(report, "cursor_wraps", 1);
+            if let Some(o) = observations::active() {
+                o.cursor_wrap();
+            }
+            states = self
+                .observed_scan(None, DISCOVERY_WINDOW, "admission", report.as_mut())
+                .await?;
         }
         if states.is_empty() {
             self.discovery_cursor = None;
@@ -482,9 +559,16 @@ impl Engine {
         }
         let mut tasks = Vec::new();
         for candidate in states {
-            let discovered = self.candidates_from_state(&candidate, now)?;
+            add(report, "discovery_processed_rows", 1);
+            let discovered = self.candidates_from_state(&candidate, now, report, false)?;
+            add(
+                report,
+                "discovery_candidate_cap_excluded",
+                discovered.len().saturating_sub(capacity - tasks.len()),
+            );
             tasks.extend(discovered.into_iter().take(capacity - tasks.len()));
             self.discovery_cursor = Some(candidate.entity.key());
+            add(report, "cursor_advances", 1);
             if tasks.len() == capacity {
                 break;
             }
@@ -494,7 +578,13 @@ impl Engine {
 
     // Discovery values are provisional hints. Only selected entities are read
     // authoritatively before their inputs become live execution responsibilities.
-    fn candidates_from_state(&self, state: &EntityState, now: Timestamp) -> Result<Vec<Task>> {
+    fn candidates_from_state(
+        &self,
+        state: &EntityState,
+        now: Timestamp,
+        report: &mut Option<Admission>,
+        validation: bool,
+    ) -> Result<Vec<Task>> {
         let project = self.project(&state.entity)?;
         let mut kinds = Vec::new();
         for rule in &self.configuration.rules {
@@ -502,6 +592,15 @@ impl Engine {
                 continue;
             };
             if let Some(bounds) = demand.bounds {
+                add(
+                    report,
+                    if validation {
+                        "validation_slots"
+                    } else {
+                        "discovery_slots"
+                    },
+                    1,
+                );
                 kinds.push((
                     bounds.earliest,
                     bounds,
@@ -518,6 +617,15 @@ impl Engine {
                 continue;
             };
             if let Some(bounds) = demand.bounds {
+                add(
+                    report,
+                    if validation {
+                        "validation_slots"
+                    } else {
+                        "discovery_slots"
+                    },
+                    1,
+                );
                 let eligible_at = bounds
                     .latest
                     .saturating_add(subscription.view.stability_period)
@@ -534,15 +642,47 @@ impl Engine {
                             subscription: subscription.clone(),
                         },
                     ));
+                } else {
+                    add(
+                        report,
+                        if validation {
+                            "validation_ineligible"
+                        } else {
+                            "discovery_ineligible"
+                        },
+                        1,
+                    );
                 }
             }
         }
         kinds.sort_by_key(|(eligible_at, _, _)| *eligible_at);
         let mut tasks = Vec::new();
         for (eligible_at, bounds, kind) in kinds {
-            if self.slot_in_flight(&state.entity, &state.version.lifetime, &kind) {
+            let occupied = self.slot_in_flight(&state.entity, &state.version.lifetime, &kind);
+            if !validation && let Some(o) = observations::active() {
+                o.visit(state, &kind, bounds.latest, occupied);
+            }
+            if occupied {
+                add(
+                    report,
+                    if validation {
+                        "validation_occupied"
+                    } else {
+                        "discovery_occupied"
+                    },
+                    1,
+                );
                 continue;
             }
+            add(
+                report,
+                if validation {
+                    "validation_candidates"
+                } else {
+                    "discovery_candidates"
+                },
+                1,
+            );
             let task = Task {
                 id: Uuid::new_v4().to_string(),
                 entity: state.entity.clone(),
@@ -553,6 +693,16 @@ impl Engine {
                 created_at: now,
                 eligible_at,
             };
+            if let Some(o) = observations::active() {
+                o.task(
+                    if validation {
+                        "validated"
+                    } else {
+                        "discovered"
+                    },
+                    &task,
+                );
+            }
             tasks.push(task);
             if tasks.len() == MAX_ACTIVE_TASKS {
                 break;
@@ -657,16 +807,49 @@ impl Engine {
         max_batches: usize,
         max_inputs: usize,
         max_bytes: usize,
+        total_bytes: usize,
+    ) -> Result<Vec<(TaskBatch, Scheduler)>> {
+        let mut report = observations::active().map(|_| Admission {
+            limit: "candidates_exhausted",
+            ..Default::default()
+        });
+        let result = self
+            .plan_admission_observed(
+                now,
+                max_batches,
+                max_inputs,
+                max_bytes,
+                total_bytes,
+                &mut report,
+            )
+            .await;
+        if let Some(report) = &report {
+            report.publish();
+        }
+        self.admission_observation = report;
+        result
+    }
+
+    async fn plan_admission_observed(
+        &mut self,
+        now: Timestamp,
+        max_batches: usize,
+        max_inputs: usize,
+        max_bytes: usize,
         mut total_bytes: usize,
+        report: &mut Option<Admission>,
     ) -> Result<Vec<(TaskBatch, Scheduler)>> {
         let mut capacity = MAX_ACTIVE_TASKS.saturating_sub(self.executions.len());
         if capacity == 0 || max_batches == 0 {
+            if let Some(report) = report {
+                report.limit = "input_or_task_capacity";
+            }
             return Ok(Vec::new());
         }
         // Lookahead is independent of free input slots: a tight capacity limit
         // must not force selection of whichever class occurs first by row key.
         let mut candidates = Candidates::new();
-        for task in self.discover_candidates(now).await? {
+        for task in self.discover_candidates(now, report).await? {
             candidates
                 .entry(Scheduler::key(&task)?)
                 .or_default()
@@ -705,6 +888,14 @@ impl Engine {
                     break;
                 }
                 if next > total_bytes && next <= byte_limit {
+                    if let Some(report) = report {
+                        report.limit = "ready_bytes";
+                    }
+                    add(
+                        report,
+                        "packing_remaining_candidates",
+                        candidates.values().map(Vec::len).sum(),
+                    );
                     return Ok(plans);
                 }
                 provisional_count += 1;
@@ -729,12 +920,24 @@ impl Engine {
                             .or_insert_with(|| tracker.watch(entity));
                     }
                 }
+                add(report, "validation_entities", entities.len());
                 let records = self.read_selected(&entities).await?;
                 self.ready()?;
                 if records.len() != entities.len() {
                     return invalid("multi_get returned invalid result count");
                 }
                 let selected: BTreeSet<_> = entities.iter().cloned().collect();
+                let previous: Vec<_> = if report.is_some() {
+                    candidates
+                        .values()
+                        .flatten()
+                        .filter(|input| selected.contains(&input.entity))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                add(report, "validation_replaced_provisional", previous.len());
                 candidates.retain(|_, inputs| {
                     inputs.retain(|input| !selected.contains(&input.entity));
                     !inputs.is_empty()
@@ -746,7 +949,24 @@ impl Engine {
                         if record.entity != entity {
                             return invalid("multi_get returned an unrelated entity");
                         }
-                        for task in self.candidates_from_state(&record, now)? {
+                        let fresh = self.candidates_from_state(&record, now, report, true)?;
+                        add(
+                            report,
+                            "validation_stale_or_missing",
+                            previous
+                                .iter()
+                                .filter(|old| {
+                                    old.entity == entity
+                                        && !fresh.iter().any(|new| {
+                                            new.record_lifetime == old.record_lifetime
+                                                && new.kind == old.kind
+                                                && new.bounds == old.bounds
+                                                && new.metadata == old.metadata
+                                        })
+                                })
+                                .count(),
+                        );
+                        for task in fresh {
                             if count == MAX_ACTIVE_TASKS {
                                 break;
                             }
@@ -756,6 +976,13 @@ impl Engine {
                                 .push(task);
                             count += 1;
                         }
+                    } else {
+                        add(report, "validation_missing_entities", 1);
+                        add(
+                            report,
+                            "validation_stale_or_missing",
+                            previous.iter().filter(|old| old.entity == entity).count(),
+                        );
                     }
                 }
                 for inputs in candidates.values_mut() {
@@ -786,6 +1013,14 @@ impl Engine {
                 }
                 if next > total_bytes {
                     if take == 0 {
+                        if let Some(report) = report {
+                            report.limit = "ready_bytes";
+                        }
+                        add(
+                            report,
+                            "packing_remaining_candidates",
+                            candidates.values().map(Vec::len).sum(),
+                        );
                         return Ok(plans);
                     }
                     break;
@@ -794,6 +1029,8 @@ impl Engine {
                 take += 1;
             }
             batch.inputs.extend(inputs.drain(..take));
+            add(report, "planned_inputs", take);
+            add(report, "planned_tasks", 1);
             total_bytes -= bytes;
             capacity -= take;
             if inputs.is_empty() {
@@ -802,6 +1039,18 @@ impl Engine {
             scheduler.admitted(key);
             plans.push((batch, scheduler.clone()));
         }
+        add(
+            report,
+            "packing_remaining_candidates",
+            candidates.values().map(Vec::len).sum(),
+        );
+        if let Some(report) = report {
+            if capacity == 0 {
+                report.limit = "live_input_capacity";
+            } else if plans.len() == max_batches {
+                report.limit = "task_target";
+            }
+        }
         Ok(plans)
     }
 
@@ -809,6 +1058,10 @@ impl Engine {
         let mut pending = vec![entities];
         let mut records = Vec::with_capacity(entities.len());
         while let Some(keys) = pending.pop() {
+            if let Some(o) = observations::active() {
+                o.count("validation_read_calls", 1);
+                o.count("validation_read_items", keys.len() as u64);
+            }
             match self.store.multi_get(keys).await {
                 Err(Error::ReadBatchTooLarge) if keys.len() > 1 => {
                     let (left, right) = keys.split_at(keys.len() / 2);
@@ -1458,7 +1711,7 @@ impl Engine {
         if !self.executions.is_empty() {
             return Ok(false);
         }
-        Ok(self.store.scan_pending(None, 1).await?.is_empty())
+        Ok(self.observed_scan(None, 1, "idle", None).await?.is_empty())
     }
 
     async fn append(&mut self, event: JournalEvent) -> Result<()> {

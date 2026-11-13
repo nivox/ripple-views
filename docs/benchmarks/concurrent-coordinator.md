@@ -14,3 +14,9 @@ Medians across repetitions; wait p95 is the median of per-run histogram upper bo
 | 64 | 10 | concurrent-coordinator | concurrent | 8 | sqlite-memory+journal-memory | 16 | 2 | 0.263 | 974.8 | 11.4 | 10.954 | 0.107 | 0.819 | 1.162 | 15.87 |
 
 Sequential owner occupancy includes awaited I/O; concurrent occupancy excludes it. Concurrent result application includes actor queueing, and batch durations overlap. Rows from different revisions or operation budgets are never pooled.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

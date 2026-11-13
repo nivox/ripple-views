@@ -42,6 +42,12 @@ ephemeral or that the memory backend survives process loss.
 
 ## Ephemeral ordering and recovery
 
+Workers use the [assignment/result protocol](worker-protocol.md). Assignments
+include initial/resume cursors, and submission responses explicitly report
+pending, completed or next-page status. A restricted worker connection exposes
+no coordinator snapshot. The raw result APIs below remain coordinator-side
+primitives; worker retries use bounded coordinator-owned submission receipts.
+
 1. Commit entity demand before acknowledging ingestion.
 2. Select eligible compatible inputs and reserve their work slots in memory.
 3. A resolver durably merges every target in a page before advancing its cursor.
@@ -65,8 +71,10 @@ slot accounting; durable pending demand remains untouched. Clean sibling inputs
 retain their identities and order. Once assigned, an input is not cancelled by
 this mechanism and settles using the normal revision/coverage safeguards.
 
-If reconciliation fails, return `Deferred`, retain responsibility and the
-original worker answer, and retry or call `reconcile()`. The actor continues
+If reconciliation fails, the raw API returns `Deferred`. The worker protocol
+retains the original answer in the coordinator and returns `Pending`; the client
+retries its submission ID and receives an explicit final acknowledgement,
+including when another reconciliation pass settled the result. The actor continues
 accepted operations after caller cancellation. Process loss may discard that
 answer and repeat computation. Unknown/stale task IDs are rejected and never
 reconstruct work from a response. Remote worker claims, leases, incarnation

@@ -3,6 +3,7 @@
 //! Fixtures are deliberately strict: an omitted lookup or contributing source
 //! is an error, rather than successful absence. Custom workers implement the
 //! same resolver/materializer traits for real source and destination systems.
+use crate::worker::{AssignedInput, InputAck, WorkRequest};
 use crate::{
     journal::{FileJournal, MemoryJournal},
     storage::SqliteStore,
@@ -419,6 +420,7 @@ struct ReadyResult {
     input: crate::engine::TaskResult,
     finished_at: Instant,
     first_apply: Option<Instant>,
+    submission: Option<String>,
 }
 
 impl ReadyResult {
@@ -453,6 +455,7 @@ impl ReadyResult {
             input,
             finished_at: completion.finished_at,
             first_apply: None,
+            submission: None,
         })
     }
     fn task_id(&self) -> &str {
@@ -589,6 +592,7 @@ impl ScenarioRunner {
         // an explicit retry. Cancellation does not undo external publication.
         if result.is_err() {
             workers.shutdown().await;
+            self.engine.abandon_worker_session();
         }
         result
     }
@@ -611,27 +615,33 @@ impl ScenarioRunner {
         let mut timings = Timings::default();
         let stats = Arc::new(WorkerStats::default());
         let mut in_flight = BTreeSet::new();
+        let mut assigned = BTreeMap::<String, AssignedInput>::new();
         let mut task_times = BTreeMap::<String, TaskTiming>::new();
         let mut deferred = VecDeque::<ReadyResult>::new();
-        let mut last_deferred_reason = None;
+        let mut last_deferred_reason: Option<String> = None;
         for round in 0..options.max_steps {
             report.rounds = round + 1;
             let control_started = Instant::now();
-            let capacity = options
-                .max_admitted_tasks
-                .saturating_sub(self.engine.active_task_count());
+            let capacity = options.max_admitted_tasks.saturating_sub(assigned.len());
             if capacity > 0 {
                 let admission_started = Instant::now();
                 let tasks = self
                     .engine
-                    .schedule(now, capacity.min(options.admission_batch))
+                    .request_work(WorkRequest::Tasks {
+                        now,
+                        limit: capacity.min(options.admission_batch),
+                        max_live_inputs: options.max_admitted_tasks,
+                    })
                     .await?;
                 timings.admission.record(admission_started.elapsed());
-                report.tasks_created += tasks.len();
+                report.tasks_created += tasks.admitted_inputs;
+                report.peak_admitted_tasks = report.peak_admitted_tasks.max(tasks.live_inputs);
                 let observed_at = Instant::now();
-                for task in tasks {
+                for input in tasks.assignments.into_iter().flat_map(|a| a.inputs) {
+                    let id = input.task.id.clone();
+                    assigned.insert(id.clone(), input);
                     task_times.insert(
-                        task.id,
+                        id,
                         TaskTiming {
                             admitted: observed_at,
                             ready: observed_at,
@@ -639,18 +649,17 @@ impl ScenarioRunner {
                     );
                 }
             }
-            let mut tasks = self.engine.tasks();
-            report.peak_admitted_tasks = report
-                .peak_admitted_tasks
-                .max(self.engine.active_task_count());
+            let mut tasks: Vec<_> = assigned.values().cloned().collect();
             // Stable dispatch order makes concurrency sweeps reproducible despite
             // randomly generated execution identities.
             tasks.sort_by(|left, right| {
-                left.entity
-                    .cmp(&right.entity)
-                    .then_with(|| work_order(left).cmp(&work_order(right)))
+                left.task
+                    .entity
+                    .cmp(&right.task.entity)
+                    .then_with(|| work_order(&left.task).cmp(&work_order(&right.task)))
             });
-            for task in tasks {
+            for assignment in tasks {
+                let task = assignment.task;
                 if in_flight.len() >= options.parallelism {
                     break;
                 }
@@ -665,7 +674,7 @@ impl ScenarioRunner {
                         ready: observed_at,
                     })
                     .ready;
-                let cursor = self.engine.continuation(&task.id);
+                let cursor = assignment.continuation;
                 in_flight.insert(task.id.clone());
                 let resolver = resolver.clone();
                 let materializer = materializer.clone();
@@ -730,10 +739,25 @@ impl ScenarioRunner {
             stats.peak_ready.fetch_max(deferred.len(), Ordering::SeqCst);
             let mut batch = Vec::new();
             let mut result_bytes = 0_usize;
-            while batch.len() < options.result_batch {
+            let retry_submission = deferred.front().and_then(|r| r.submission.clone());
+            if let Some(id) = &retry_submission {
+                let mut kept = VecDeque::new();
+                while let Some(item) = deferred.pop_front() {
+                    if item.submission.as_ref() == Some(id) {
+                        batch.push(item);
+                    } else {
+                        kept.push_back(item);
+                    }
+                }
+                deferred = kept;
+            }
+            while retry_submission.is_none() && batch.len() < options.result_batch {
                 let Some(front) = deferred.front() else {
                     break;
                 };
+                if front.submission.is_some() {
+                    break;
+                }
                 let bytes = front.input.estimated_bytes()?;
                 if !batch.is_empty() && result_bytes.saturating_add(bytes) > MAX_CAS_BATCH_BYTES {
                     break;
@@ -741,21 +765,14 @@ impl ScenarioRunner {
                 result_bytes = result_bytes.saturating_add(bytes);
                 batch.push(deferred.pop_front().expect("front exists"));
             }
-            // A journal-backed Deferred outcome may have been settled by the
-            // scheduler's reconciliation pass. Only previously attempted inputs
-            // qualify for this local acknowledgement; fresh unknown IDs fail.
             let mut settled = Vec::new();
             let mut ready = Vec::new();
             for mut item in batch {
-                if item.first_apply.is_some() && !self.engine.has_task(item.task_id()) {
-                    settled.push((item, true));
-                } else {
-                    if item.first_apply.is_none() {
-                        timings.result_wait.record(item.finished_at.elapsed());
-                        item.first_apply = Some(Instant::now());
-                    }
-                    ready.push(item);
+                if item.first_apply.is_none() {
+                    timings.result_wait.record(item.finished_at.elapsed());
+                    item.first_apply = Some(Instant::now());
                 }
+                ready.push(item);
             }
             report.coordination_busy_seconds += collection_started.elapsed().as_secs_f64();
             if !ready.is_empty() {
@@ -764,29 +781,45 @@ impl ScenarioRunner {
                 report.max_result_batch = report.max_result_batch.max(ready.len());
                 let inputs: Vec<_> = ready.iter().map(|item| item.input.clone()).collect();
                 let apply_started = Instant::now();
-                let outcomes = self.engine.apply_results(&inputs).await?;
+                let submission =
+                    retry_submission.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let status = if ready[0].submission.is_some() {
+                    self.engine.retry_worker_submission(&submission).await?
+                } else {
+                    self.engine
+                        .submit_worker_results(&submission, &inputs)
+                        .await?
+                };
                 let elapsed = apply_started.elapsed();
                 timings.batch_apply.record(elapsed);
                 report.coordination_busy_seconds += elapsed.as_secs_f64();
-                if outcomes.len() != ready.len() {
-                    return Err(Error::Invalid(
-                        "engine returned incomplete result batch".into(),
-                    ));
-                }
-                for (item, outcome) in ready.into_iter().zip(outcomes) {
-                    match outcome {
-                        crate::engine::ApplyResult::Applied { finished } => {
-                            settled.push((item, finished))
+                let acknowledgements: BTreeMap<_, _> = status
+                    .inputs
+                    .iter()
+                    .map(|a| (a.input_id.as_str(), a.state.clone()))
+                    .collect();
+                for mut item in ready {
+                    let acknowledgement = acknowledgements
+                        .get(item.task_id())
+                        .ok_or_else(|| Error::Invalid("missing worker acknowledgement".into()))?;
+                    match acknowledgement {
+                        InputAck::Complete | InputAck::Continue { .. } => {
+                            settled.push((item, acknowledgement.clone()))
                         }
-                        crate::engine::ApplyResult::Deferred { reason } => {
-                            last_deferred_reason = Some(reason.to_string());
+                        InputAck::Pending => {
+                            last_deferred_reason =
+                                Some("coordinator retained pending submission".into());
                             report.deferred_result_attempts += 1;
+                            item.submission = Some(submission.clone());
                             deferred.push_back(item);
                         }
                     }
                 }
+                if status.is_complete() {
+                    self.engine.acknowledge_submission(&submission)?;
+                }
             }
-            for (item, finished) in settled {
+            for (item, acknowledgement) in settled {
                 timings.apply.record(
                     item.first_apply
                         .expect("accepted result was attempted")
@@ -798,12 +831,19 @@ impl ScenarioRunner {
                 }
                 let task_id = item.task_id();
                 in_flight.remove(task_id);
-                if finished {
+                if acknowledgement == InputAck::Complete {
+                    assigned.remove(task_id);
                     report.tasks_completed += 1;
                     if let Some(timing) = task_times.remove(task_id) {
                         timings.lifetime.record(timing.admitted.elapsed());
                     }
                 } else if let Some(timing) = task_times.get_mut(task_id) {
+                    if let InputAck::Continue { continuation } = acknowledgement {
+                        assigned
+                            .get_mut(task_id)
+                            .expect("assigned input")
+                            .continuation = Some(continuation);
+                    }
                     timing.ready = Instant::now();
                 }
             }

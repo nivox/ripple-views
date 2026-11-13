@@ -12,17 +12,17 @@ CAS writer queues were reserved for the subsequent experiment and are now implem
 ## Compared implementations
 
 1. The original indexed-journal measurements remain in
-   [coordination-concurrency.jsonl](coordination-concurrency.jsonl) and
-   [coordination-zero-delay.jsonl](coordination-zero-delay.jsonl). They are
+   coordination-concurrency.jsonl (historical artifact removed) and
+   coordination-zero-delay.jsonl (historical artifact removed). They are
    historical and have not been overwritten.
 2. A fresh control uses a frozen source copy taken after sequential journal
    simplification but before batching. Its reports are
-   [pre-batch-sequential-journal.jsonl](pre-batch-sequential-journal.jsonl) and
-   [pre-batch-sequential-zero.jsonl](pre-batch-sequential-zero.jsonl). This separates
+   pre-batch-sequential-journal.jsonl (historical artifact removed) and
+   pre-batch-sequential-zero.jsonl (historical artifact removed). This separates
    journal-index removal from the subsequent batching work.
 3. The batched implementation reports revision `explicit-batching-sequential`,
-   with result batch limit 16, in [explicit-batching.jsonl](explicit-batching.jsonl)
-   and [explicit-batching-zero.jsonl](explicit-batching-zero.jsonl).
+   with result batch limit 16, in explicit-batching.jsonl (historical artifact removed)
+   and explicit-batching-zero.jsonl (historical artifact removed).
 
 Every run uses fresh backend state and the same 64-product commerce fixture:
 64 ingested changes, 256 tasks, 128 oracle-verified outputs, 192 coordination
@@ -119,18 +119,15 @@ outcomes and tolerate partial success. See [the batching contract](../batching.m
 
 The current implementation can be measured with:
 
-```sh
-nix develop --command env RIPPLE_BENCH_ENTITIES=64 RIPPLE_BENCH_REPETITIONS=2 RIPPLE_BENCH_PARALLELISM=1,2,4,8,16 RIPPLE_BENCH_WORKER_MS=10 RIPPLE_BENCH_RESULT_BATCH=16 RIPPLE_BENCH_REVISION=explicit-batching-sequential RIPPLE_BENCH_OUTPUT=/tmp/batched.jsonl cargo bench --bench backends
-nix develop --command env RIPPLE_BENCH_ENTITIES=64 RIPPLE_BENCH_REPETITIONS=1 RIPPLE_BENCH_PARALLELISM=1,4,16 RIPPLE_BENCH_WORKER_MS=0 RIPPLE_BENCH_RESULT_BATCH=16 RIPPLE_BENCH_REVISION=explicit-batching-sequential RIPPLE_BENCH_OUTPUT=/tmp/batched-zero.jsonl cargo bench --bench backends
-nix develop --command cargo run --example compare_benchmarks -- docs/benchmarks/pre-batch-sequential-journal.jsonl /tmp/batched.jsonl
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 The executed after-runs use a clean target directory at
 `/tmp/ripple-batched-target.bktFQM`. The frozen control source is at
 `/tmp/ripple-pre-batch.ErpC13`, compiled with `--manifest-path` and a distinct
 target directory. Its source archive SHA-256 is
 `ac4058e44284d919061caa047a593f6cd161a4944669c02edc5cef0c2f0e348b`.
-The [after-source checksums](explicit-batching.sources.sha256) identify the
+The after-source checksums (historical artifact removed) identify the
 engine, adapters, driver, benchmark, dependency lockfile, and Nix environment.
 Temporary control-source paths are local validation artifacts, not a permanent
 source distribution.
@@ -139,3 +136,9 @@ These bounded preload-and-drain measurements establish this implementation's
 behavior on the development filesystem. They do not qualify continuous arrivals,
 long-running history growth, multi-tenant fairness, power-loss durability, or
 production capacity.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

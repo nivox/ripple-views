@@ -1,5 +1,53 @@
 # Current validation and measured limits
 
+Experiment retention now keeps final written reports only under `docs/benchmarks/`;
+raw data, intermediate summaries, generated figures, manifests and one-off
+scripts have been removed across historical and recent campaigns. Correctness
+test source and engine/benchmark implementations remain. Latest refill timing
+found 46.14 elapsed seconds in no-installation refills, including 35.47 seconds
+in scan calls; this is not a CPU-saving estimate. Caching/scan suppression remain
+proposals requiring many-project fairness and progress tests, not implemented changes.
+
+The [corrected-worker load rerun](benchmarks/discovery-productivity/worker-protocol-rerun.md)
+verified 81000 changes across four 60s observation screens and a 300s sustained
+run. Observation CPU/p95 effects stayed below 5%. The five-minute run verified
+45000 changes and 105000 inputs, zero drops, final outputs and idle reopen;
+p95/p99/max was 46.465/60.136/104.410ms and arrival CPU196.25s. Repeated occupied
+discovery remains visible; no threshold tails were reproduced. This is a fresh
+descriptive point, not a paired effect estimate against the earlier harness.
+
+The [worker protocol](worker-protocol.md) now supplies explicit assignments with
+resume cursors and bounded coordinator-owned result receipts. The sustained,
+four-worker batch and legacy singleton drivers no longer inspect live-ID
+snapshots, execution records or coordinator cursors to choose callbacks, retries
+or completion. Separate observer/supervisor snapshots remain. Eight new protocol
+tests cover serialized messages, deferred settlement elsewhere, lost result and
+assignment replies, strict unknown/reused identities, checkpoint/ephemeral resume,
+shutdown/reopen and receipt-capacity backpressure. The full default suite,
+both example suites, formatting and strict all-target Clippy passed. Five serial
+release smokes verified 1500 changes and 3500 completed inputs with no drops,
+correct outputs/coverage and idle reopen: ready queue with/without observations,
+one-operation ready queue, direct ephemeral and direct checkpointed. These are
+correctness checks, not performance comparisons. Earlier timing reports used
+the preceding driver protocol and require a fresh baseline before new claims.
+
+The [discovery-productivity experiment](benchmarks/discovery-productivity/report.md)
+added opt-in bounded observations without changing scheduling or storage. The
+default correctness/recovery suite, six sustained-example tests, three policy
+probe tests, formatting and strict all-target Clippy passed. Deterministic
+accounting fixtures cover scan/refill grouping, filter partitions, stale
+validation, installed inputs, overlapping wakes and diagnostic count/byte bounds.
+Two alternating 60-second instrumentation pairs stayed within the predeclared
+5% CPU/p95 screen; a subsequent 300-second run independently verified all 45000
+changes, 105000 completed inputs and idle reopen. Across all six processes,
+81300 changes verified with zero drops. Arrival CPU was 196.15 s; publication
+p95/max was 46.16/115.38 ms. About 65.5% of completed refills installed no inputs,
+and 88.8% of discovered slots were occupied. Neither safe redundancy nor a 15%
+CPU improvement was established, so H6 and the refill-coalescing gate remain
+unresolved. No commit reached 50 ms or publication 200 ms; historical tail
+outliers were not reproduced and H4 has no linked tail explanation. Current
+scheduling/storage remain unchanged; raw artifacts were verified before cleanup.
+
 File SQLite now has dedicated serialized write, point-read and scan connections,
 with independent external point-read/CAS combiners and unbatched scans. The
 [lane/read-batching contracts](batching.md#storage-batches) preserve per-record CAS,
@@ -14,7 +62,7 @@ The temporary shared-connection/direct-read comparison APIs and environment
 switches have been removed. File connections are always separated, and
 `BatchedStore` always enables independent read and write combiners. The original
 experiment controls are no longer available in the current implementation.
-Only final written reports and reusable harnesses are kept for this campaign;
+Only final written reports are kept for this campaign;
 transient raw results and source snapshots were removed after verification.
 
 A [fresh five-minute matched pair](benchmarks/read-lanes/load-comparison.md)
@@ -47,7 +95,7 @@ task journal empty. Checkpointed boundaries, including an acknowledged nonfinal
 page, remain covered. This qualifies process termination with surviving local
 storage, not power loss, remote ownership or sustained-load performance.
 
-The [instrumentation audit](benchmarks/test-plan-baseline/instrumentation-audit.md)
+The [instrumentation audit](benchmarks/test-plan-baseline/report.md#historical-instrumentation-audit)
 records remaining causal-observation gaps. Optional SQLite executor/mutex/
 operation/commit timing preserves backend outcomes; its regression test and the
 full formatting, strict Clippy, default and sustained-example checks passed.
@@ -111,9 +159,8 @@ See [the documentation map](README.md) for contracts and usage.
 The reviewed implementation passed the full default test suite, formatting and
 strict all-target Clippy through the Nix development shell. The
 [matched five-minute rerun](benchmarks/sustained-mixed/policy-comparison/ephemeral-ready-comparison.md)
-verified 45,000 changes per policy, zero drops and zero final output debt. Raw
-observations and summaries are retained; temporary backend databases, journals
-and duplicate stdout were removed after verification. Historical measurements
+verified 45,000 changes per policy, zero drops and zero final output debt. Final written reports are retained; raw observations, intermediate summaries,
+backend databases, journals and duplicate stdout were removed after verification. Historical measurements
 below retain their original execution protocols and timing boundaries.
 
 | Area | Evidence |
@@ -150,7 +197,7 @@ The sustained run also found a real selection-fairness defect: replenished Price
 work can starve Product/Variant work. Publication's oldest-dirty age peaked at
 32 seconds in the qualifying run. Thus throughput qualification is **not a
 latency SLO** or proof of fair admission. The deterministic
-[fairness probe](benchmarks/sustained-mixed/fairness-probe.json) reproduces this
+fairness probe (historical artifact removed) reproduces this
 without saturated storage. It describes the previous first-fit selector.
 The [configurable policies](scheduling.md) now replace that selector; deterministic
 regressions cover both choices. The subsequent policy comparison measures one
@@ -187,12 +234,8 @@ For the sustained run, build first and use a fresh artifact directory. The
 benchmark bootstraps all views before measurement and verifies final state after
 arrivals stop. The directory must not contain an earlier backend.
 
-```sh
-nix develop --command cargo build --release --example sustained
-nix develop --command bash docs/benchmarks/sustained-mixed/run-stage.sh 150 300 /tmp/ripple-sustained-new
-nix develop --command cargo run --release --example plot_sustained -- /tmp/ripple-sustained-new/samples.jsonl /tmp/ripple-sustained-new/timeline.svg
-nix develop --command cargo run --release --example admission_fairness_probe
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 The executable fairness probe now checks both configured policies and requires
 Product admission while Price replenishes. Its saved historical JSON trace
@@ -206,7 +249,7 @@ The earlier single-input experiments remain available in the
 [experiment index](benchmarks/README.md). They tested result/application/write
 batching and several worker counts, rather than multi-entity tasks. Their
 concurrency regressions and crossover thresholds must not be presented as limits
-of the new four-worker task model. Their tables and raw data are preserved.
+of the new four-worker task model. Their final tables are preserved; raw artifacts were removed.
 
 [Historical validation](validation-history.md) retains the earlier scale runs,
 indexed-journal concurrency sweep, and explicitly nonisolated initial smoke

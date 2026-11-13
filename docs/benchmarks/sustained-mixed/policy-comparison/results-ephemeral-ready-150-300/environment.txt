@@ -1,5 +1,0 @@
-Fri Nov 13 07:02:56 UTC 2026
-Linux devstation 6.18.60 #1-NixOS SMP PREEMPT_DYNAMIC Fri Oct 30 12:06:41 UTC 2026 x86_64 GNU/Linux
-model name	: Intel(R) N100
-Filesystem     Type 1K-blocks      Used Available Use% Mounted on
-/dev/sda2      ext4 482952664 132650244 325696264  29% /

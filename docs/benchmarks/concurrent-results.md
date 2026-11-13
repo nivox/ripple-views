@@ -38,7 +38,7 @@ two samples do not establish confidence intervals or production capacity.
 
 The recorded source starts from Git commit
 `600a0ea1eca3ce64599505f57467850f12be2a13` plus the working changes captured by
-[the source checksums](concurrent-coordinator.sources.sha256). The same freshly
+the source checksums (historical artifact removed). The same freshly
 built executable ran both coordinator modes; raw rows include mode, operation
 budget and revision. The saved prior baseline was preserved unchanged.
 
@@ -142,15 +142,15 @@ per-input durability order, per-record CAS guarantees, or restartable task model
 
 ## Artifacts and reproduction
 
-- [Main raw sweep](concurrent-coordinator.jsonl), [summary](concurrent-coordinator.md).
-- [Fresh sequential raw control](concurrent-sequential-control.jsonl),
+- Main raw sweep (historical artifact removed), [summary](concurrent-coordinator.md).
+- Fresh sequential raw control (historical artifact removed),
   [matched comparison](concurrent-vs-fresh-control.md).
 - [Comparison with the saved batching baseline](concurrent-vs-batching.md).
-- [Zero-delay raw sweep](concurrent-coordinator-zero.jsonl),
+- Zero-delay raw sweep (historical artifact removed),
   [comparison](concurrent-zero-comparison.md).
-- Operation budgets [1](concurrent-operations-1.jsonl),
-  [2](concurrent-operations-2.jsonl), [4](concurrent-operations-4.jsonl),
-  [16](concurrent-operations-16.jsonl); budget 8 is the main sweep.
+- Operation budgets 1 (historical artifact removed),
+  2 (historical artifact removed), 4 (historical artifact removed),
+  16 (historical artifact removed); budget 8 is the main sweep.
 
 ```sh
 nix develop --command env RIPPLE_BENCH_ENTITIES=64 RIPPLE_BENCH_REPETITIONS=2 RIPPLE_BENCH_PARALLELISM=1,2,4,8,16 RIPPLE_BENCH_WORKER_MS=10 RIPPLE_BENCH_COORDINATOR=concurrent RIPPLE_BENCH_COORDINATION_PARALLELISM=8 RIPPLE_BENCH_REVISION=concurrent-coordinator RIPPLE_BENCH_OUTPUT=/tmp/concurrent.jsonl cargo bench --bench backends
@@ -164,3 +164,9 @@ For the operation-budget sweep, set `RIPPLE_BENCH_BACKENDS=file`, workers to
 Use `RIPPLE_BENCH_WORKER_MS=0`, workers `1,4,16`, and one repetition to reproduce
 the zero-delay control. Summaries keep revisions, modes and operation budgets
 separate rather than pooling incompatible experiments.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

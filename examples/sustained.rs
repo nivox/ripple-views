@@ -4,15 +4,16 @@ mod controls;
 use controls::{Options as LoadOptions, PortableReads};
 use ripple_views::{
     batching::{BatchedJournal, BatchedStore},
-    concurrent::{ConcurrentOptions, CoordinatorHandle},
-    engine::{ApplyResult, TaskResult},
+    concurrent::{ConcurrentOptions, CoordinatorHandle, WorkerHandle},
+    engine::TaskResult,
     scenario::{BackendFactory, SqliteFileBackend, commerce_configuration, commerce_entity},
     telemetry::{Telemetry, TimedJournal, TimedStore},
+    worker::{Assignment, InputAck, WorkRequest},
     *,
 };
 use serde::Serialize;
 use std::{
-    io::Write,
+    io::{BufWriter, Write},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -90,7 +91,7 @@ struct Stats {
     ingest_by_type: [AtomicU64; 3],
     ingest: Span,
     selection: Span,
-    snapshot: Span,
+    observer_snapshot: Span,
     apply: Span,
     worker: Span,
 }
@@ -116,6 +117,8 @@ struct PublicationLatency {
     ordinal: u64,
     source_type: &'static str,
     nanos: u64,
+    offered_ns: Option<u64>,
+    published_ns: Option<u64>,
 }
 fn latency_summary(samples: &[&PublicationLatency]) -> serde_json::Value {
     let mut nanos: Vec<_> = samples.iter().map(|s| s.nanos).collect();
@@ -127,7 +130,9 @@ fn latency_summary(samples: &[&PublicationLatency]) -> serde_json::Value {
     let total: u128 = nanos.iter().map(|n| u128::from(*n)).sum();
     serde_json::json!({"count":count,"min_ms":nanos[0] as f64/1e6,
         "max_ms":nanos[count-1] as f64/1e6,"avg_ms":total as f64/count as f64/1e6,
-        "p95_ms":nanos[count.saturating_mul(95).div_ceil(100)-1] as f64/1e6})
+        "p50_ms":nanos[count.saturating_mul(50).div_ceil(100)-1] as f64/1e6,
+        "p95_ms":nanos[count.saturating_mul(95).div_ceil(100)-1] as f64/1e6,
+        "p99_ms":nanos[count.saturating_mul(99).div_ceil(100)-1] as f64/1e6})
 }
 impl State {
     fn new(n: usize) -> Self {
@@ -162,6 +167,11 @@ impl State {
             offered_at,
             outstanding_outputs: if kind == 0 { 3 } else { 2 },
         });
+        if let Some(o) = observations::active() {
+            o.event("source_change",o.entity_sampled(&entity(kind,index)),||serde_json::json!({
+            "ordinal":ordinal,"chain":index,"entity":entity(kind,index),"source_version":self.versions[index][kind],
+            "logical_time":self.tick,"offered_ns":o.at(offered_at),"registered_ns":o.now()}));
+        }
         Change {
             entity: entity(kind, index),
             changed_at: self.tick,
@@ -202,7 +212,16 @@ impl State {
                     .duration_since(change.offered_at)
                     .as_nanos()
                     .min(u64::MAX as u128) as u64,
+                offered_ns: observations::active().map(|o|o.at(change.offered_at)),
+                published_ns: observations::active().map(|o|o.at(now)),
             });
+            if let Some(o) = observations::active() {
+                let nanos=now.duration_since(change.offered_at).as_nanos() as u64;
+                if nanos>=observations::PUBLICATION_THRESHOLD_NS {o.count("slow_publications",1);}
+                o.event("publication",o.entity_sampled(&input.entity)||nanos>=observations::PUBLICATION_THRESHOLD_NS,||serde_json::json!({
+                    "ordinal":change.ordinal,"chain":index,"source_type":(["Price","Variant","Product"][change.kind]),
+                    "input":input.id,"entity":input.entity,"offered_ns":o.at(change.offered_at),"published_ns":o.at(now),"latency_ns":nanos}));
+            }
             false
         });
         Ok(self.tick + 1)
@@ -254,8 +273,8 @@ fn index(entity: &EntityRef) -> Result<usize> {
         .ok_or_else(|| Error::Invalid("entity identity".into()))
 }
 async fn execute(
-    batch: TaskBatch,
-    handle: CoordinatorHandle,
+    batch: Assignment,
+    worker: WorkerHandle,
     source: Arc<Mutex<State>>,
     stats: Arc<Stats>,
 ) -> Result<()> {
@@ -269,7 +288,8 @@ async fn execute(
     }
     let _guard = Guard(stats.clone());
     let mut pending = Vec::new();
-    for input in batch.inputs {
+    for assigned in batch.inputs {
+        let input = assigned.task;
         let start = Instant::now();
         let result = match &input.kind {
             WorkKind::Resolve { rule, .. } => {
@@ -310,34 +330,31 @@ async fn execute(
         stats.callbacks.fetch_add(1, Ordering::Relaxed);
         pending.push(result);
     }
+    let submission_id = uuid::Uuid::new_v4().to_string();
+    let mut completed = std::collections::BTreeSet::new();
+    let start = Instant::now();
+    let mut status = worker.submit_results(&submission_id, pending).await?;
+    stats.apply.record(start.elapsed());
     for _ in 0..100000 {
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let snapshot_started = Instant::now();
-        let view = handle.snapshot().await?;
-        stats.snapshot.record(snapshot_started.elapsed());
-        pending.retain(|r| view.active_task_ids.contains(r.id()));
-        if pending.is_empty() {
-            return Ok(());
-        }
-        let start = Instant::now();
-        let outcomes = handle.apply_results(pending.clone()).await?;
-        stats.apply.record(start.elapsed());
-        let mut retry = Vec::new();
-        for (input, outcome) in pending.into_iter().zip(outcomes) {
-            match outcome {
-                ApplyResult::Applied { finished: true } => {
+        for acknowledgement in &status.inputs {
+            match acknowledgement.state {
+                InputAck::Complete if completed.insert(acknowledgement.input_id.clone()) => {
                     stats.inputs.fetch_add(1, Ordering::Relaxed);
                 }
-                ApplyResult::Applied { finished: false } => {
+                InputAck::Continue { .. } => {
                     return Err(Error::Invalid("unexpected pagination".into()));
                 }
-                ApplyResult::Deferred { .. } => retry.push(input),
+                _ => {}
             }
         }
-        pending = retry;
+        if status.is_complete() {
+            worker.acknowledge_submission(&submission_id).await?;
+            return Ok(());
+        }
         tokio::task::yield_now().await;
+        let start = Instant::now();
+        status = worker.retry_submission(&submission_id).await?;
+        stats.apply.record(start.elapsed());
     }
     Err(Error::Backend("result retry budget".into()))
 }
@@ -367,6 +384,7 @@ async fn drive(
     options: LoadOptions,
 ) -> Result<()> {
     let mut jobs = JoinSet::new();
+    let worker = handle.worker();
     let mut notifications = handle.ready_notifications();
     let mut last_progress = Instant::now();
     loop {
@@ -380,11 +398,17 @@ async fn drive(
                     started: Instant::now(),
                 };
                 if options.ready_queue {
-                    handle.take_ready().await?
+                    worker.take_ready().await?
                 } else {
-                    handle
-                        .schedule_batches(u64::MAX, 1, 32, 1024 * 1024)
+                    worker
+                        .request_work(WorkRequest::Batches {
+                            now: u64::MAX,
+                            limit: 1,
+                            max_inputs: 32,
+                            max_bytes: 1024 * 1024,
+                        })
                         .await?
+                        .assignments
                         .into_iter()
                         .next()
                 }
@@ -394,7 +418,7 @@ async fn drive(
                 break;
             };
             stats.tasks.fetch_add(1, Ordering::Relaxed);
-            let h = handle.clone();
+            let h = worker.clone();
             let s = source.clone();
             let t = stats.clone();
             jobs.spawn(async move { execute(batch, h, s, t).await });
@@ -466,8 +490,34 @@ fn arg(name: &str, default: u64) -> u64 {
         .and_then(|s| s.parse().ok())
         .unwrap_or(default)
 }
+fn process_snapshot() -> serde_json::Value {
+    // Linux counters remain in ticks; the runner records getconf CLK_TCK.
+    let stat = std::fs::read_to_string("/proc/self/stat").ok();
+    let fields = stat
+        .as_deref()
+        .and_then(|s| s.rsplit_once(')'))
+        .map(|(_, s)| s.split_whitespace().collect::<Vec<_>>());
+    let status = std::fs::read_to_string("/proc/self/status").ok();
+    serde_json::json!({"at_ns":observations::active().map(|o|o.now()),
+        "user_ticks":fields.as_ref().and_then(|f|f.get(11)).and_then(|s|s.parse::<u64>().ok()),
+        "system_ticks":fields.as_ref().and_then(|f|f.get(12)).and_then(|s|s.parse::<u64>().ok()),
+        "rss_kib":status.as_deref().and_then(|s|s.lines().find(|l|l.starts_with("VmRSS:"))).and_then(|l|l.split_whitespace().nth(1)).and_then(|s|s.parse::<u64>().ok())})
+}
+fn export_observations(file: &mut BufWriter<std::fs::File>) -> Result<()> {
+    if let Some(o) = observations::active() {
+        for event in o.take_events() {
+            writeln!(file, "{}", event)?;
+        }
+        file.flush()?;
+    }
+    Ok(())
+}
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<()> {
+    if arg("RIPPLE_LOAD_OBSERVATIONS", 0) != 0 {
+        observations::enable(arg("RIPPLE_LOAD_OBSERVATION_STRIDE", 128));
+    }
+    let process_start = process_snapshot();
     let options = LoadOptions::from_env()?;
     let rate = arg("RIPPLE_LOAD_RATE", 400);
     let seconds = arg("RIPPLE_LOAD_SECONDS", 20);
@@ -509,6 +559,8 @@ async fn main() -> Result<()> {
         ));
     }
     tokio::fs::create_dir_all(&dir).await?;
+    let mut observation_file =
+        BufWriter::new(std::fs::File::create(dir.join("observation-events.jsonl"))?);
     let backend = SqliteFileBackend::new(dir.join("backend"));
     let handles = backend.open().await?;
     let storage_timings = arg("RIPPLE_LOAD_STORAGE_TIMINGS", 0) != 0;
@@ -626,6 +678,9 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    export_observations(&mut observation_file)?;
+    let observations_before = observations::active().map(|o| o.snapshot());
+    let process_before = process_snapshot();
     let stats = Arc::new(Stats::default());
     let stop = Arc::new(AtomicBool::new(false));
     let driver = tokio::spawn(drive(
@@ -670,6 +725,7 @@ async fn main() -> Result<()> {
         Ok::<_, Error>(())
     });
     let start = Instant::now();
+    let mut actual_offers = BufWriter::new(std::fs::File::create(dir.join("actual-offers.jsonl"))?);
     let mut rows = std::fs::File::create(dir.join("samples.jsonl"))?;
     let mut ordinal = 0;
     let mut next_sample = 1.0;
@@ -678,7 +734,14 @@ async fn main() -> Result<()> {
         let due = ((start.elapsed().as_secs_f64() * rate as f64) as u64).min(total);
         while ordinal < due {
             stats.offered.fetch_add(1, Ordering::Relaxed);
-            match tx.try_send((ordinal, Instant::now())) {
+            let offered_at = Instant::now();
+            writeln!(
+                actual_offers,
+                "{}",
+                serde_json::json!({"ordinal":ordinal,"arrival_ns":offered_at.duration_since(start).as_nanos(),
+                "run_ns":observations::active().map(|o|o.at(offered_at))})
+            )?;
+            match tx.try_send((ordinal, offered_at)) {
                 Ok(()) => {
                     stats.enqueued.fetch_add(1, Ordering::Relaxed);
                 }
@@ -691,12 +754,16 @@ async fn main() -> Result<()> {
         }
         if start.elapsed().as_secs_f64() >= next_sample {
             let row = sample(start, &stats, &source);
+            let observed_at = Instant::now();
+            let queue = handle.snapshot().await?.ready_queue;
+            stats.observer_snapshot.record(observed_at.elapsed());
             writeln!(
                 rows,
                 "{}",
-                serde_json::json!({"sample":&row,"native":native.snapshot().delta(&native_before),"logical":logical.snapshot().delta(&logical_before),"phases":{"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"application":stats.apply.snapshot()}})
+                serde_json::json!({"sample":&row,"ready_queue":queue,"observations":observations::active().map(|o|o.snapshot()),"process":process_snapshot(),"native":native.snapshot().delta(&native_before),"logical":logical.snapshot().delta(&logical_before),"phases":{"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"observer_snapshot":stats.observer_snapshot.snapshot(),"application":stats.apply.snapshot()}})
             )?;
             rows.flush()?;
+            export_observations(&mut observation_file)?;
             samples.push(row);
             next_sample += 1.0;
         }
@@ -710,12 +777,20 @@ async fn main() -> Result<()> {
         }
     }
     let at_stop = sample(start, &stats, &source);
-    let phases_at_stop = serde_json::json!({"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()});
+    let phases_at_stop = serde_json::json!({"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"observer_snapshot":stats.observer_snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()});
     let stop_snapshot = handle.snapshot().await?;
     let owner_at_stop = stop_snapshot.metrics;
     let ready_at_stop = stop_snapshot.ready_queue;
     let native_at_stop = native.snapshot().delta(&native_before);
     let logical_at_stop = logical.snapshot().delta(&logical_before);
+    actual_offers.flush()?;
+    let observations_at_stop = observations::active().map(|o| o.snapshot());
+    let process_at_stop = process_snapshot();
+    let writes_at_stop = if let Some(d) = &handles.diagnostics {
+        Some(d.write_metrics().await?)
+    } else {
+        None
+    };
     drop(tx);
     tokio::time::timeout(Duration::from_secs(120), dispatcher)
         .await
@@ -763,6 +838,8 @@ async fn main() -> Result<()> {
     let native_final = native.snapshot().delta(&native_before);
     let logical_final = logical.snapshot().delta(&logical_before);
     let ready_final = handle.snapshot().await?.ready_queue;
+    let observations_after_drain = observations::active().map(|o| o.snapshot());
+    let process_after_drain = process_snapshot();
     let metrics = owner.shutdown().await?;
     store.shutdown().await?;
     journal.shutdown().await?;
@@ -783,9 +860,17 @@ async fn main() -> Result<()> {
     } else {
         None
     };
-    let summary = serde_json::json!({"rate":rate,"duration_seconds":seconds,"products":products,"entity_keyspace":products*3,"worker_slots":4,"worker_delay_ms":0,"entities_per_task_cap":32,"coordinator_operations":operations,"ingress_parallelism":parallelism,"queue_capacity":4096,"at_arrival_stop":at_stop,"after_drain":drained,"drain_seconds":drained.seconds-at_stop.seconds,"trend":trend,"oracle_verified":true,"native_during_arrivals":native_at_stop,"logical_during_arrivals":logical_at_stop,"native_including_drain":native_final,"logical_including_drain":logical_final,"owner_during_arrivals":owner_at_stop,"owner_including_drain":metrics,"phases_during_arrivals":phases_at_stop,"phases":{"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()},"completed_inputs":stats.inputs.load(Ordering::Relaxed),"admitted_tasks":stats.tasks.load(Ordering::Relaxed),"resolver_by_rule":stats.resolve_by_rule.each_ref().map(|c|c.load(Ordering::Relaxed)),"refresh_by_view":stats.refresh_by_view.each_ref().map(|c|c.load(Ordering::Relaxed)),"resolver_callbacks":stats.resolves.load(Ordering::Relaxed),"refresh_callbacks":stats.refreshes.load(Ordering::Relaxed),"worker_peak":stats.worker_peak.load(Ordering::SeqCst),"acknowledged_by_source_type":stats.ingest_by_type.each_ref().map(|c|c.load(Ordering::Relaxed)),"write_metrics_before":writes_before,"write_metrics_after":writes_after});
+    let summary = serde_json::json!({"rate":rate,"duration_seconds":seconds,"products":products,"entity_keyspace":products*3,"worker_slots":4,"worker_delay_ms":0,"entities_per_task_cap":32,"coordinator_operations":operations,"ingress_parallelism":parallelism,"queue_capacity":4096,"at_arrival_stop":at_stop,"after_drain":drained,"drain_seconds":drained.seconds-at_stop.seconds,"trend":trend,"oracle_verified":true,"native_during_arrivals":native_at_stop,"logical_during_arrivals":logical_at_stop,"native_including_drain":native_final,"logical_including_drain":logical_final,"owner_during_arrivals":owner_at_stop,"owner_including_drain":metrics,"phases_during_arrivals":phases_at_stop,"phases":{"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"observer_snapshot":stats.observer_snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()},"completed_inputs":stats.inputs.load(Ordering::Relaxed),"admitted_tasks":stats.tasks.load(Ordering::Relaxed),"resolver_by_rule":stats.resolve_by_rule.each_ref().map(|c|c.load(Ordering::Relaxed)),"refresh_by_view":stats.refresh_by_view.each_ref().map(|c|c.load(Ordering::Relaxed)),"resolver_callbacks":stats.resolves.load(Ordering::Relaxed),"refresh_callbacks":stats.refreshes.load(Ordering::Relaxed),"worker_peak":stats.worker_peak.load(Ordering::SeqCst),"acknowledged_by_source_type":stats.ingest_by_type.each_ref().map(|c|c.load(Ordering::Relaxed)),"write_metrics_before":writes_before,"write_metrics_after":writes_after});
     let summary = {
         let mut summary = summary;
+        summary["worker_protocol"] = serde_json::json!("assignments-and-submission-receipts-v1");
+        summary["observations_before_arrivals"] = serde_json::json!(observations_before);
+        summary["observations_at_arrival_stop"] = serde_json::json!(observations_at_stop);
+        summary["observations_after_drain"] = serde_json::json!(observations_after_drain);
+        summary["observations_after_reopen"] =
+            serde_json::json!(observations::active().map(|o| o.snapshot()));
+        summary["process_phases"] = serde_json::json!({"start":process_start,"before_arrivals":process_before,"arrival_stop":process_at_stop,"after_drain":process_after_drain,"after_reopen":process_snapshot()});
+        summary["write_metrics_at_arrival_stop"] = serde_json::json!(writes_at_stop);
         summary["storage_timings_enabled"] = serde_json::json!(storage_timings);
         summary["policy"] = serde_json::json!(policy_name);
         summary["publication_latency"] = publication_latency;
@@ -814,6 +899,7 @@ async fn main() -> Result<()> {
         );
         summary
     };
+    export_observations(&mut observation_file)?;
     std::fs::write(
         dir.join("summary.json"),
         serde_json::to_vec_pretty(&summary)?,
@@ -934,12 +1020,14 @@ mod tests {
                 ordinal: n,
                 source_type: "Price",
                 nanos: n * 1_000_000,
+                offered_ns: None,
+                published_ns: None,
             })
             .collect();
         let summary = latency_summary(&observations.iter().collect::<Vec<_>>());
         assert_eq!(
             summary,
-            serde_json::json!({"count":20,"min_ms":1.0,"max_ms":20.0,"avg_ms":10.5,"p95_ms":19.0})
+            serde_json::json!({"count":20,"min_ms":1.0,"max_ms":20.0,"avg_ms":10.5,"p50_ms":10.0,"p95_ms":19.0,"p99_ms":20.0})
         );
         assert_eq!(latency_summary(&[])["count"], 0);
         assert!(latency_summary(&[])["p95_ms"].is_null());

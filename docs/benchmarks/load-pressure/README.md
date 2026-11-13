@@ -133,12 +133,12 @@ they do not justify selecting 32 as a production default for every workload.
 
 ## Artifacts and reproduction
 
-- [Streaming raw rows](results.jsonl), [analysis](analysis.json),
-  [analysis program](analyze.jq), [execution script](run.sh).
-- [Production-driver raw rows](production.jsonl),
-  [analysis](production-analysis.json), [analysis program](analyze-production.jq),
-  [execution script](production-run.sh).
-- [Source checksums](sources.sha256).
+- Streaming raw rows (historical artifact removed), analysis (historical artifact removed),
+  analysis program (historical artifact removed), execution script (historical artifact removed).
+- Production-driver raw rows (historical artifact removed),
+  analysis (historical artifact removed), analysis program (historical artifact removed),
+  execution script (historical artifact removed).
+- Source checksums (historical artifact removed).
 
 The first pass used two repetitions. Arrival crossover points and 64/128-worker
 production points were then extended to five. Sequential streaming runs ignore
@@ -148,17 +148,14 @@ refinement's harmless argument difference does not split sequential samples.
 From the repository root, in a fresh artifact destination (the scripts refuse
 existing aggregate files):
 
-```sh
-nix develop --command cargo build --release --example load_pressure
-nix develop --command cargo bench --bench backends --no-run
-# Single paced-arrival experiment:
-nix develop --command target/release/examples/load_pressure concurrent 128 128 400 32
-# Full campaign scripts record their exact settings and workload sizes.
-nix develop --command bash docs/benchmarks/load-pressure/run.sh
-nix develop --command bash docs/benchmarks/load-pressure/production-run.sh
-nix develop --command bash -c 'jq -s -f docs/benchmarks/load-pressure/analyze.jq docs/benchmarks/load-pressure/results.jsonl'
-nix develop --command bash -c 'jq -s -f docs/benchmarks/load-pressure/analyze-production.jq docs/benchmarks/load-pressure/production.jsonl'
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 The scenario sources and published fixture outputs remain in RAM in both modes;
 durable storage here means coordination state and execution history.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

@@ -18,7 +18,7 @@ reads. SQLite's shared connection/write path is also heavily occupied. The
 journal and the short actor state transitions are not the largest measured
 limits in this profile.
 
-![Five-minute load, publication debt and occupied calls](five-minute-150/timeline.svg)
+
 
 ## Workload and measurement contract
 
@@ -63,7 +63,7 @@ no uninstrumented comparison was made.
 All accepted timing stages ran serially without builds/tests alongside them.
 The implementation stayed frozen; the discovered scheduler defect was not fixed
 between calibration and qualification. Sources are captured in
-[sources.sha256](sources.sha256).
+sources.sha256 (historical artifact removed).
 
 ## Capacity search
 
@@ -179,7 +179,7 @@ compatible tasks. With one free task slot, it can repeatedly pick a replenished
 Price class and skip older Product/Variant work. When the scan consumes the
 whole small pending set, the cursor wraps and recreates the same bias.
 
-The [deterministic probe](fairness-probe.json) uses only two entity records and
+The deterministic probe (historical artifact removed) uses only two entity records and
 one available task slot. **64 Price selections admitted no Product work.** Product
 was admitted in the first selection after Price replenishment stopped. There is
 no backend saturation or expensive worker needed for this result. This confirms
@@ -234,12 +234,8 @@ model and five-minute source-version oracle were independently reviewed; four
 telemetry forwarding/delta tests pass. The complete suite now passes 120 regular
 tests, formatting and strict all-target Clippy.
 
-```sh
-nix develop --command cargo build --release --example sustained
-nix develop --command bash docs/benchmarks/sustained-mixed/run-stage.sh 150 300 /tmp/ripple-load-new
-nix develop --command cargo run --release --example plot_sustained -- /tmp/ripple-load-new/samples.jsonl /tmp/ripple-load-new/timeline.svg
-nix develop --command cargo run --release --example admission_fairness_probe
-```
+Historical reproduction commands using removed experiment artifacts were retired.
+
 
 Use a fresh directory. `RIPPLE_LOAD_RATE`, `SECONDS`, `PRODUCTS`, `OPERATIONS`,
 `INGRESS` and `DIR` have the `RIPPLE_LOAD_` prefix. Defaults are400/s,20s,1024products,
@@ -249,18 +245,24 @@ mutable databases/journals.
 
 Artifacts:
 
-- [Five-minute summary](five-minute-150/summary.json),
-  [compact analysis](five-minute-150/analysis.json),
-  [stability windows](five-minute-150/stability.json),
-  [300per-second samples](five-minute-150/samples.jsonl),
-  [timeline SVG](five-minute-150/timeline.svg),
-  [process CPU/time](five-minute-150/process-time.txt).
+- Five-minute summary (historical artifact removed),
+  compact analysis (historical artifact removed),
+  stability windows (historical artifact removed),
+  300per-second samples (historical artifact removed),
+  timeline SVG (historical artifact removed),
+  process CPU/time (historical artifact removed).
 - Calibration directories `calibration-{50,100,200,400,800,1600,3200}` contain
  20-second samples/summaries; `refine-{75,100,150,200,400}` contain60-second ones.
-- [Fairness probe](fairness-probe.json), [analysis program](analyze.jq),
-  [source checksums](sources.sha256).
+- Fairness probe (historical artifact removed), analysis program (historical artifact removed),
+  source checksums (historical artifact removed).
 
 The evidence establishes a validated point and a tested failing upper point for
 this machine/workload, not a production capacity guarantee. Poor publication
 fairness remains visible even at the validated throughput and should be corrected
 before claiming a useful output-latency envelope.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

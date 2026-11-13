@@ -3,15 +3,26 @@
 Results are scoped to the source version, task model, backend promises, workload
 and timing boundaries recorded in each report. Later experiments changed those
 conditions. Do not pool revisions or treat an old ceiling/crossover as a current
-capacity limit. The new testing campaign retains final written reports and
-reusable harnesses; transient raw results, logs and source snapshots were removed
-at user request after verification. Older committed benchmark evidence remains.
+capacity limit. Only final written experiment reports and this index are retained under
+`docs/benchmarks/`. Raw results, intermediate summaries, plots, manifests and
+one-off experiment scripts from all campaigns were removed at user request.
+Implementation code, benchmark entry points and correctness tests remain in their
+source directories. Historical report tables preserve the accepted findings.
 Accepted measurement tables have not been rewritten to suggest new timings.
+
+The [worker-boundary correction](../worker-protocol.md) replaces snapshot-driven
+worker decisions with explicit assignments and submission acknowledgements in
+all scenario drivers. Reports below predate that correction unless stated
+otherwise. Their timing tables characterize the recorded harness and do not
+validate the new worker protocol's performance; fresh matched baselines are needed.
 
 ## Current task model
 
 | Experiment | Fixed conditions | Evidence |
 | --- | --- | --- |
+| [Refill outcome timing](discovery-productivity/refill-time.md) | Corrected protocol, unchanged scheduling, 300s at 150/s after an overhead screen | No-installation refills consumed 46.14 elapsed seconds, including 35.47s scanning; mostly occupied work, not empty demand. CPU attribution remains open. |
+| [Worker-protocol load rerun](discovery-productivity/worker-protocol-rerun.md) | Corrected message-only worker decisions; two observation pairs and 300s at 150/s | 81000 verified changes; sustained p95/max 46.5/104.4ms, arrival CPU196.25s; descriptive baseline, no causal speedup claim. |
+| [Discovery productivity and tails](discovery-productivity/report.md) | Unchanged separated storage; two alternating instrumentation pairs, then 150/s for 300s | 81300 verified changes including smoke/screens; 65.5% filtered refills, mostly occupied revisits; no threshold tails reproduced, no coalescing change justified. |
 | [Five-minute lane comparison](read-lanes/load-comparison.md) | Current separated/on versus fresh shared/off; 150/s, 300s each; identical trace | 90000 verified changes; p95 181→48ms, worse maximum, CPU +39%, scans10.23×; one pair, no capacity qualification. |
 | [Contribution screens](contribution-screens/report.md) | Fixed max-latency policy; explicit matched traces; queued/direct, ephemeral/checkpointed, native/portable controls | 16 verified 60s screens plus 12 smoke runs; mixed latency/cost effects; short screens do not establish promoted causal claims. |
 | [Sequence and backlog probe](policy-sequence/README.md) | Logical unit service; production Engine on memory; same offers and service slots | Isolates ordering under spare capacity and exposes bounded/forward discovery limits; not a wall-time capacity benchmark. |
@@ -54,7 +65,7 @@ that should run implicitly during `cargo test`.
 | Entry point | Purpose |
 | --- | --- |
 | `cargo bench --bench task_batches` | Current multi-input task comparison. Rows identify `worker_slots`, `task_input_limit`, `coordination_operations`, source count and arrival model. |
-| `sustained` example / `sustained-mixed/run-stage.sh` | Open-loop mixed-source qualification; use a fresh artifact directory. Includes one-second metrics and final source-version/replay oracles. |
+| `sustained` example | Open-loop mixed-source qualification; use a fresh artifact directory. Includes one-second metrics and final source-version/replay oracles; historical stage scripts were removed. |
 | `cargo bench --bench backends` | Legacy singleton worker-concurrency comparison. Rows use `parallelism` for worker capacity and `coordination_parallelism` for actor operation limit. |
 | `admission_fairness_probe` example | Checks both configured policies against the historical replenishment-starvation case. Successful execution is a deterministic regression check, not a global fairness qualification. |
 

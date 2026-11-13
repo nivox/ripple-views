@@ -14,3 +14,9 @@ Medians within each revision; latency p95 values are per-run histogram upper bou
 | sqlite-memory+journal-memory | 64 | 10 | 16 | 0.337 | 0.241 | 1.40 | 25.166 / 3.670 | 53.7 | 3.76 | 0 / 0 | 172 |
 
 Control append-sync counts are inferred from its one-sync-per-record implementation; batched sync and CAS commit counts are measured. CAS commits exclude configuration, migration, deletion, and uncertain outcomes. Batch collection adds no intentional delay.
+
+Artifact retention: this final report preserves the measured results and scope.
+Raw traces, intermediate summaries, generated plots, provenance files and
+one-off experiment scripts were removed during the final-report cleanup.
+Remaining reproduction descriptions are historical; current engine APIs and
+worker behavior are defined by the authoritative implementation guides.

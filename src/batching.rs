@@ -1,6 +1,7 @@
 //! Bounded independent opportunistic read/write combiners. Acceptance transfers ownership to the
 //! writer; dropping a reply never cancels an accepted durable operation.
 mod reads;
+use crate::observations::{self, Context};
 use crate::*;
 use async_trait::async_trait;
 use reads::ReadBatcher;
@@ -34,9 +35,19 @@ pub struct BatchedStore {
     reader: ReadBatcher,
 }
 enum StoreCommand {
-    Write(Vec<CasWrite>, usize, oneshot::Sender<Vec<CasOutcome>>),
+    Write(
+        Vec<CasWrite>,
+        usize,
+        oneshot::Sender<Vec<CasOutcome>>,
+        WriteTrace,
+    ),
     Flush(oneshot::Sender<()>),
     Shutdown(oneshot::Sender<()>),
+}
+struct WriteTrace {
+    context: Context,
+    entered_ns: u64,
+    accepted_ns: u64,
 }
 impl BatchedStore {
     pub fn new(inner: Arc<dyn CoordinationStore>, queue_capacity: usize) -> Result<Self> {
@@ -122,12 +133,22 @@ impl CoordinationStore for BatchedStore {
                 .saturating_sub(2 + writes.len().saturating_sub(1)),
             Err(error) => return failure(error.to_string()),
         };
+        let entered_ns = observations::active().map_or(0, |o| o.now());
         let permit = match self.sender.reserve().await {
             Ok(permit) => permit,
             Err(_) => return failure(closed().to_string()),
         };
         let (tx, rx) = oneshot::channel();
-        permit.send(StoreCommand::Write(writes.to_vec(), bytes, tx));
+        permit.send(StoreCommand::Write(
+            writes.to_vec(),
+            bytes,
+            tx,
+            WriteTrace {
+                context: observations::context(),
+                entered_ns,
+                accepted_ns: observations::active().map_or(0, |o| o.now()),
+            },
+        ));
         match rx.await {
             Ok(outcomes) => outcomes,
             Err(_) => failure(closed().to_string()),
@@ -155,8 +176,8 @@ async fn store_writer(inner: Arc<dyn CoordinationStore>, mut rx: mpsc::Receiver<
                 None => break,
             }
         };
-        let (mut writes, mut bytes, first) = match command {
-            StoreCommand::Write(writes, bytes, reply) => (writes, bytes, reply),
+        let (mut writes, mut bytes, first, trace) = match command {
+            StoreCommand::Write(writes, bytes, reply, trace) => (writes, bytes, reply, trace),
             StoreCommand::Flush(reply) => {
                 let _ = reply.send(());
                 continue;
@@ -167,6 +188,7 @@ async fn store_writer(inner: Arc<dyn CoordinationStore>, mut rx: mpsc::Receiver<
                 continue;
             }
         };
+        let mut traces = vec![trace];
         let mut replies = vec![(writes.len(), first)];
         let mut keys: BTreeSet<_> = writes
             .iter()
@@ -174,7 +196,7 @@ async fn store_writer(inner: Arc<dyn CoordinationStore>, mut rx: mpsc::Receiver<
             .collect();
         while let Ok(command) = rx.try_recv() {
             match command {
-                StoreCommand::Write(next, size, reply)
+                StoreCommand::Write(next, size, reply, trace)
                     if writes.len() + next.len() <= MAX_CAS_BATCH_ITEMS
                         && bytes.saturating_add(size) <= MAX_CAS_BATCH_BYTES
                         && next
@@ -184,6 +206,7 @@ async fn store_writer(inner: Arc<dyn CoordinationStore>, mut rx: mpsc::Receiver<
                     keys.extend(next.iter().map(|write| write.replacement.entity.clone()));
                     bytes += size;
                     replies.push((next.len(), reply));
+                    traces.push(trace);
                     writes.extend(next);
                 }
                 command => {
@@ -192,7 +215,34 @@ async fn store_writer(inner: Arc<dyn CoordinationStore>, mut rx: mpsc::Receiver<
                 }
             }
         }
-        let outcomes = inner.compare_and_set_batch(&writes).await;
+        let batch_id = observations::next_id();
+        let started_ns = observations::active().map_or(0, |o| o.now());
+        let sampled = observations::active().is_some_and(|o| {
+            o.sampled(batch_id)
+                || writes
+                    .iter()
+                    .any(|w| o.entity_sampled(&w.replacement.entity))
+        });
+        let outcomes = observations::scope(
+            Context {
+                write_batch: batch_id,
+                sampled,
+                ..Default::default()
+            },
+            inner.compare_and_set_batch(&writes),
+        )
+        .await;
+        if let Some(o) = observations::active() {
+            o.count("writer_batches", 1);
+            o.count("writer_batch_items", writes.len() as u64);
+            for t in &traces {
+                o.span("writer_queue_ns", started_ns - t.entered_ns);
+            }
+            o.event("writer_batch",sampled||o.now()-started_ns>=50_000_000,||serde_json::json!({
+                "batch":batch_id,"lane":"write","start_ns":started_ns,"end_ns":o.now(),"items":writes.len(),
+                "requests":traces.iter().map(|t|serde_json::json!({"context":t.context,"entered_ns":t.entered_ns,"accepted_ns":t.accepted_ns})).collect::<Vec<_>>(),
+                "entities":writes.iter().map(|w|&w.replacement.entity).collect::<Vec<_>>()}));
+        }
         let mut outcomes = if outcomes.len() == writes.len() {
             outcomes
         } else {
