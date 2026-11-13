@@ -1,7 +1,9 @@
-//! Bounded opportunistic write combiners. Acceptance transfers ownership to the
+//! Bounded independent opportunistic read/write combiners. Acceptance transfers ownership to the
 //! writer; dropping a reply never cancels an accepted durable operation.
+mod reads;
 use crate::*;
 use async_trait::async_trait;
+use reads::ReadBatcher;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -29,6 +31,7 @@ fn capacity(value: usize) -> Result<()> {
 pub struct BatchedStore {
     inner: Arc<dyn CoordinationStore>,
     sender: mpsc::Sender<StoreCommand>,
+    reader: ReadBatcher,
 }
 enum StoreCommand {
     Write(Vec<CasWrite>, usize, oneshot::Sender<Vec<CasOutcome>>),
@@ -39,8 +42,13 @@ impl BatchedStore {
     pub fn new(inner: Arc<dyn CoordinationStore>, queue_capacity: usize) -> Result<Self> {
         capacity(queue_capacity)?;
         let (sender, receiver) = mpsc::channel(queue_capacity);
+        let reader = ReadBatcher::new(inner.clone(), queue_capacity)?;
         tokio::spawn(store_writer(inner.clone(), receiver));
-        Ok(Self { inner, sender })
+        Ok(Self {
+            inner,
+            sender,
+            reader,
+        })
     }
     pub async fn flush(&self) -> Result<()> {
         let (tx, rx) = oneshot::channel();
@@ -48,16 +56,23 @@ impl BatchedStore {
             .send(StoreCommand::Flush(tx))
             .await
             .map_err(|_| closed())?;
-        rx.await.map_err(|_| closed())
+        rx.await.map_err(|_| closed())?;
+        self.reader.flush().await
     }
-    /// Stop new writes, drain accepted writes, and release the writer's backend.
+    /// Close and drain both accepted queues. Scans bypass them.
     pub async fn shutdown(&self) -> Result<()> {
         let (tx, rx) = oneshot::channel();
         self.sender
             .send(StoreCommand::Shutdown(tx))
             .await
             .map_err(|_| closed())?;
-        rx.await.map_err(|_| closed())
+        // Poll both shutdowns: neither lane waits for the other lane's I/O.
+        let (write, read) = tokio::join!(
+            async { rx.await.map_err(|_| closed()) },
+            self.reader.shutdown()
+        );
+        write?;
+        read
     }
 }
 #[async_trait]
@@ -66,10 +81,10 @@ impl CoordinationStore for BatchedStore {
         self.inner.initialize(c).await
     }
     async fn get(&self, e: &EntityRef) -> Result<Option<EntityState>> {
-        self.inner.get(e).await
+        self.reader.get(e).await
     }
     async fn multi_get(&self, entities: &[EntityRef]) -> Result<Vec<Option<EntityState>>> {
-        self.inner.multi_get(entities).await
+        self.reader.multi_get(entities).await
     }
     async fn compare_and_set(
         &self,

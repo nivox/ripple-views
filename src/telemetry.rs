@@ -22,7 +22,7 @@ use std::{
 
 const BUCKETS: usize = 64;
 
-struct OperationCounters {
+pub(crate) struct OperationCounters {
     calls: AtomicU64,
     items: AtomicU64,
     failures: AtomicU64,
@@ -47,7 +47,17 @@ impl Default for OperationCounters {
 }
 
 impl OperationCounters {
-    fn measure(&self, items: usize) -> Measurement<'_> {
+    pub(crate) fn record_elapsed(&self, started: Instant, failed: bool) {
+        self.in_flight.fetch_add(1, Ordering::Relaxed);
+        drop(Measurement {
+            counters: self,
+            started,
+            items: 1,
+            failed,
+        });
+    }
+
+    pub(crate) fn measure(&self, items: usize) -> Measurement<'_> {
         self.in_flight.fetch_add(1, Ordering::Relaxed);
         Measurement {
             counters: self,
@@ -57,7 +67,7 @@ impl OperationCounters {
         }
     }
 
-    fn snapshot(&self) -> OperationSnapshot {
+    pub(crate) fn snapshot(&self) -> OperationSnapshot {
         let calls = self.calls.load(Ordering::Relaxed);
         OperationSnapshot {
             calls,
@@ -78,12 +88,12 @@ impl OperationCounters {
     }
 }
 
-struct Measurement<'a> {
+pub(crate) struct Measurement<'a> {
     counters: &'a OperationCounters,
     started: Instant,
     items: u64,
     // A cancelled future has no successful acknowledgement.
-    failed: bool,
+    pub(crate) failed: bool,
 }
 
 impl Drop for Measurement<'_> {

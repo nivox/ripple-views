@@ -1,5 +1,84 @@
 # Current validation and measured limits
 
+File SQLite now has dedicated serialized write, point-read and scan connections,
+with independent external point-read/CAS combiners and unbatched scans. The
+[lane/read-batching contracts](batching.md#storage-batches) preserve per-record CAS,
+committed authoritative reads, caller-specific response limits and error routing.
+New deterministic tests cover merged read routing/cancellation, error and malformed
+response isolation, large scalar/bulk budgets, shutdown draining, and reads/scans
+during a gated uncommitted writer transaction. The default suite, both example
+suites, formatting and strict Clippy passed. Recovery matrices are serialized to
+avoid helper-fork file-descriptor interference during journal reopen. Historical
+measurements below retain their original shared-connection implementation.
+The temporary shared-connection/direct-read comparison APIs and environment
+switches have been removed. File connections are always separated, and
+`BatchedStore` always enables independent read and write combiners. The original
+experiment controls are no longer available in the current implementation.
+Only final written reports and reusable harnesses are kept for this campaign;
+transient raw results and source snapshots were removed after verification.
+
+A [fresh five-minute matched pair](benchmarks/read-lanes/load-comparison.md)
+verified 45000 changes per configuration at 150/s. Separated/on p95 was 48ms
+versus 181ms for shared/off, consistent with the earlier short screens. Maximum
+latency worsened to 1.24s versus 290ms; process CPU rose 39%, applied-write
+commits 9% and discovery scans 10.23 times. This qualifies neither a higher
+sustainable rate nor a tail guarantee. Discovery productivity and tail-event
+attribution remain measurement priorities.
+
+The [sequence/backlog probe](benchmarks/policy-sequence/README.md) separately
+isolates ordering with logical unit-cost service and memory storage. It confirms
+sequence-dependent round-robin waiting under spare long-run capacity, while
+exposing cases where bounded/forward discovery prevents max latency from seeing
+globally old demand. It does not identify the cause of the historical sustained
+slowdowns or qualify a production latency bound.
+
+Phase 0 of the [test roadmap](../test-plan.md) started on 2026-11-13. The
+pre-change formatting, strict all-target Clippy, default tests and three
+sustained-example tests passed through the pinned Nix shell.
+
+The [process-recovery matrix](../tests/process_recovery.rs) now also terminates
+ephemeral owners after a durable target prefix, after durable publication before
+source settlement, and after source settlement before its acknowledgement.
+Source facts are written by the parent outside the killed process; output files
+are synced and ordered independently of coordinator memory. Reopen creates
+fresh task identities, rejects old responses, verifies final output content and
+coverage, and reaches idle again on a second reopen. Ephemeral cases leave the
+task journal empty. Checkpointed boundaries, including an acknowledged nonfinal
+page, remain covered. This qualifies process termination with surviving local
+storage, not power loss, remote ownership or sustained-load performance.
+
+The [instrumentation audit](benchmarks/test-plan-baseline/instrumentation-audit.md)
+records remaining causal-observation gaps. Optional SQLite executor/mutex/
+operation/commit timing preserves backend outcomes; its regression test and the
+full formatting, strict Clippy, default and sustained-example checks passed.
+
+The [repeated baseline](benchmarks/test-plan-baseline/report.md) executed
+five complete alternating policy pairs at 150 changes/s for 300s. Each of the
+ten selected runs independently verified all 45000 changes, no drops and final
+convergence. A server restart left the original benchmark running; an initial recovery
+check missed it and overlapped a replacement for about 68s. Both affected pairs
+were excluded from the selected analysis. A final fresh serial pair completed
+five uncontaminated pairs. All fourteen completed 300s runs passed correctness.
+Selected publication p95 ranged from 204ms to 6.10s for round robin and 185ms to
+190ms for max latency. Large arrival-time debt and time variation failed the
+repeatability gate despite successful drains; the paired uncertainty crosses
+zero. This does not qualify stable 150/s service or establish a reliable policy
+improvement. Four instrumentation screens and two diagnostic
+screens are summarized in the final baseline report. Later causal phases remain gated by this
+decision and the outstanding observations; current defaults are unchanged.
+
+The subsequent [Phase 2 contribution screens](benchmarks/contribution-screens/report.md)
+added benchmark-only admission/execution/read controls with explicit matched
+traces and an inherited process lock. Sixteen 60s screens plus twelve smoke runs
+independently verified 123600 changes with no drops or final debt. Direct
+ephemeral p95 was below queued ephemeral p95 in all screened cells; native bulk
+reduced point/bulk read-call counts but had mixed latency, and checkpointed
+execution added substantial journal traffic and delay. Smaller prepared tasks
+increased result/actor operations without a comparable SQL commit increase.
+These single-run screens do not close the remaining observation or repeatability
+gates. Production defaults remain unchanged; full-window validation and disabled
+invalidation controls are not implemented.
+
 [Execution-mode tests](../tests/execution_modes.rs) now cover journal-free
 ephemeral operation, demand rediscovery after partial propagation or failed
 reconciliation, stale IDs, actor concurrency/deferred result retry, acknowledged

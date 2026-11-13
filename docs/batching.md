@@ -29,6 +29,54 @@ singletons into a durable multi-input task.
 
 ## Storage batches
 
+`BatchedStore` has independent bounded read and CAS-write mailboxes/workers.
+Both collect only requests already waiting, with no batch-fill delay. Reads use
+`get`/`multi_get`; writes retain the existing independent version-CAS outcomes.
+Scans bypass both combiners. With file-backed SQLite the routes are:
+
+```mermaid
+flowchart LR
+    C[Callers] --> W[CAS write combiner]
+    C --> R[Point-read combiner]
+    C --> S[Scans: no batching]
+    W --> WC[One write connection]
+    R --> RC[One point-read connection]
+    S --> SC[One scan connection]
+```
+
+Each connection is separately serialized; the three roles can overlap in WAL
+mode. Initialization, conditional deletion and schema changes also use the write
+connection, but are not coalesced into CAS requests. Full and pending scans share
+the scan connection. Auxiliary connections are read-only/query-only and are
+opened after schema migration commits. There is no cross-lane total ordering:
+await a write's durable reply before issuing a dependent authoritative read.
+Overlapping reads may observe the earlier committed version. CAS guards remain
+responsible for races between reading and writing.
+
+The point-read worker combines scalar and bulk requests up to 256 keys/8 MiB of
+encoded keys, preserving duplicates, missing records, caller order and response
+offsets. It does not cache or promise a cross-key/cross-caller snapshot. On a
+merged backend error, malformed result or oversized response it splits at caller
+boundaries and rereads; healthy sibling callers can succeed independently. A
+single oversized bulk request still returns `ReadBatchTooLarge`; a scalar `get`
+whose key or response exceeds bulk limits retains its existing semantics and
+executes alone. Errors
+are never converted into missing records. Queue capacity is per read/write lane;
+inputs are cloned only after queue acceptance. Caller cancellation does not
+misroute sibling responses. Flush/shutdown drain the accepted queues, without
+creating a transaction or snapshot across lanes. Scans bypass those barriers.
+
+`BatchedStore::new` always enables both combiners. `SqliteStore::open` and
+`SqliteFileBackend::new` always use separated file connections. The temporary
+shared-connection and direct-read experiment switches have been removed.
+The private in-memory database aliases all roles to one connection; opening
+separate ordinary memory connections would create different databases.
+
+Optional SQLite timings retain aggregate counters and add `by_lane` write,
+point-read and scan executor/connection/operation spans. Aggregate operation time
+now sums work across concurrent connections and can exceed elapsed wall time.
+Commit spans remain inside write-operation spans, not additional CPU/device time.
+
 `CoordinationStore::compare_and_set_batch(&[CasWrite])` returns one `CasOutcome`
 per request, in input order. Each `CasWrite` contains the expected optional
 lifetime/version and the complete replacement `EntityState`:

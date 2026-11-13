@@ -43,6 +43,7 @@ pub struct BackendWriteMetrics {
     pub sqlite_applied_writes: u64,
     /// Known committed CAS transactions containing writes, not physical fsyncs.
     pub sqlite_write_commits: u64,
+    pub sqlite_timings: Option<crate::storage::SqliteTimingSnapshot>,
     pub journal_append_syncs: u64,
     pub journal_append_calls: Option<u64>,
     pub journal_entries_appended: Option<u64>,
@@ -50,6 +51,7 @@ pub struct BackendWriteMetrics {
 
 #[async_trait]
 pub trait BackendDiagnostics: Send + Sync {
+    fn enable_storage_timings(&self, _enabled: bool) {}
     async fn write_metrics(&self) -> Result<BackendWriteMetrics>;
 }
 
@@ -60,6 +62,9 @@ struct SqliteDiagnostics {
 
 #[async_trait]
 impl BackendDiagnostics for SqliteDiagnostics {
+    fn enable_storage_timings(&self, enabled: bool) {
+        self.store.enable_timings(enabled);
+    }
     async fn write_metrics(&self) -> Result<BackendWriteMetrics> {
         let sqlite = self.store.write_metrics();
         let journal = if let Some(journal) = &self.journal {
@@ -70,6 +75,7 @@ impl BackendDiagnostics for SqliteDiagnostics {
         Ok(BackendWriteMetrics {
             sqlite_applied_writes: sqlite.applied_writes,
             sqlite_write_commits: sqlite.durable_write_commits,
+            sqlite_timings: self.store.timing_snapshot(),
             journal_append_syncs: journal.as_ref().map_or(0, |metrics| metrics.sync_calls),
             journal_append_calls: journal.as_ref().map(|metrics| metrics.append_calls),
             journal_entries_appended: journal.as_ref().map(|metrics| metrics.entries_appended),

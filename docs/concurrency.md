@@ -91,7 +91,7 @@ advance, or fresh retry after the fence is observed. A successful sibling never
 clears the fence. Reopen reconstructs the surviving sequential journal prefix.
 The journal remains append-only during execution and retains no historical index.
 
-## Automatic write combining
+## Automatic read and write combining
 
 `BatchedStore` and `BatchedJournal` wrap the backend traits. Their async single
 write and explicit batch methods use bounded Tokio mailboxes and per-request
@@ -99,6 +99,13 @@ oneshot replies. One writer drains requests already available and calls the
 inner backend's native batch primitive. There is no collection timer or wait
 for a full batch. Native backend batching is what shares a SQLite commit or
 journal sync; the portable sequential fallback remains correct.
+
+`BatchedStore` also has a separate bounded point-read worker. It combines already
+queued `get`/`multi_get` requests, routes independent replies and splits failed
+or oversized groups at caller boundaries. Scans bypass combining. File storage
+uses separate serialized write/point-read/scan connections, allowing those roles
+to overlap; memory storage retains one private connection. See the
+[read/write lane contracts](batching.md#storage-batches).
 
 Physical batches respect the existing 256-item/8 MiB limits. A repeated entity
 key starts another CAS batch in FIFO order: whole replacement states from
@@ -120,8 +127,8 @@ prevent a graceful drain; production timeout and supervision policy is open.
 ## Scenario and measurement API
 
 `BatchScenarioRunner` is the current four-task-worker profile. Select
-`BatchCoordinatorMode::Concurrent { operations: N }` for this owner with both
-write combiners, or `Sequential` for the original engine without automatic
+`BatchCoordinatorMode::Concurrent { operations: N }` for this owner with storage
+read/CAS and journal combiners, or `Sequential` for the original engine without automatic
 cross-request combining. Both modes keep the same task packing, input order,
 four worker slots, and zero callback delay. `BatchRunOptions` defaults to 32
 inputs and 1 MiB per task. Its reports and preloaded/live-arrival APIs are
@@ -207,7 +214,7 @@ that control is absent. The [doubling experiment](benchmarks/coordinator-doublin
 compares limits 1/2/4/8/16/32 across five repetitions and retains a separate
 sequential-architecture control; limit one is not assumed to reproduce its performance.
 
-The pending scan, shared SQLite connection, journal writer, snapshot cloning,
+The pending scan, SQLite lane queues/commits, journal writer, snapshot cloning,
 and actor transitions can each limit throughput. A low actor busy fraction with
 high result-application latency points to I/O/queueing rather than saturation of
 short ownership decisions. Commit/sync counters indicate grouping, not device

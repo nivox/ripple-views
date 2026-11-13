@@ -50,7 +50,7 @@ fairness and read-amplification findings.
 | Output assembly | `Materializer` | Fetch contributing source data and publish or verify ordered output before returning coverage |
 | Serialized owner | `Engine` | Relevance, demand merging, admission, target application, and completion reconciliation |
 | Concurrent owner | `ConcurrentCoordinator`, `CoordinatorHandle` | Short serialized reservations with bounded overlapping I/O operations |
-| Write combining | `BatchedStore`, `BatchedJournal` | Opportunistic native batches and per-caller acknowledgements |
+| Read/write combining | `BatchedStore`, `BatchedJournal` | Independent point-read/CAS queues, journal batches and per-caller replies |
 | Scenario framework | `BackendFactory`, `Scenario`, scenario runners, `FixtureWorkers` | Reusable inputs, explicit source freshness, controlled execution, and inspectable outputs |
 
 `Engine` mutating methods require `&mut self`; this API remains the sequential
@@ -136,8 +136,9 @@ read/write contention remain unresolved.
 `CoordinationStore` requires authoritative reads, conditional creation,
 lifetime-and-version CAS, conditional deletion, bounded ordered record scans,
 and complete pending-demand discovery through `scan_pending`.
-Failure must not be returned as absence. SQLite uses a shared connection per
-adapter, checks WAL and `synchronous=FULL` for file databases, and commits entity
+Failure must not be returned as absence. File SQLite uses separately serialized
+write, point-read and scan connections, checks WAL and `synchronous=FULL` for
+writes, and commits entity
 mutations separately from journal writes. Records are JSON payloads indexed by
 full serialized identity. A `pending` flag is updated in the same SQL statement
 as every entity CAS, and a partial index contains only keys with `pending=1`.
@@ -147,6 +148,10 @@ it. SQLite schema version 1 migrates to version 2 in one transaction, computing
 the flag from existing JSON records in bounded 128-record pages. Invalid records
 fail and roll back migration. The memory profile retains one shared SQLite
 connection and loses all state on process loss.
+The [read/write combiners](batching.md#storage-batches) batch point reads and CAS
+writes outside SQLite; scans are not batched. The shared file-connection mode
+remains an explicit control. Read-only auxiliary connections do not retain
+transactions between requests, so later reads can see newly committed writes.
 
 `compare_and_set_batch` preserves independent per-record conditional writes and
 ordered `Applied`, `Conflict`, or `Unknown` outcomes. Its default implementation

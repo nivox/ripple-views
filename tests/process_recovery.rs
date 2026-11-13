@@ -5,13 +5,20 @@ use ripple_views::{scenario::*, *};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 struct CrashJournal {
     inner: Arc<dyn Journal>,
     stage: String,
 }
+
+// A helper fork briefly inherits other threads' locked file descriptors until
+// exec closes them. Do not overlap a fork with another matrix's journal reopen.
+static PROCESS_RECOVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[async_trait]
 impl Journal for CrashJournal {
@@ -36,6 +43,52 @@ impl Journal for CrashJournal {
 
     async fn len(&self) -> Result<u64> {
         self.inner.len().await
+    }
+}
+
+// The default batch implementation commits each target independently, allowing
+// termination after a durable prefix without acknowledging the page.
+struct CrashStore {
+    inner: Arc<dyn CoordinationStore>,
+    stage: String,
+    armed: AtomicBool,
+}
+
+#[async_trait]
+impl CoordinationStore for CrashStore {
+    async fn initialize(&self, configuration: &Configuration) -> Result<String> {
+        self.inner.initialize(configuration).await
+    }
+    async fn get(&self, entity: &EntityRef) -> Result<Option<EntityState>> {
+        self.inner.get(entity).await
+    }
+    async fn compare_and_set(
+        &self,
+        expected: Option<&Version>,
+        state: &EntityState,
+    ) -> Result<bool> {
+        let applied = self.inner.compare_and_set(expected, state).await?;
+        if applied
+            && self.armed.load(Ordering::SeqCst)
+            && (self.stage == "partial-target"
+                || (self.stage == "source-cas"
+                    && state
+                        .refreshes
+                        .values()
+                        .any(|d| d.covered_through.is_some())))
+        {
+            std::process::exit(77);
+        }
+        Ok(applied)
+    }
+    async fn delete(&self, entity: &EntityRef, expected: &Version) -> Result<bool> {
+        self.inner.delete(entity, expected).await
+    }
+    async fn scan(&self, after: Option<&str>, limit: usize) -> Result<Vec<EntityState>> {
+        self.inner.scan(after, limit).await
+    }
+    async fn scan_pending(&self, after: Option<&str>, limit: usize) -> Result<Vec<EntityState>> {
+        self.inner.scan_pending(after, limit).await
     }
 }
 
@@ -158,16 +211,40 @@ async fn crash_child() {
         return;
     };
     let stage = std::env::var("RIPPLE_CRASH_STAGE").unwrap();
-    let scenario = scenario();
+    let mut scenario = scenario();
+    // Source facts are stored by the parent, independently of the killed owner.
+    let sources: Vec<(EntityRef, serde_json::Value, Timestamp)> =
+        serde_json::from_slice(&std::fs::read(Path::new(&directory).join("sources.json")).unwrap())
+            .unwrap();
+    scenario.sources = sources
+        .into_iter()
+        .map(|(entity, value, fresh_through)| {
+            (
+                entity,
+                SourceDocument {
+                    value,
+                    fresh_through,
+                },
+            )
+        })
+        .collect();
+    let ephemeral = std::env::var("RIPPLE_CRASH_MODE").as_deref() == Ok("ephemeral");
     let handles = SqliteFileBackend::new(&directory).open().await.unwrap();
     let journal = Arc::new(CrashJournal {
         inner: handles.journal,
         stage: stage.clone(),
     });
-    let mut engine =
-        Engine::open_checkpointed(handles.store, journal, scenario.configuration.clone())
-            .await
-            .unwrap();
+    let store = Arc::new(CrashStore {
+        inner: handles.store,
+        stage: stage.clone(),
+        armed: AtomicBool::new(false),
+    });
+    let mut engine = if ephemeral {
+        Engine::open_ephemeral(store.clone(), scenario.configuration.clone()).await
+    } else {
+        Engine::open_checkpointed(store.clone(), journal, scenario.configuration.clone()).await
+    }
+    .unwrap();
     for change in scenario.changes.clone() {
         engine.ingest(change).await.unwrap();
     }
@@ -175,6 +252,34 @@ async fn crash_child() {
         std::process::exit(77);
     }
     engine.schedule(100, 128).await.unwrap();
+    std::fs::write(
+        Path::new(&directory).join("tasks.json"),
+        serde_json::to_vec(&engine.tasks()).unwrap(),
+    )
+    .unwrap();
+    store.armed.store(true, Ordering::SeqCst);
+    if stage == "partial-target" {
+        let task = engine
+            .tasks()
+            .into_iter()
+            .find(|t| {
+                matches!(t.kind, WorkKind::Resolve { .. }) && t.entity.entity_id == "price-00000000"
+            })
+            .unwrap();
+        let workers = FixtureWorkers::new(scenario.clone());
+        let mut page = workers.resolve(&task, None).await.unwrap();
+        // Two targets in one page; die after the first durable target mutation.
+        page.targets.extend(
+            workers
+                .resolve(&task, page.continuation.as_deref())
+                .await
+                .unwrap()
+                .targets,
+        );
+        page.continuation = None;
+        engine.apply_resolution_page(&task.id, page).await.unwrap();
+        panic!("partial-target crash hook did not fire");
+    }
     if stage == "created" {
         std::process::exit(77);
     }
@@ -203,21 +308,55 @@ async fn crash_child() {
 
 #[tokio::test]
 async fn committed_state_survives_process_termination() {
-    for stage in [
-        "ingested",
-        "created",
-        "page",
-        "published",
-        "completed",
-        "reconciled",
-    ] {
+    recovery_matrix(false).await;
+}
+
+#[tokio::test]
+async fn ephemeral_demand_survives_process_termination() {
+    recovery_matrix(true).await;
+}
+
+async fn recovery_matrix(ephemeral: bool) {
+    let _process_guard = PROCESS_RECOVERY_LOCK.lock().await;
+    let stages: &[&str] = if ephemeral {
+        &["partial-target", "published", "source-cas"]
+    } else {
+        &[
+            "ingested",
+            "created",
+            "page",
+            "published",
+            "completed",
+            "reconciled",
+        ]
+    };
+    for &stage in stages {
         let directory = tempfile::tempdir().unwrap();
+        let fixture = scenario();
+        let sources: Vec<_> = fixture
+            .sources
+            .iter()
+            .map(|(entity, source)| (entity, &source.value, source.fresh_through))
+            .collect();
+        std::fs::write(
+            directory.path().join("sources.json"),
+            serde_json::to_vec(&sources).unwrap(),
+        )
+        .unwrap();
         let path = directory.path().to_owned();
         let status = tokio::task::spawn_blocking(move || {
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "crash_child", "--ignored", "--nocapture"])
                 .env("RIPPLE_CRASH_DIR", &path)
                 .env("RIPPLE_CRASH_STAGE", stage)
+                .env(
+                    "RIPPLE_CRASH_MODE",
+                    if ephemeral {
+                        "ephemeral"
+                    } else {
+                        "checkpointed"
+                    },
+                )
                 .output()
                 .unwrap()
         })
@@ -235,13 +374,63 @@ async fn committed_state_survives_process_termination() {
             .open()
             .await
             .unwrap();
-        let mut engine = Engine::open_checkpointed(
-            handles.store.clone(),
-            handles.journal.clone(),
-            fixture.configuration.clone(),
-        )
-        .await
+        if ephemeral {
+            assert_eq!(handles.journal.len().await.unwrap(), 0);
+            if stage == "published" || stage == "source-cas" {
+                let published = read_outputs(directory.path());
+                assert!(!published.is_empty(), "publication hook was not reached");
+                let mut settled = false;
+                for output in published {
+                    let state = handles
+                        .store
+                        .get(&output.key.entity)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    settled |= state.refreshes[&output.key.subscription_id]
+                        .covered_through
+                        .is_some();
+                }
+                assert_eq!(settled, stage == "source-cas");
+            }
+        }
+        let mut engine = if ephemeral {
+            Engine::open_ephemeral(handles.store.clone(), fixture.configuration.clone()).await
+        } else {
+            Engine::open_checkpointed(
+                handles.store.clone(),
+                handles.journal.clone(),
+                fixture.configuration.clone(),
+            )
+            .await
+        }
         .unwrap();
+        if ephemeral {
+            assert!(engine.tasks().is_empty());
+            let old_tasks: Vec<Task> = serde_json::from_slice(
+                &std::fs::read(directory.path().join("tasks.json")).unwrap(),
+            )
+            .unwrap();
+            let fresh = engine.schedule(100, 128).await.unwrap();
+            for old in old_tasks {
+                assert!(fresh.iter().all(|task| task.id != old.id));
+                let response = match old.kind {
+                    WorkKind::Resolve { .. } => {
+                        engine
+                            .apply_resolution_page(
+                                &old.id,
+                                ResolutionPage {
+                                    targets: vec![],
+                                    continuation: None,
+                                },
+                            )
+                            .await
+                    }
+                    WorkKind::Refresh { .. } => engine.complete_refresh(&old.id, 100).await,
+                };
+                assert!(response.is_err(), "stale response accepted at {stage}");
+            }
+        }
         let workers = Arc::new(FixtureWorkers::new(fixture));
         let materializer = DurableMaterializer {
             workers: workers.clone(),
@@ -279,10 +468,13 @@ async fn committed_state_survives_process_termination() {
             .open()
             .await
             .unwrap();
-        let mut engine =
+        let mut engine = if ephemeral {
+            Engine::open_ephemeral(handles.store, scenario().configuration).await
+        } else {
             Engine::open_checkpointed(handles.store, handles.journal, scenario().configuration)
                 .await
-                .unwrap();
+        }
+        .unwrap();
         assert!(engine.is_idle().await.unwrap());
     }
 }

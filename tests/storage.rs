@@ -905,3 +905,30 @@ async fn transaction_abort_reports_unknown_and_never_runs_later_siblings_in_auto
     assert_eq!(store.write_metrics(), SqliteWriteMetrics::default());
     assert!(store.compare_and_set(None, &last).await.unwrap());
 }
+
+#[tokio::test]
+async fn optional_sqlite_timings_preserve_outcomes_and_share_clone_counters() {
+    let store = SqliteStore::memory().await.unwrap();
+    assert!(store.timing_snapshot().is_none());
+    store.initialize(&configuration()).await.unwrap();
+    store.enable_timings(true);
+    let clone = store.clone();
+    let record = state("timed");
+    let outcomes = clone
+        .compare_and_set_batch(&[CasWrite {
+            expected: None,
+            replacement: record.clone(),
+        }])
+        .await;
+    assert!(matches!(outcomes[0], CasOutcome::Applied));
+    assert_eq!(store.get(&record.entity).await.unwrap(), Some(record));
+    let snapshot = store.timing_snapshot().unwrap();
+    assert_eq!(snapshot.executor_wait.calls, 2);
+    assert_eq!(snapshot.connection_wait.calls, 2);
+    assert_eq!(snapshot.connection_operation.calls, 2);
+    assert_eq!(snapshot.batch_commit.calls, 1);
+    assert_eq!(snapshot.batch_commit.failures, 0);
+    assert_eq!(snapshot.connection_operation.in_flight, 0);
+    store.enable_timings(false);
+    assert!(clone.timing_snapshot().is_none());
+}

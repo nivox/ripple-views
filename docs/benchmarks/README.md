@@ -3,13 +3,19 @@
 Results are scoped to the source version, task model, backend promises, workload
 and timing boundaries recorded in each report. Later experiments changed those
 conditions. Do not pool revisions or treat an old ceiling/crossover as a current
-capacity limit. Raw JSONL, source checksums and accepted measurement tables are
-preserved; generated tables have not been rewritten to suggest new timings.
+capacity limit. The new testing campaign retains final written reports and
+reusable harnesses; transient raw results, logs and source snapshots were removed
+at user request after verification. Older committed benchmark evidence remains.
+Accepted measurement tables have not been rewritten to suggest new timings.
 
 ## Current task model
 
 | Experiment | Fixed conditions | Evidence |
 | --- | --- | --- |
+| [Five-minute lane comparison](read-lanes/load-comparison.md) | Current separated/on versus fresh shared/off; 150/s, 300s each; identical trace | 90000 verified changes; p95 181→48ms, worse maximum, CPU +39%, scans10.23×; one pair, no capacity qualification. |
+| [Contribution screens](contribution-screens/report.md) | Fixed max-latency policy; explicit matched traces; queued/direct, ephemeral/checkpointed, native/portable controls | 16 verified 60s screens plus 12 smoke runs; mixed latency/cost effects; short screens do not establish promoted causal claims. |
+| [Sequence and backlog probe](policy-sequence/README.md) | Logical unit service; production Engine on memory; same offers and service slots | Isolates ordering under spare capacity and exposes bounded/forward discovery limits; not a wall-time capacity benchmark. |
+| [Repeated policy baseline](test-plan-baseline/report.md) | Five valid alternating 300s pairs; 150/s; four workers; 1024 chains | Correctness passed; time variation and publication debt failed repeatability. Overlapping recovery attempts excluded from primary pairing. |
 | [Ephemeral ready-queue rerun](sustained-mixed/policy-comparison/ephemeral-ready-comparison.md) | Both policies; four workers; 1024 chains; 150 changes/s for 300 s each; queue target8/watermark4 | Verified 45,000 changes per policy; previous/new latency and coordination-cost comparison. One run per policy; combined architecture change. |
 | [Policy publication-latency comparison](sustained-mixed/policy-comparison/README.md) | Round robin and max latency; four workers; 1024 product chains; 150 changes/s for 300 s each | Exact per-change min/max/average/p95 with 45,000 observations per policy, zero drops, final output and replay oracles. Raw durations independently verified. One run per policy. |
 | [Sustained mixed-source load](sustained-mixed/README.md) | Previous first-fit selector; real durable multi-input tasks; four sequential workers; zero simulated delay; all three source levels | Calibration plus 300 s at 150 changes/s, full source-version oracle after drain. Includes phase telemetry, oldest-dirty age, backlog and a saved admission-starvation probe. |

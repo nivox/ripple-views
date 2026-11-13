@@ -85,8 +85,9 @@ uses one blocking operation and connection acquisition with a cached statement.
 Admission splits oversized bulk responses into smaller reads; a singleton whose
 record itself exceeds the read budget still fails explicitly. Malformed result
 counts/identities fail closed. `TimedStore` records calls/items/time in
-`store_multi_get`, separately from point reads; `BatchedStore` forwards the native
-bulk primitive rather than losing it through the portable fallback.
+`store_multi_get`, separately from point reads. `BatchedStore` now combines
+already queued point/bulk requests independently of writes, preserving native
+bulk reads and caller boundaries; scans use their own unbatched serialized lane.
 
 Policy ordering now uses discovery snapshots plus selected authoritative refreshes;
 it is not an atomic ranking of the entire pending backlog. The existing stable

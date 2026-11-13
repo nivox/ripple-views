@@ -1,7 +1,10 @@
 //! Open-loop, mixed-level commerce arrivals; four sequential task workers.
+#[path = "sustained/controls.rs"]
+mod controls;
+use controls::{Options as LoadOptions, PortableReads};
 use ripple_views::{
     batching::{BatchedJournal, BatchedStore},
-    concurrent::{ConcurrentCoordinator, ConcurrentOptions, CoordinatorHandle},
+    concurrent::{ConcurrentOptions, CoordinatorHandle},
     engine::{ApplyResult, TaskResult},
     scenario::{BackendFactory, SqliteFileBackend, commerce_configuration, commerce_entity},
     telemetry::{Telemetry, TimedJournal, TimedStore},
@@ -68,6 +71,7 @@ impl Span {
 }
 #[derive(Default)]
 struct Stats {
+    free_task_slot_wait_nanos: AtomicU64,
     offered: AtomicU64,
     enqueued: AtomicU64,
     dropped: AtomicU64,
@@ -91,6 +95,7 @@ struct Stats {
     worker: Span,
 }
 struct State {
+    trace: Arc<Vec<(usize, usize)>>,
     tick: u64,
     versions: Vec<[u64; 3]>,
     price: Vec<u64>,
@@ -102,6 +107,7 @@ struct State {
 }
 struct PendingChange {
     ordinal: u64,
+    kind: usize,
     offered_at: Instant,
     outstanding_outputs: u8,
 }
@@ -126,6 +132,7 @@ fn latency_summary(samples: &[&PublicationLatency]) -> serde_json::Value {
 impl State {
     fn new(n: usize) -> Self {
         Self {
+            trace: Arc::new(Vec::new()),
             tick: 1,
             versions: vec![[1; 3]; n],
             price: vec![0; n],
@@ -137,8 +144,11 @@ impl State {
         }
     }
     fn change(&mut self, ordinal: u64, offered_at: Instant) -> Change {
-        let index = ordinal as usize % self.versions.len();
-        let kind = ordinal as usize % 3;
+        let (kind, index) = self
+            .trace
+            .get(ordinal as usize)
+            .copied()
+            .unwrap_or((ordinal as usize % 3, ordinal as usize % self.versions.len()));
         self.tick += 1;
         self.versions[index][kind] += 1;
         let now = Instant::now();
@@ -148,6 +158,7 @@ impl State {
         self.dirty_product[index].get_or_insert(now);
         self.pending_changes[index].push(PendingChange {
             ordinal,
+            kind,
             offered_at,
             outstanding_outputs: if kind == 0 { 3 } else { 2 },
         });
@@ -186,7 +197,7 @@ impl State {
             }
             completed.push(PublicationLatency {
                 ordinal: change.ordinal,
-                source_type: ["Price", "Variant", "Product"][change.ordinal as usize % 3],
+                source_type: ["Price", "Variant", "Product"][change.kind],
                 nanos: now
                     .duration_since(change.offered_at)
                     .as_nanos()
@@ -330,11 +341,30 @@ async fn execute(
     }
     Err(Error::Backend("result retry budget".into()))
 }
+struct FreeTaskSlotWait<'a> {
+    stats: &'a Stats,
+    slots: usize,
+    started: Instant,
+}
+impl Drop for FreeTaskSlotWait<'_> {
+    fn drop(&mut self) {
+        let nanos = self
+            .started
+            .elapsed()
+            .as_nanos()
+            .saturating_mul(self.slots as u128)
+            .min(u64::MAX as u128) as u64;
+        self.stats
+            .free_task_slot_wait_nanos
+            .fetch_add(nanos, Ordering::Relaxed);
+    }
+}
 async fn drive(
     handle: CoordinatorHandle,
     source: Arc<Mutex<State>>,
     stats: Arc<Stats>,
     stop: Arc<AtomicBool>,
+    options: LoadOptions,
 ) -> Result<()> {
     let mut jobs = JoinSet::new();
     let mut notifications = handle.ready_notifications();
@@ -343,7 +373,22 @@ async fn drive(
         notifications.borrow_and_update();
         while jobs.len() < 4 {
             let start = Instant::now();
-            let batch = handle.take_ready().await?;
+            let batch = {
+                let _wait = FreeTaskSlotWait {
+                    stats: &stats,
+                    slots: 4 - jobs.len(),
+                    started: Instant::now(),
+                };
+                if options.ready_queue {
+                    handle.take_ready().await?
+                } else {
+                    handle
+                        .schedule_batches(u64::MAX, 1, 32, 1024 * 1024)
+                        .await?
+                        .into_iter()
+                        .next()
+                }
+            };
             stats.selection.record(start.elapsed());
             let Some(batch) = batch else {
                 break;
@@ -354,6 +399,11 @@ async fn drive(
             let t = stats.clone();
             jobs.spawn(async move { execute(batch, h, s, t).await });
         }
+        let _wait = FreeTaskSlotWait {
+            stats: &stats,
+            slots: 4 - jobs.len(),
+            started: Instant::now(),
+        };
         if jobs.is_empty() {
             handle.reconcile().await?;
             if stop.load(Ordering::SeqCst) && handle.is_idle().await? {
@@ -366,7 +416,7 @@ async fn drive(
         } else {
             tokio::select! {
                 result = jobs.join_next() => { result.expect("job present")??; }
-                changed = notifications.changed(), if jobs.len() < 4 => {
+                changed = notifications.changed(), if options.ready_queue && jobs.len() < 4 => {
                     changed.map_err(|_| Error::Backend("ready queue closed".into()))?;
                     continue;
                 }
@@ -381,6 +431,7 @@ async fn drive(
 #[derive(Serialize)]
 struct Sample {
     seconds: f64,
+    free_task_slot_wait_seconds: f64,
     offered: u64,
     enqueued: u64,
     started: u64,
@@ -396,6 +447,8 @@ fn sample(start: Instant, stats: &Stats, source: &Mutex<State>) -> Sample {
     let acked = stats.acked.load(Ordering::Relaxed);
     Sample {
         seconds: start.elapsed().as_secs_f64(),
+        free_task_slot_wait_seconds: stats.free_task_slot_wait_nanos.load(Ordering::Relaxed) as f64
+            / 1e9,
         offered: stats.offered.load(Ordering::Relaxed),
         enqueued,
         started: stats.started.load(Ordering::Relaxed),
@@ -415,6 +468,7 @@ fn arg(name: &str, default: u64) -> u64 {
 }
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<()> {
+    let options = LoadOptions::from_env()?;
     let rate = arg("RIPPLE_LOAD_RATE", 400);
     let seconds = arg("RIPPLE_LOAD_SECONDS", 20);
     let products = arg("RIPPLE_LOAD_PRODUCTS", 1024) as usize;
@@ -423,6 +477,14 @@ async fn main() -> Result<()> {
             "product count must be coprime with three for this generator".into(),
         ));
     }
+    options.validate(products)?;
+    let total = rate
+        .checked_mul(seconds)
+        .ok_or_else(|| Error::Invalid("load volume overflow".into()))?;
+    let trace = Arc::new(options.trace(
+        usize::try_from(total).map_err(|_| Error::Invalid("load trace too large".into()))?,
+        products,
+    ));
     let operations = arg("RIPPLE_LOAD_OPERATIONS", 16) as usize;
     let parallelism = arg("RIPPLE_LOAD_INGRESS", 64) as usize;
     let policy_name = std::env::var("RIPPLE_LOAD_POLICY").unwrap_or_else(|_| "round-robin".into());
@@ -449,12 +511,20 @@ async fn main() -> Result<()> {
     tokio::fs::create_dir_all(&dir).await?;
     let backend = SqliteFileBackend::new(dir.join("backend"));
     let handles = backend.open().await?;
+    let storage_timings = arg("RIPPLE_LOAD_STORAGE_TIMINGS", 0) != 0;
+    if let Some(diagnostics) = &handles.diagnostics {
+        diagnostics.enable_storage_timings(storage_timings);
+    }
     let native = Arc::new(Telemetry::default());
     let logical = Arc::new(Telemetry::default());
-    let store = BatchedStore::new(
-        Arc::new(TimedStore::new(handles.store.clone(), native.clone())),
-        64,
-    )?;
+    let raw: Arc<dyn CoordinationStore> =
+        Arc::new(TimedStore::new(handles.store.clone(), native.clone()));
+    let raw = if options.portable_reads {
+        Arc::new(PortableReads(raw)) as Arc<dyn CoordinationStore>
+    } else {
+        raw
+    };
+    let store = BatchedStore::new(raw, 64)?;
     let journal = BatchedJournal::new(
         Arc::new(TimedJournal::new(handles.journal.clone(), native.clone())),
         64,
@@ -465,7 +535,8 @@ async fn main() -> Result<()> {
             subscription.view.stability_period = 0;
         }
     }
-    let owner = ConcurrentCoordinator::open_with_policy(
+    let owner = controls::open_owner(
+        options.checkpointed,
         Arc::new(TimedStore::new(Arc::new(store.clone()), logical.clone())),
         Arc::new(TimedJournal::new(
             Arc::new(journal.clone()),
@@ -480,10 +551,27 @@ async fn main() -> Result<()> {
     )
     .await?;
     let handle = owner.handle();
-    handle
-        .configure_ready_queue(u64::MAX, ripple_views::ready::ReadyQueueOptions::default())
-        .await?;
-    let source = Arc::new(Mutex::new(State::new(products)));
+    if options.ready_queue {
+        handle
+            .configure_ready_queue(u64::MAX, ripple_views::ready::ReadyQueueOptions::default())
+            .await?;
+    }
+    let mut trace_file = std::fs::File::create(dir.join("workload-trace.jsonl"))?;
+    for (ordinal, (kind, index)) in trace.iter().enumerate() {
+        writeln!(
+            trace_file,
+            "{}",
+            serde_json::json!({"ordinal":ordinal,"source_type":(["Price","Variant","Product"][*kind]),"entity_index":index})
+        )?;
+    }
+    drop(trace_file);
+    let trace_crc32 = format!(
+        "{:08x}",
+        crc32fast::hash(&std::fs::read(dir.join("workload-trace.jsonl"))?)
+    );
+    let mut state = State::new(products);
+    state.trace = trace.clone();
+    let source = Arc::new(Mutex::new(state));
     let boot_stats = Arc::new(Stats::default());
     let boot_stop = Arc::new(AtomicBool::new(false));
     let boot = tokio::spawn(drive(
@@ -491,6 +579,7 @@ async fn main() -> Result<()> {
         source.clone(),
         boot_stats,
         boot_stop.clone(),
+        options,
     ));
     let mut jobs = JoinSet::new();
     for i in 0..products {
@@ -544,11 +633,13 @@ async fn main() -> Result<()> {
         source.clone(),
         stats.clone(),
         stop.clone(),
+        options,
     ));
     let (tx, mut rx) = mpsc::channel::<(u64, Instant)>(4096);
     let ingest_stats = stats.clone();
     let ingest_handle = handle.clone();
     let ingest_source = source.clone();
+    let ingress_trace = trace.clone();
     let dispatcher = tokio::spawn(async move {
         let mut jobs = JoinSet::new();
         while let Some((ordinal, offered_at)) = rx.recv().await {
@@ -558,11 +649,11 @@ async fn main() -> Result<()> {
             let h = ingest_handle.clone();
             let s = ingest_source.clone();
             let t = ingest_stats.clone();
+            let kind = ingress_trace[ordinal as usize].0;
             jobs.spawn(async move {
                 t.started.fetch_add(1, Ordering::Relaxed);
                 t.ingest_active.fetch_add(1, Ordering::Relaxed);
                 let change = s.lock().unwrap().change(ordinal, offered_at);
-                let kind = ordinal as usize % 3;
                 let start = Instant::now();
                 let result = h.ingest(change).await;
                 t.ingest.record(start.elapsed());
@@ -580,9 +671,6 @@ async fn main() -> Result<()> {
     });
     let start = Instant::now();
     let mut rows = std::fs::File::create(dir.join("samples.jsonl"))?;
-    let total = rate
-        .checked_mul(seconds)
-        .ok_or_else(|| Error::Invalid("load volume overflow".into()))?;
     let mut ordinal = 0;
     let mut next_sample = 1.0;
     let mut samples = Vec::new();
@@ -678,7 +766,11 @@ async fn main() -> Result<()> {
     let metrics = owner.shutdown().await?;
     store.shutdown().await?;
     journal.shutdown().await?;
-    let mut engine = Engine::open(handles.store.clone(), handles.journal.clone(), config).await?;
+    let mut engine = if options.checkpointed {
+        Engine::open_checkpointed(handles.store.clone(), handles.journal.clone(), config).await?
+    } else {
+        Engine::open_ephemeral(handles.store.clone(), config).await?
+    };
     if !engine.is_idle().await? {
         return Err(Error::Invalid("reopen not idle".into()));
     }
@@ -694,9 +786,26 @@ async fn main() -> Result<()> {
     let summary = serde_json::json!({"rate":rate,"duration_seconds":seconds,"products":products,"entity_keyspace":products*3,"worker_slots":4,"worker_delay_ms":0,"entities_per_task_cap":32,"coordinator_operations":operations,"ingress_parallelism":parallelism,"queue_capacity":4096,"at_arrival_stop":at_stop,"after_drain":drained,"drain_seconds":drained.seconds-at_stop.seconds,"trend":trend,"oracle_verified":true,"native_during_arrivals":native_at_stop,"logical_during_arrivals":logical_at_stop,"native_including_drain":native_final,"logical_including_drain":logical_final,"owner_during_arrivals":owner_at_stop,"owner_including_drain":metrics,"phases_during_arrivals":phases_at_stop,"phases":{"ingestion":stats.ingest.snapshot(),"task_acquisition":stats.selection.snapshot(),"snapshot":stats.snapshot.snapshot(),"result_application":stats.apply.snapshot(),"worker_callbacks":stats.worker.snapshot()},"completed_inputs":stats.inputs.load(Ordering::Relaxed),"admitted_tasks":stats.tasks.load(Ordering::Relaxed),"resolver_by_rule":stats.resolve_by_rule.each_ref().map(|c|c.load(Ordering::Relaxed)),"refresh_by_view":stats.refresh_by_view.each_ref().map(|c|c.load(Ordering::Relaxed)),"resolver_callbacks":stats.resolves.load(Ordering::Relaxed),"refresh_callbacks":stats.refreshes.load(Ordering::Relaxed),"worker_peak":stats.worker_peak.load(Ordering::SeqCst),"acknowledged_by_source_type":stats.ingest_by_type.each_ref().map(|c|c.load(Ordering::Relaxed)),"write_metrics_before":writes_before,"write_metrics_after":writes_after});
     let summary = {
         let mut summary = summary;
+        summary["storage_timings_enabled"] = serde_json::json!(storage_timings);
         summary["policy"] = serde_json::json!(policy_name);
         summary["publication_latency"] = publication_latency;
-        summary["execution_mode"] = serde_json::json!("ephemeral");
+        summary["execution_mode"] = serde_json::json!(if options.checkpointed {
+            "checkpointed"
+        } else {
+            "ephemeral"
+        });
+        summary["experiment_controls"] = serde_json::json!(options);
+        summary["sqlite_connection_mode"] = serde_json::json!("separated");
+        summary["point_read_batching"] = serde_json::json!(true);
+        summary["workload_trace_crc32"] = serde_json::json!(trace_crc32);
+        summary["workload_trace_definition"] = serde_json::json!(
+            "explicit ordered source-type/entity multiset; actual offer timestamps are runtime emission times; no planned-time substitution"
+        );
+        summary["free_task_slot_wait_seconds"] =
+            serde_json::json!(stats.free_task_slot_wait_nanos.load(Ordering::Relaxed) as f64 / 1e9);
+        summary["free_task_slot_wait_definition"] = serde_json::json!(
+            "sum of free driver task slots times acquisition/passive wait; includes idle/no-demand time; not eligible-work starvation; bootstrap excluded"
+        );
         summary["ready_queue_before_arrivals"] = serde_json::json!(ready_before);
         summary["ready_queue_at_arrival_stop"] = serde_json::json!(ready_at_stop);
         summary["ready_queue_after_drain"] = serde_json::json!(ready_final);
@@ -785,6 +894,36 @@ mod tests {
         state.publish(&refresh("s-price")).unwrap();
         assert_eq!(state.publication_latencies.len(), 2);
         assert_eq!(state.publication_latencies[1].ordinal, 3);
+    }
+
+    #[test]
+    fn grouped_trace_publication_types_follow_actual_source_not_ordinal_modulo() {
+        let mut state = State::new(4);
+        state.trace = Arc::new(
+            LoadOptions {
+                ready_queue: true,
+                checkpointed: false,
+                portable_reads: false,
+                sequence: controls::Sequence::Grouped,
+                seed: 1,
+            }
+            .trace(12, 4),
+        );
+        for (ordinal, kind) in [(4, "Variant"), (8, "Product"), (0, "Price")] {
+            let change = state.change(ordinal, Instant::now());
+            assert_eq!(change.entity.entity_type, kind);
+            let mut product = refresh("s-product");
+            product.entity.entity_id = change.entity.entity_id.clone();
+            state.publish(&product).unwrap();
+            if kind == "Price" {
+                let mut price = refresh("s-price");
+                price.entity.entity_id = change.entity.entity_id;
+                state.publish(&price).unwrap();
+            }
+            let observation = state.publication_latencies.last().unwrap();
+            assert_eq!(observation.ordinal, ordinal);
+            assert_eq!(observation.source_type, kind);
+        }
     }
 
     #[test]

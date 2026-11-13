@@ -322,6 +322,11 @@ fn ratio(numerator: u64, denominator: u64) -> Option<f64> {
 
 fn write_delta(before: &BackendWriteMetrics, after: &BackendWriteMetrics) -> BackendWriteMetrics {
     BackendWriteMetrics {
+        sqlite_timings: after
+            .sqlite_timings
+            .as_ref()
+            .zip(before.sqlite_timings.as_ref())
+            .map(|(after, before)| after.delta(before)),
         sqlite_applied_writes: after
             .sqlite_applied_writes
             .saturating_sub(before.sqlite_applied_writes),

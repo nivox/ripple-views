@@ -28,8 +28,9 @@
               rust-analyzer
               pkg-config
               jq
+              time
               stdenv.cc
-            ];
+            ] ++ lib.optionals stdenv.hostPlatform.isLinux [ util-linux ];
 
             RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           };

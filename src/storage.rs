@@ -1,14 +1,14 @@
 //! SQLite coordination storage. Blocking SQLite calls run on Tokio's blocking pool.
 use crate::{CasOutcome, CasWrite, CoordinationStore, Error, Result, model::*, validate_cas_batch};
 use async_trait::async_trait;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
@@ -115,14 +115,124 @@ fn reject_batch(count: usize, message: &str) -> Vec<CasOutcome> {
         .collect()
 }
 
-/// Clones share one connection, including for the ephemeral in-memory profile.
+/// Disjoint executor wait and connection-lock wait; operation time includes
+/// JSON work and SQL while holding the connection, including commit time.
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct SqliteTimingSnapshot {
+    pub executor_wait: crate::telemetry::OperationSnapshot,
+    pub connection_wait: crate::telemetry::OperationSnapshot,
+    pub connection_operation: crate::telemetry::OperationSnapshot,
+    pub batch_commit: crate::telemetry::OperationSnapshot,
+    pub by_lane: std::collections::BTreeMap<String, SqliteLaneTimingSnapshot>,
+}
+
+impl SqliteTimingSnapshot {
+    pub fn delta(&self, before: &Self) -> Self {
+        Self {
+            executor_wait: self.executor_wait.delta(&before.executor_wait),
+            connection_wait: self.connection_wait.delta(&before.connection_wait),
+            connection_operation: self
+                .connection_operation
+                .delta(&before.connection_operation),
+            batch_commit: self.batch_commit.delta(&before.batch_commit),
+            by_lane: self
+                .by_lane
+                .iter()
+                .map(|(name, lane)| {
+                    (
+                        name.clone(),
+                        lane.delta(&before.by_lane.get(name).cloned().unwrap_or_default()),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub struct SqliteLaneTimingSnapshot {
+    pub executor_wait: crate::telemetry::OperationSnapshot,
+    pub connection_wait: crate::telemetry::OperationSnapshot,
+    pub connection_operation: crate::telemetry::OperationSnapshot,
+}
+impl SqliteLaneTimingSnapshot {
+    fn delta(&self, before: &Self) -> Self {
+        Self {
+            executor_wait: self.executor_wait.delta(&before.executor_wait),
+            connection_wait: self.connection_wait.delta(&before.connection_wait),
+            connection_operation: self
+                .connection_operation
+                .delta(&before.connection_operation),
+        }
+    }
+}
+#[derive(Default)]
+struct LaneTimings {
+    executor_wait: crate::telemetry::OperationCounters,
+    connection_wait: crate::telemetry::OperationCounters,
+    connection_operation: crate::telemetry::OperationCounters,
+}
+#[derive(Clone, Copy)]
+enum Lane {
+    Write,
+    PointRead,
+    Scan,
+}
+
+#[derive(Default)]
+struct SqliteTimings {
+    lanes: [LaneTimings; 3],
+    enabled: AtomicBool,
+    executor_wait: crate::telemetry::OperationCounters,
+    connection_wait: crate::telemetry::OperationCounters,
+    connection_operation: crate::telemetry::OperationCounters,
+    batch_commit: crate::telemetry::OperationCounters,
+}
+
+/// File profiles use independent serialized write, point-read and scan lanes.
+/// Memory profiles alias all three lanes to one private in-memory database.
+/// Clones share their lane connections; a connection is never used concurrently.
 #[derive(Clone)]
 pub struct SqliteStore {
     connection: Arc<Mutex<Connection>>,
+    point_reads: Arc<Mutex<Connection>>,
+    scans: Arc<Mutex<Connection>>,
     write_counters: Arc<WriteCounters>,
+    timings: Arc<SqliteTimings>,
 }
 
 impl SqliteStore {
+    pub fn enable_timings(&self, enabled: bool) {
+        self.timings.enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn timing_snapshot(&self) -> Option<SqliteTimingSnapshot> {
+        self.timings
+            .enabled
+            .load(Ordering::Relaxed)
+            .then(|| SqliteTimingSnapshot {
+                executor_wait: self.timings.executor_wait.snapshot(),
+                connection_wait: self.timings.connection_wait.snapshot(),
+                connection_operation: self.timings.connection_operation.snapshot(),
+                batch_commit: self.timings.batch_commit.snapshot(),
+                by_lane: ["write", "point-read", "scan"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        let lane = &self.timings.lanes[index];
+                        (
+                            name.into(),
+                            SqliteLaneTimingSnapshot {
+                                executor_wait: lane.executor_wait.snapshot(),
+                                connection_wait: lane.connection_wait.snapshot(),
+                                connection_operation: lane.connection_operation.snapshot(),
+                            },
+                        )
+                    })
+                    .collect(),
+            })
+    }
+
     /// Shared across store clones. Read after pending operations settle for a
     /// consistent benchmark snapshot; concurrent updates may be observed apart.
     pub fn write_metrics(&self) -> SqliteWriteMetrics {
@@ -139,7 +249,29 @@ impl SqliteStore {
     /// Parent directories must already exist.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_owned();
-        tokio::task::spawn_blocking(move || Self::configure(Connection::open(path)?, false)).await?
+        tokio::task::spawn_blocking(move || {
+            // Schema/migrations commit before auxiliary connections can read.
+            let mut store = Self::configure(Connection::open(&path)?, false)?;
+            let open_reader = || -> Result<Arc<Mutex<Connection>>> {
+                let reader = Connection::open_with_flags(
+                    &path,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY
+                        | OpenFlags::SQLITE_OPEN_URI
+                        | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                )?;
+                reader.busy_timeout(Duration::from_secs(5))?;
+                reader.pragma_update(None, "query_only", true)?;
+                let mode: String = reader.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+                if !mode.eq_ignore_ascii_case("wal") {
+                    return Err(Error::Invalid("read lanes require WAL".into()));
+                }
+                Ok(Arc::new(Mutex::new(reader)))
+            };
+            store.point_reads = open_reader()?;
+            store.scans = open_reader()?;
+            Ok(store)
+        })
+        .await?
     }
 
     /// An ephemeral database retained by one shared connection.
@@ -234,9 +366,13 @@ impl SqliteStore {
              PRAGMA user_version=2;",
         )?;
         transaction.commit()?;
+        let connection = Arc::new(Mutex::new(connection));
         Ok(Self {
-            connection: Arc::new(Mutex::new(connection)),
+            point_reads: connection.clone(),
+            scans: connection.clone(),
+            connection,
             write_counters: Arc::new(WriteCounters::default()),
+            timings: Arc::new(SqliteTimings::default()),
         })
     }
 
@@ -245,11 +381,44 @@ impl SqliteStore {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
-        let connection = Arc::clone(&self.connection);
+        self.with_selected_connection(self.connection.clone(), Lane::Write, operation)
+            .await
+    }
+
+    async fn with_selected_connection<T, F>(
+        &self,
+        connection: Arc<Mutex<Connection>>,
+        lane: Lane,
+        operation: F,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    {
+        let timings = self.timings.clone();
+        let enabled = timings.enabled.load(Ordering::Relaxed);
+        let submitted = Instant::now();
         tokio::task::spawn_blocking(move || {
+            let lane = &timings.lanes[lane as usize];
+            if enabled {
+                timings.executor_wait.record_elapsed(submitted, false);
+                lane.executor_wait.record_elapsed(submitted, false);
+            }
+            let mut lock_timer = enabled.then(|| timings.connection_wait.measure(1));
+            let mut lane_lock_timer = enabled.then(|| lane.connection_wait.measure(1));
             let mut guard = connection
                 .lock()
                 .map_err(|_| Error::Backend("SQLite connection mutex poisoned".into()))?;
+            if let Some(timer) = &mut lock_timer {
+                timer.failed = false;
+            }
+            if let Some(timer) = &mut lane_lock_timer {
+                timer.failed = false;
+            }
+            drop(lane_lock_timer);
+            drop(lock_timer);
+            let mut operation_timer = enabled.then(|| timings.connection_operation.measure(1));
+            let mut lane_operation_timer = enabled.then(|| lane.connection_operation.measure(1));
             // An exceptional COMMIT/ROLLBACK failure must never let a later
             // primitive mistake a write inside an unresolved transaction for
             // a durable autocommit, or expose its uncommitted reads as current.
@@ -258,7 +427,14 @@ impl SqliteStore {
                     "SQLite connection has an unresolved transaction; reopen required".into(),
                 ));
             }
-            operation(&mut guard)
+            let result = operation(&mut guard);
+            if let Some(timer) = &mut lane_operation_timer {
+                timer.failed = result.is_err();
+            }
+            if let Some(timer) = &mut operation_timer {
+                timer.failed = result.is_err();
+            }
+            result
         })
         .await?
     }
@@ -297,18 +473,22 @@ impl CoordinationStore for SqliteStore {
 
     async fn get(&self, entity: &EntityRef) -> Result<Option<EntityState>> {
         let key = entity.key();
-        self.with_connection(move |connection| {
-            let payload: Option<String> = connection
-                .query_row(
-                    "SELECT payload FROM entities WHERE entity_key=?1",
-                    [key],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            payload
-                .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
-                .transpose()
-        })
+        self.with_selected_connection(
+            self.point_reads.clone(),
+            Lane::PointRead,
+            move |connection| {
+                let payload: Option<String> = connection
+                    .query_row(
+                        "SELECT payload FROM entities WHERE entity_key=?1",
+                        [key],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                payload
+                    .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
+                    .transpose()
+            },
+        )
         .await
     }
 
@@ -318,28 +498,32 @@ impl CoordinationStore for SqliteStore {
             return Ok(Vec::new());
         }
         let keys: Vec<_> = entities.iter().map(EntityRef::key).collect();
-        self.with_connection(move |connection| {
-            let mut statement =
-                connection.prepare_cached("SELECT payload FROM entities WHERE entity_key=?1")?;
-            let mut bytes = 0usize;
-            let mut records = Vec::with_capacity(keys.len());
-            for key in keys {
-                let payload: Option<String> =
-                    statement.query_row([key], |row| row.get(0)).optional()?;
-                if let Some(payload) = &payload {
-                    bytes = bytes.saturating_add(payload.len());
-                    if bytes > crate::MAX_GET_BATCH_BYTES {
-                        return Err(Error::ReadBatchTooLarge);
+        self.with_selected_connection(
+            self.point_reads.clone(),
+            Lane::PointRead,
+            move |connection| {
+                let mut statement = connection
+                    .prepare_cached("SELECT payload FROM entities WHERE entity_key=?1")?;
+                let mut bytes = 0usize;
+                let mut records = Vec::with_capacity(keys.len());
+                for key in keys {
+                    let payload: Option<String> =
+                        statement.query_row([key], |row| row.get(0)).optional()?;
+                    if let Some(payload) = &payload {
+                        bytes = bytes.saturating_add(payload.len());
+                        if bytes > crate::MAX_GET_BATCH_BYTES {
+                            return Err(Error::ReadBatchTooLarge);
+                        }
                     }
+                    records.push(
+                        payload
+                            .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
+                            .transpose()?,
+                    );
                 }
-                records.push(
-                    payload
-                        .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
-                        .transpose()?,
-                );
-            }
-            Ok(records)
-        })
+                Ok(records)
+            },
+        )
         .await
     }
 
@@ -385,6 +569,7 @@ impl CoordinationStore for SqliteStore {
                 .collect();
         }
         let counters = self.write_counters.clone();
+        let timings = self.timings.clone();
         let result = self
             .with_connection(move |connection| {
                 let transaction =
@@ -412,7 +597,16 @@ impl CoordinationStore for SqliteStore {
                     };
                     outcomes.push(outcome);
                 }
-                transaction.commit()?;
+                let mut timer = timings
+                    .enabled
+                    .load(Ordering::Relaxed)
+                    .then(|| timings.batch_commit.measure(1));
+                let commit = transaction.commit();
+                if let Some(timer) = &mut timer {
+                    timer.failed = commit.is_err();
+                }
+                drop(timer);
+                commit?;
                 counters.committed(applied);
                 Ok(outcomes)
             })
@@ -449,7 +643,7 @@ impl CoordinationStore for SqliteStore {
         // Every serialized entity key is nonempty. An empty lower bound lets
         // both initial and subsequent pages use the primary-key range index.
         let after = after.unwrap_or_default().to_owned();
-        self.with_connection(move |connection| {
+        self.with_selected_connection(self.scans.clone(), Lane::Scan, move |connection| {
             let mut statement = connection.prepare(
                 "SELECT payload FROM entities WHERE entity_key > ?1
                  ORDER BY entity_key COLLATE BINARY LIMIT ?2",
@@ -472,7 +666,7 @@ impl CoordinationStore for SqliteStore {
         let limit = i64::try_from(limit)
             .map_err(|_| Error::Invalid("scan limit exceeds SQLite range".into()))?;
         let after = after.unwrap_or_default().to_owned();
-        self.with_connection(move |connection| {
+        self.with_selected_connection(self.scans.clone(), Lane::Scan, move |connection| {
             let mut statement = connection.prepare(PENDING_SCAN_SQL)?;
             let payloads =
                 statement.query_map(params![after, limit], |row| row.get::<_, String>(0))?;
@@ -483,5 +677,144 @@ impl CoordinationStore for SqliteStore {
             Ok(records)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod lane_tests {
+    use super::*;
+    fn record() -> EntityState {
+        EntityState {
+            entity: crate::scenario::commerce_entity("Product", "lane"),
+            version: Version {
+                lifetime: "life".into(),
+                sequence: 1,
+            },
+            metadata: Metadata::new(),
+            impacts: Default::default(),
+            refreshes: [(
+                "s-product".into(),
+                RefreshDemand {
+                    bounds: Some(Bounds::at(10)),
+                    covered_through: None,
+                },
+            )]
+            .into(),
+        }
+    }
+    #[tokio::test]
+    async fn read_and_scan_lanes_see_committed_state_while_writer_transaction_is_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(directory.path().join("state.sqlite"))
+            .await
+            .unwrap();
+        let initial = record();
+        store.compare_and_set(None, &initial).await.unwrap();
+        let mut replacement = initial.clone();
+        replacement.version.sequence = 2;
+        replacement.refreshes.get_mut("s-product").unwrap().bounds = None;
+        replacement
+            .refreshes
+            .get_mut("s-product")
+            .unwrap()
+            .covered_through = Some(20);
+        let write = PreparedWrite::new(
+            Some(&initial.version),
+            &replacement,
+            serde_json::to_string(&replacement).unwrap(),
+        );
+        let connection = store.connection.clone();
+        let (entered, entered_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let writer = tokio::task::spawn_blocking(move || {
+            let mut guard = connection.lock().unwrap();
+            let transaction = guard
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            assert!(write.execute(&transaction).unwrap());
+            entered.send(()).unwrap();
+            release_rx.recv().unwrap();
+            transaction.commit().unwrap();
+        });
+        entered_rx.await.unwrap();
+        let observed = tokio::time::timeout(Duration::from_secs(5), async {
+            let read = store.get(&initial.entity).await.unwrap();
+            let bulk = store
+                .multi_get(std::slice::from_ref(&initial.entity))
+                .await
+                .unwrap();
+            let scan = store.scan(None, 10).await.unwrap();
+            let pending = store.scan_pending(None, 10).await.unwrap();
+            (read, bulk, scan, pending)
+        })
+        .await;
+        release.send(()).unwrap();
+        writer.await.unwrap();
+        let (read, bulk, scan, pending) =
+            observed.expect("reads must not wait for writer mutex/commit");
+        assert_eq!(read, Some(initial.clone()));
+        assert_eq!(bulk, vec![Some(initial.clone())]);
+        assert_eq!(scan, vec![initial.clone()]);
+        assert_eq!(pending, vec![initial]);
+        assert_eq!(
+            store.get(&replacement.entity).await.unwrap(),
+            Some(replacement)
+        );
+        assert!(store.scan_pending(None, 10).await.unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn a_blocked_scan_lane_does_not_block_point_reads_or_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(directory.path().join("state.sqlite"))
+            .await
+            .unwrap();
+        let connection = store.scans.clone();
+        let (entered, entered_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let scan = tokio::task::spawn_blocking(move || {
+            let _guard = connection.lock().unwrap();
+            entered.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        entered_rx.await.unwrap();
+        let state = record();
+        let observed = tokio::time::timeout(Duration::from_secs(5), async {
+            assert!(store.compare_and_set(None, &state).await.unwrap());
+            assert_eq!(store.get(&state.entity).await.unwrap(), Some(state.clone()));
+        })
+        .await;
+        release.send(()).unwrap();
+        scan.await.unwrap();
+        observed.expect("scan must not monopolize other lanes");
+        assert!(!Arc::ptr_eq(&store.connection, &store.point_reads));
+        assert!(!Arc::ptr_eq(&store.scans, &store.point_reads));
+        let memory = SqliteStore::memory().await.unwrap();
+        assert!(Arc::ptr_eq(&memory.connection, &memory.point_reads));
+        assert!(Arc::ptr_eq(&memory.connection, &memory.scans));
+    }
+    #[tokio::test]
+    async fn auxiliary_connections_are_read_only_and_record_lane_timings() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open(directory.path().join("state.sqlite"))
+            .await
+            .unwrap();
+        store.enable_timings(true);
+        let state = record();
+        assert!(store.compare_and_set(None, &state).await.unwrap());
+        assert_eq!(store.get(&state.entity).await.unwrap(), Some(state));
+        assert_eq!(store.scan_pending(None, 10).await.unwrap().len(), 1);
+        let snapshot = store.timing_snapshot().unwrap();
+        assert_eq!(snapshot.by_lane["write"].connection_operation.calls, 1);
+        assert_eq!(snapshot.by_lane["point-read"].connection_operation.calls, 1);
+        assert_eq!(snapshot.by_lane["scan"].connection_operation.calls, 1);
+        for connection in [&store.point_reads, &store.scans] {
+            assert!(
+                connection
+                    .lock()
+                    .unwrap()
+                    .execute("DELETE FROM entities", [])
+                    .is_err()
+            );
+        }
     }
 }

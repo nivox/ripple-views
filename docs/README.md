@@ -57,7 +57,9 @@ coordination and journal state durable; fixture source/output memory is separate
 
 Admission now selects configurable [round-robin or max-latency policies](scheduling.md)
 over bounded discovery windows. Selected validation and bulk reads reduce read
-amplification; SQLite reads still share the connection/mutex used by writes.
+amplification. File SQLite now separates write, point-read and scan connections;
+independent external read/write combiners preserve batching while scans remain
+serialized on their own connection. See [batching contracts](batching.md).
 The earlier 150 changes/s five-minute point used the previous first-fit policy,
 with publication lag reaching 32 s. A subsequent
 [policy comparison](benchmarks/sustained-mixed/policy-comparison/README.md)
@@ -81,3 +83,9 @@ remote worker claims, project/definition lifecycle, assignment/adoption and
 snapshots/GC. Their presence is not an implementation claim. Bootstrap coverage,
 destination deletion ordering and distributed qualification retain the explicit
 limitations recorded there.
+
+## Experiment roadmap
+
+The repository [test plan](../test-plan.md) defines hypotheses, instrumentation,
+controlled experiments and acceptance criteria for the next performance campaign.
+It is a testing roadmap; implemented protocol contracts remain in this directory.

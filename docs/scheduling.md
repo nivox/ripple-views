@@ -68,6 +68,14 @@ service time across arbitrary backlogs. Achieving that would require broader
 discovery or an additional index. Selected validation reduces read amplification;
 scan frequency and SQLite read/write coupling remain follow-up work.
 
+Discovery resumes after a key cursor and wraps only when the forward scan is
+empty. Continuously arriving greater keys can therefore hide older pending
+records behind that cursor, even when the number of pending records is small.
+Age prioritization cannot protect work it has not discovered. This is separate
+from type ordering and from worker/storage capacity. The
+[deterministic sequence experiment](benchmarks/policy-sequence/README.md)
+reproduces both this limitation and an oldest record outside the first window.
+
 ## Round robin
 
 Exactly two global cursors are retained: `current_project` and `last_work_type`.
@@ -127,6 +135,13 @@ wall time, configured `ViewDefinition.max_latency`, or deadline overdue time.
 Refresh stability continues to control eligibility; ineligible work cannot win
 by age. Resolver demand has no stability delay. The policy is age-prioritized
 and provides no round-robin service bound.
+
+It also provides no global deadline guarantee. Preparation/assigned work is not
+preempted, and publication can depend on further resolver/refresh work and
+storage service. Fast worker callbacks alone do not imply spare pipeline
+capacity. With complete visibility and equal unit costs, age prioritization can
+reduce sequence-dependent burst waiting even when long-run arrivals are below
+service capacity; this does not establish the same bound for the full pipeline.
 
 For A/X age12, A/Y age30 and B/X age20, select A/Y. Once its oldest candidates are
 admitted, the remaining candidates determine the next selection.
