@@ -40,6 +40,13 @@ API). Multiple free slots repeat selection; a policy does not change worker coun
 
 ## Candidate discovery and shared guarantees
 
+Ready-queue discovery can opt into the [oldest-known storage cache
+profile](storage-cache-profiles.md), ranked by eligible unoccupied demand.
+Independent finite population passes repair missing observations. Direct
+admission and ready queues default to the rotating key scans below;
+direct engines can opt in using `Engine::configure_discovery_cache`. Neither
+path promises globally oldest discovery.
+
 Selection operates on a bounded candidate window, not a globally indexed ready
 queue. Rotating pending-index scans visit up to 256 entity records and collect up
 to 1024 eligible input candidates per call. This lookahead is independent of free
@@ -148,7 +155,8 @@ admitted, the remaining candidates determine the next selection.
 
 ## Evidence
 
-Proposed discovery caches remain unimplemented. Occupied-slot knowledge and
+The [storage cache profile](storage-cache-profiles.md) uses oldest-known
+semantics and bounded retention. Occupied-slot knowledge and
 positive candidate retention are different optimizations: the latter changes
 which projects/types the policy can see. A bounded global candidate cache can
 concentrate on hot projects or thrash when project count exceeds cache capacity.

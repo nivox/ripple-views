@@ -1,10 +1,12 @@
 //! Durable demand, ephemeral or checkpointed execution, and backend-neutral tooling.
 pub mod batching;
+pub mod cache;
 pub mod concurrent;
 pub mod engine;
 pub mod journal;
 pub mod model;
 pub mod observations;
+mod pending_cache;
 pub mod ready;
 pub mod scenario;
 mod scheduling;

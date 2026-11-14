@@ -199,6 +199,8 @@ pub struct Telemetry {
     store_get: OperationCounters,
     store_multi_get: OperationCounters,
     store_scan_pending: OperationCounters,
+    store_pending_upper_bound: OperationCounters,
+    store_scan_pending_by_age: OperationCounters,
     store_scan: OperationCounters,
     store_cas: OperationCounters,
     store_cas_batch: OperationCounters,
@@ -215,6 +217,8 @@ pub struct TelemetrySnapshot {
     pub store_get: OperationSnapshot,
     pub store_multi_get: OperationSnapshot,
     pub store_scan_pending: OperationSnapshot,
+    pub store_pending_upper_bound: OperationSnapshot,
+    pub store_scan_pending_by_age: OperationSnapshot,
     pub store_scan: OperationSnapshot,
     pub store_cas: OperationSnapshot,
     pub store_cas_batch: OperationSnapshot,
@@ -232,6 +236,8 @@ impl Telemetry {
             store_get: self.store_get.snapshot(),
             store_multi_get: self.store_multi_get.snapshot(),
             store_scan_pending: self.store_scan_pending.snapshot(),
+            store_pending_upper_bound: self.store_pending_upper_bound.snapshot(),
+            store_scan_pending_by_age: self.store_scan_pending_by_age.snapshot(),
             store_scan: self.store_scan.snapshot(),
             store_cas: self.store_cas.snapshot(),
             store_cas_batch: self.store_cas_batch.snapshot(),
@@ -251,6 +257,12 @@ impl TelemetrySnapshot {
             store_get: self.store_get.delta(&earlier.store_get),
             store_multi_get: self.store_multi_get.delta(&earlier.store_multi_get),
             store_scan_pending: self.store_scan_pending.delta(&earlier.store_scan_pending),
+            store_pending_upper_bound: self
+                .store_pending_upper_bound
+                .delta(&earlier.store_pending_upper_bound),
+            store_scan_pending_by_age: self
+                .store_scan_pending_by_age
+                .delta(&earlier.store_scan_pending_by_age),
             store_scan: self.store_scan.delta(&earlier.store_scan),
             store_cas: self.store_cas.delta(&earlier.store_cas),
             store_cas_batch: self.store_cas_batch.delta(&earlier.store_cas_batch),
@@ -336,6 +348,29 @@ impl CoordinationStore for TimedStore {
         result
     }
 
+    async fn pending_scan_upper_bound(&self) -> Result<Option<String>> {
+        let mut timer = self.telemetry.store_pending_upper_bound.measure(0);
+        let result = self.inner.pending_scan_upper_bound().await;
+        timer.failed = result.is_err();
+        result
+    }
+    async fn scan_upper_bound(&self) -> Result<Option<String>> {
+        let mut timer = self.telemetry.store_scan.measure(0);
+        let result = self.inner.scan_upper_bound().await;
+        timer.failed = result.is_err();
+        result
+    }
+    async fn scan_pending_by_age(
+        &self,
+        after: Option<&crate::PendingAge>,
+        limit: usize,
+    ) -> Result<Vec<EntityState>> {
+        let mut timer = self.telemetry.store_scan_pending_by_age.measure(0);
+        let result = self.inner.scan_pending_by_age(after, limit).await;
+        timer.failed = result.is_err();
+        timer.items = result.as_ref().map_or(0, |rows| rows.len() as u64);
+        result
+    }
     async fn scan_pending(&self, after: Option<&str>, limit: usize) -> Result<Vec<EntityState>> {
         let mut timer = self.telemetry.store_scan_pending.measure(0);
         let result = self.inner.scan_pending(after, limit).await;

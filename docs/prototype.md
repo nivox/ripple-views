@@ -113,7 +113,7 @@ relationship pages and confirmed absence, as specified in [the design](design.md
 
 An input's eligibility is
 `min(latest + stability_period, earliest + max_latency)`. Resolver work has no
-stability delay. Prototype admission uses rotating bounded keyset scans over
+stability delay. Direct, cache-disabled admission uses rotating bounded keyset scans over
 pending records; it is
 not the globally deadline-aware, project-fair scheduler described for the full
 system. An empty `schedule` result is not a quiescence guarantee. `is_idle()`
@@ -127,9 +127,13 @@ Those measurements do not qualify the new policies. The subsequent
 [policy comparison](benchmarks/sustained-mixed/policy-comparison/README.md)
 records their per-change publication latency at 150 changes/s, with one
 five-minute run each; it does not establish a production latency bound.
-Bounded lookahead still
-revalidates candidates that will not be admitted; read amplification and SQLite
-read/write contention remain unresolved.
+Ready queues can opt into a bounded [oldest-known storage cache
+profile](storage-cache-profiles.md), excluding locally occupied work and repairing
+observations through independent population passes. Selected candidate entities
+are authoritatively refreshed before admission. Direct engines can opt in to the
+same profile; caching is disabled by default and authoritative idle checks always
+bypass it. These optimizations do
+not establish a global scheduling or capacity guarantee.
 
 ## Backend contracts and recovery
 

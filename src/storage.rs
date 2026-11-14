@@ -681,6 +681,25 @@ impl CoordinationStore for SqliteStore {
         .await
     }
 
+    async fn pending_scan_upper_bound(&self) -> Result<Option<String>> {
+        self.with_selected_connection(self.scans.clone(), Lane::Scan, |connection| {
+            Ok(connection.query_row(
+                "SELECT MAX(entity_key) FROM entities WHERE pending=1",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+    }
+
+    async fn scan_upper_bound(&self) -> Result<Option<String>> {
+        self.with_selected_connection(self.scans.clone(), Lane::Scan, |connection| {
+            Ok(connection
+                .query_row("SELECT MAX(entity_key) FROM entities", [], |row| row.get(0))?)
+        })
+        .await
+    }
+
     async fn scan_pending(&self, after: Option<&str>, limit: usize) -> Result<Vec<EntityState>> {
         if limit == 0 {
             return Ok(Vec::new());

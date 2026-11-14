@@ -43,6 +43,7 @@ fn settings(target: usize) -> ReadyQueueOptions {
         max_task_bytes: 4096,
         max_ready_bytes: 64 * 1024,
         retry_interval: Duration::from_secs(60),
+        discovery_cache: None,
     }
 }
 async fn queue_when(

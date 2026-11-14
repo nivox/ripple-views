@@ -20,6 +20,7 @@ validate the new worker protocol's performance; fresh matched baselines are need
 
 | Experiment | Fixed conditions | Evidence |
 | --- | --- | --- |
+| [Oldest-known storage cache](storage-cache/report.md) | Corrected worker protocol; fresh original baseline, smoke and matched cache-off/on 300s pair at 150/s | All changes verified; native scan/query elapsed -97.13%, arrival CPU -7.51%, publication p95 +11.24%. Retained opt-in implementation and final report; one pair, no fairness/capacity qualification. |
 | [Refill outcome timing](discovery-productivity/refill-time.md) | Corrected protocol, unchanged scheduling, 300s at 150/s after an overhead screen | No-installation refills consumed 46.14 elapsed seconds, including 35.47s scanning; mostly occupied work, not empty demand. CPU attribution remains open. |
 | [Worker-protocol load rerun](discovery-productivity/worker-protocol-rerun.md) | Corrected message-only worker decisions; two observation pairs and 300s at 150/s | 81000 verified changes; sustained p95/max 46.5/104.4ms, arrival CPU196.25s; descriptive baseline, no causal speedup claim. |
 | [Discovery productivity and tails](discovery-productivity/report.md) | Unchanged separated storage; two alternating instrumentation pairs, then 150/s for 300s | 81300 verified changes including smoke/screens; 65.5% filtered refills, mostly occupied revisits; no threshold tails reproduced, no coalescing change justified. |

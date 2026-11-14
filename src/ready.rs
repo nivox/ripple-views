@@ -20,6 +20,8 @@ pub struct ReadyQueueOptions {
     pub max_ready_bytes: usize,
     /// Bounded discovery retry when demand is sparse, ineligible or unchanged.
     pub retry_interval: Duration,
+    /// Oldest-known storage discovery; None retains legacy rotating scans.
+    pub discovery_cache: Option<crate::cache::CacheOptions>,
 }
 
 impl Default for ReadyQueueOptions {
@@ -30,6 +32,7 @@ impl Default for ReadyQueueOptions {
             max_task_bytes: 1024 * 1024,
             max_ready_bytes: 8 * 1024 * 1024,
             retry_interval: Duration::from_millis(10),
+            discovery_cache: None,
         }
     }
 }
@@ -39,6 +42,9 @@ impl ReadyQueueOptions {
         self.target / 2
     }
     pub(crate) fn validate(&self) -> Result<()> {
+        if let Some(options) = &self.discovery_cache {
+            options.validate()?;
+        }
         crate::engine::validate_batch_limits(
             self.target,
             self.max_inputs_per_task,
@@ -62,6 +68,7 @@ impl ReadyQueueOptions {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ReadyQueueSnapshot {
+    pub discovery_cache: Option<crate::cache::CacheSnapshot>,
     pub target: usize,
     pub low_watermark: usize,
     pub ready_tasks: usize,

@@ -605,7 +605,13 @@ async fn main() -> Result<()> {
     let handle = owner.handle();
     if options.ready_queue {
         handle
-            .configure_ready_queue(u64::MAX, ripple_views::ready::ReadyQueueOptions::default())
+            .configure_ready_queue(
+                u64::MAX,
+                ripple_views::ready::ReadyQueueOptions {
+                    discovery_cache: (arg("RIPPLE_LOAD_CACHE", 0) != 0).then(Default::default),
+                    ..Default::default()
+                },
+            )
             .await?;
     }
     let mut trace_file = std::fs::File::create(dir.join("workload-trace.jsonl"))?;
@@ -872,6 +878,8 @@ async fn main() -> Result<()> {
         summary["process_phases"] = serde_json::json!({"start":process_start,"before_arrivals":process_before,"arrival_stop":process_at_stop,"after_drain":process_after_drain,"after_reopen":process_snapshot()});
         summary["write_metrics_at_arrival_stop"] = serde_json::json!(writes_at_stop);
         summary["storage_timings_enabled"] = serde_json::json!(storage_timings);
+        summary["discovery_cache_enabled"] =
+            serde_json::json!(arg("RIPPLE_LOAD_CACHE", 0) != 0 && options.ready_queue);
         summary["policy"] = serde_json::json!(policy_name);
         summary["publication_latency"] = publication_latency;
         summary["execution_mode"] = serde_json::json!(if options.checkpointed {

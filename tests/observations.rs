@@ -175,6 +175,7 @@ async fn scan_filters_validation_and_refill_ids_reconcile_with_installed_queue_i
             target: 1,
             max_inputs_per_task: 1,
             retry_interval: Duration::from_secs(60),
+            discovery_cache: None,
             ..Default::default()
         },
     )

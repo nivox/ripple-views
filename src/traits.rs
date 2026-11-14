@@ -75,6 +75,28 @@ pub fn validate_journal_batch(entries: &[JournalEntry]) -> Result<()> {
     Ok(())
 }
 
+/// Pending timestamp ordering, independent of wall time and eligibility.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PendingAge {
+    pub pending_since: Timestamp,
+    pub entity_key: String,
+}
+impl PendingAge {
+    pub fn of(state: &EntityState) -> Option<Self> {
+        let pending_since = state
+            .impacts
+            .values()
+            .filter_map(|d| d.bounds)
+            .chain(state.refreshes.values().filter_map(|d| d.bounds))
+            .map(|b| b.earliest)
+            .min()?;
+        Some(Self {
+            pending_since,
+            entity_key: state.entity.key(),
+        })
+    }
+}
+
 /// Durable single-record atomicity. Errors are never interpreted as absence.
 #[async_trait]
 pub trait CoordinationStore: Send + Sync {
@@ -137,6 +159,73 @@ pub trait CoordinationStore: Send + Sync {
     /// Authoritative, bounded keyset scan ordered by EntityRef::key().
     /// Repeated scans from None must eventually expose every persisted record.
     async fn scan(&self, after: Option<&str>, limit: usize) -> Result<Vec<EntityState>>;
+    /// Upper key fence for population of all entity records. The portable
+    /// fallback needs traversal to exhaust; native adapters should use MAX.
+    async fn scan_upper_bound(&self) -> Result<Option<String>> {
+        let mut after = None;
+        loop {
+            let page = self.scan(after.as_deref(), 256).await?;
+            if page.is_empty() {
+                return Ok(after);
+            }
+            after = page.last().map(|s| s.entity.key());
+        }
+    }
+    /// Upper key fence for a finite population pass. Adapters should implement
+    /// a native maximum query; the portable fallback walks pending records.
+    async fn pending_scan_upper_bound(&self) -> Result<Option<String>> {
+        let mut after = None;
+        loop {
+            let page = self.scan_pending(after.as_deref(), 256).await?;
+            if page.is_empty() {
+                return Ok(after);
+            }
+            after = page.last().map(|s| s.entity.key());
+        }
+    }
+
+    /// Age-ordered discovery with entity-key ties; no cross-page snapshot.
+    /// The fallback walks a finite key range, retaining at most `limit` rows.
+    async fn scan_pending_by_age(
+        &self,
+        after: Option<&PendingAge>,
+        limit: usize,
+    ) -> Result<Vec<EntityState>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(upper) = self.pending_scan_upper_bound().await? else {
+            return Ok(Vec::new());
+        };
+        let mut cursor = None;
+        let mut oldest = std::collections::BTreeMap::new();
+        loop {
+            let page = self.scan_pending(cursor.as_deref(), 256).await?;
+            if page.is_empty() {
+                break;
+            }
+            for record in page {
+                let key = record.entity.key();
+                if key > upper {
+                    return Ok(oldest.into_values().collect());
+                }
+                cursor = Some(key);
+                if let Some(age) = PendingAge::of(&record)
+                    && after.is_none_or(|a| &age > a)
+                {
+                    oldest.insert(age, record);
+                    if oldest.len() > limit {
+                        oldest.pop_last();
+                    }
+                }
+            }
+            if cursor.as_ref() == Some(&upper) {
+                break;
+            }
+        }
+        Ok(oldest.into_values().collect())
+    }
+
     /// Bounded keyset discovery of records with pending impact or refresh demand.
     /// The adapter must maintain this projection atomically with entity CAS and
     /// deletion. Returned candidates are revalidated before task admission.

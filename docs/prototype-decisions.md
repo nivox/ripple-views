@@ -102,3 +102,14 @@ mistaken for worker consumption. Refill-tail runway, waiting age, publication
 latency and existing byte/input limits constrain growth. A future live-resize
 operation and per-cycle instrumentation are prerequisites; shrinking preserves
 valid work and controller state remains volatile. See [adaptive sizing](ready-queue.md#further-optimization-adaptive-sizing-not-implemented).
+
+P40: Storage supports registered, bounded advisory cache profiles with component
+ranking/signals, read-through freshness selection and committed-write observation.
+Ready refill can opt into `unassigned-pending-work`: oldest known eligible,
+unoccupied demand, with independent finite population passes and population
+notifications. An older uncached record that remains matching is surfaced by the
+next complete population pass; there is no global oldest-prefix guarantee.
+Existing key scans remain, and age-ordered scans require no additional durable
+source state. Authoritative selected validation, CAS, ownership and idle checks
+remain required. Caching is disabled by default; disabling a configured profile
+restores the original storage path. See [storage cache profiles](storage-cache-profiles.md).

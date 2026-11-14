@@ -409,6 +409,7 @@ struct Finished {
     seconds: f64,
 }
 enum OwnerEvent {
+    CachePopulation,
     Finished(Box<std::result::Result<Finished, tokio::task::JoinError>>),
     Command(Option<Envelope>),
     Tick,
@@ -449,15 +450,22 @@ async fn run(
                     && queue.refill_limit() > 0
             })
             .map(|queue| queue.next_refill);
+        let cache_notifications = engine.discovery_cache_notifications();
         let event = tokio::select! {
             finished=jobs.join_next(), if !jobs.is_empty() => OwnerEvent::Finished(Box::new(finished.expect("nonempty jobs"))),
             envelope=receiver.recv(), if jobs.len()<options.max_operations && (!stopping || !receiver.is_empty()) => OwnerEvent::Command(envelope),
             envelope=control_receiver.recv(), if !stopping || !control_receiver.is_empty() => OwnerEvent::Command(envelope),
             _=async { tokio::time::sleep_until(refill_due.expect("guarded deadline")).await }, if refill_due.is_some() => OwnerEvent::Tick,
             _=source_tracker.changed.notified(), if ready_queue.is_some() => OwnerEvent::Sources,
+            _=async { cache_notifications.as_ref().expect("guarded cache").notified().await }, if cache_notifications.is_some() => OwnerEvent::CachePopulation,
         };
         let owner_started = Instant::now();
         match event {
+            OwnerEvent::CachePopulation => {
+                if let Some(queue) = &mut ready_queue {
+                    queue.wake("wake_cache_population");
+                }
+            }
             OwnerEvent::Tick => {}
             OwnerEvent::Sources => {
                 ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
@@ -935,7 +943,7 @@ async fn run(
                             if engine.execution_mode() != ExecutionMode::Ephemeral || admitting || !engine.executions.is_empty() || !jobs.is_empty() {
                                 Err(Error::Invalid("configure ready queue requires ephemeral mode with no live tasks/admission/I/O".into()))
                             } else { Ok(()) }
-                        });
+                        }).and_then(|()| engine.configure_discovery_cache(queue_options.discovery_cache.clone()));
                         if validation.is_ok() {
                             engine.source_tracker = Some(source_tracker.clone());
                             ready_queue = Some(ReadyQueue::new(queue_options, now));
@@ -1092,9 +1100,11 @@ async fn run(
                             reserved_task_count: admission_reserved,
                             poisoned,
                             metrics: metrics.clone(),
-                            ready_queue: ready_queue
-                                .as_ref()
-                                .map(|queue| queue.snapshot(admitting)),
+                            ready_queue: ready_queue.as_ref().map(|queue| {
+                                let mut snapshot = queue.snapshot(admitting);
+                                snapshot.discovery_cache = engine.discovery_cache_snapshot();
+                                snapshot
+                            }),
                         }));
                     }
                     Command::Ingest(change, tx) => {

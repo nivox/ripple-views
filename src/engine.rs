@@ -113,6 +113,8 @@ pub struct Engine {
     configuration: Configuration,
     pub(crate) executions: BTreeMap<String, Execution>,
     pub(crate) discovery_cursor: Option<String>,
+    pub(crate) discovery_cache: Option<DiscoveryCache>,
+    profiled_store: Option<Arc<crate::cache::ProfiledStore>>,
     pub(crate) scheduler: Scheduler,
     pub(crate) poisoned: bool,
     pub(crate) fence: Arc<std::sync::atomic::AtomicBool>,
@@ -123,7 +125,63 @@ pub struct Engine {
     pub(crate) worker_submissions: BTreeMap<String, crate::worker::Submission>,
 }
 
+#[derive(Clone)]
+pub(crate) struct DiscoveryCache {
+    store: Arc<crate::cache::ProfiledStore>,
+    handle: crate::cache::CacheHandle,
+    profile: Arc<crate::pending_cache::UnassignedPending>,
+}
+
 impl Engine {
+    /// Opt into advisory discovery before admitting live tasks. Disabling
+    /// restores the original store and authoritative/key-ordered access path.
+    pub fn configure_discovery_cache(
+        &mut self,
+        options: Option<crate::cache::CacheOptions>,
+    ) -> Result<()> {
+        // Configuration happens before any accepted I/O or live responsibility.
+        // Reconfiguration reuses the wrapper, dropping the old registration.
+        self.ready()?;
+        if !self.executions.is_empty() {
+            return invalid("configure discovery cache requires no live tasks");
+        }
+        self.discovery_cache = if let Some(options) = options {
+            let store = self
+                .profiled_store
+                .clone()
+                .unwrap_or_else(|| crate::cache::ProfiledStore::new(self.store.clone()));
+            let profile = Arc::new(crate::pending_cache::UnassignedPending::new(
+                self.configuration.clone(),
+            ));
+            let handle = store.register(profile.clone(), options)?;
+            self.store = store.clone();
+            self.profiled_store = Some(store.clone());
+            Some(DiscoveryCache {
+                store,
+                handle,
+                profile,
+            })
+        } else {
+            if let Some(store) = self.profiled_store.take() {
+                self.store = store.inner();
+            }
+            None
+        };
+        self.discovery_cursor = None;
+        Ok(())
+    }
+
+    pub(crate) fn discovery_cache_snapshot(&self) -> Option<crate::cache::CacheSnapshot> {
+        self.discovery_cache
+            .as_ref()
+            .map(|cache| cache.handle.snapshot())
+    }
+    pub(crate) fn discovery_cache_notifications(&self) -> Option<Arc<tokio::sync::Notify>> {
+        self.discovery_cache
+            .as_ref()
+            .map(|cache| cache.handle.notifications())
+    }
+
     pub(crate) fn fragment(&self, executions: BTreeMap<String, Execution>) -> Self {
         Self {
             store: self.store.clone(),
@@ -131,6 +189,8 @@ impl Engine {
             configuration: self.configuration.clone(),
             executions,
             discovery_cursor: self.discovery_cursor.clone(),
+            discovery_cache: self.discovery_cache.clone(),
+            profiled_store: self.profiled_store.clone(),
             scheduler: self.scheduler.clone(),
             poisoned: self.poisoned,
             fence: self.fence.clone(),
@@ -233,6 +293,8 @@ impl Engine {
             configuration,
             executions: BTreeMap::new(),
             discovery_cursor: None,
+            discovery_cache: None,
+            profiled_store: None,
             scheduler: Scheduler::new(policy),
             poisoned: false,
             fence: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -483,7 +545,16 @@ impl Engine {
         mut report: Option<&mut Admission>,
     ) -> Result<Vec<EntityState>> {
         let started = observations::active().map(|o| o.now());
-        let result = self.store.scan_pending(after, limit).await;
+        let result = if purpose == "admission"
+            && let Some(cache) = &self.discovery_cache
+        {
+            cache
+                .store
+                .scan_with_profile(&cache.handle, None, limit)
+                .await
+        } else {
+            self.store.scan_pending(after, limit).await
+        };
         if let Some(o) = observations::active() {
             let rows = result.as_ref().map_or(0, Vec::len);
             let duration = o.now() - started.unwrap();
@@ -535,6 +606,13 @@ impl Engine {
     ) -> Result<Vec<Task>> {
         self.ready()?;
         let capacity = MAX_ACTIVE_TASKS;
+        if let Some(cache) = &self.discovery_cache {
+            cache
+                .profile
+                .update(now, self.executions.values().map(|e| &e.task));
+            cache.handle.refresh();
+            self.discovery_cursor = None;
+        }
         let mut states = self
             .observed_scan(
                 self.discovery_cursor.as_deref(),
@@ -567,7 +645,9 @@ impl Engine {
                 discovered.len().saturating_sub(capacity - tasks.len()),
             );
             tasks.extend(discovered.into_iter().take(capacity - tasks.len()));
-            self.discovery_cursor = Some(candidate.entity.key());
+            if self.discovery_cache.is_none() {
+                self.discovery_cursor = Some(candidate.entity.key());
+            }
             add(report, "cursor_advances", 1);
             if tasks.len() == capacity {
                 break;
@@ -2198,4 +2278,41 @@ fn next(value: u64, label: &str) -> Result<u64> {
 
 fn invalid<T>(message: &str) -> Result<T> {
     Err(Error::Invalid(message.into()))
+}
+
+#[cfg(test)]
+mod cache_option_tests {
+    use super::*;
+    use crate::{cache::CacheOptions, scenario::commerce_configuration, storage::SqliteStore};
+
+    #[tokio::test]
+    async fn cache_configuration_is_opt_in_reversible_and_atomic_on_error() {
+        let store: Arc<dyn CoordinationStore> = Arc::new(SqliteStore::memory().await.unwrap());
+        let mut engine = Engine::open_ephemeral(store.clone(), commerce_configuration())
+            .await
+            .unwrap();
+        assert!(engine.discovery_cache.is_none());
+        assert!(engine.profiled_store.is_none());
+        assert!(Arc::ptr_eq(&engine.store, &store));
+        for _ in 0..3 {
+            engine
+                .configure_discovery_cache(Some(CacheOptions::default()))
+                .unwrap();
+            let cached_store = engine.store.clone();
+            assert!(!Arc::ptr_eq(&cached_store, &store));
+            let invalid = CacheOptions {
+                max_records: 0,
+                ..Default::default()
+            };
+            assert!(engine.configure_discovery_cache(Some(invalid)).is_err());
+            assert!(Arc::ptr_eq(&engine.store, &cached_store));
+            assert!(engine.discovery_cache.is_some());
+            engine.configure_discovery_cache(None).unwrap();
+            assert!(Arc::ptr_eq(&engine.store, &store));
+            assert!(engine.discovery_cache.is_none());
+            assert!(engine.profiled_store.is_none());
+        }
+        engine.configure_discovery_cache(None).unwrap();
+        assert!(Arc::ptr_eq(&engine.store, &store));
+    }
 }

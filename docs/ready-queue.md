@@ -56,7 +56,12 @@ and explicit `set_ready_time(now)` wake a pending refill promptly. Idle
 observations and no-op reconciliation/results do not restart the retry timer;
 otherwise an idle-check loop could continuously create fresh admission jobs.
 Eligibility uses caller-selected monotonic logical time; the wall-time retry timer does not
-advance it. Bounded rotating scans eventually revisit demand beyond one window.
+advance it. Refill can opt into the bounded
+[oldest-known storage cache profile](storage-cache-profiles.md) with
+`ReadyQueueOptions.discovery_cache = Some(CacheOptions::default())`. Independent
+population passes repair missing observations, and population changes wake
+sparse refill. The default `ReadyQueueOptions.discovery_cache = None` retains legacy rotating
+key scans. Authoritative idle checks bypass cached discovery.
 
 Prepared, assigned, completed-but-unreconciled, and admission reservations share
 the existing 1024 live-input cap. Preparation excludes slots represented by every
@@ -81,7 +86,9 @@ rebuilds their candidates with fresh lifetime, bounds, metadata, resolver revisi
 subscription scope and eligibility. Missing/stale candidates are replaced and
 policy selection is recomputed. Each entity is revalidated once in a discovery
 call, including when several work slots use that entity. Unused discovery
-candidates are discarded after the refill; there is no retained candidate pool.
+candidates are discarded after the refill. The storage profile retains bounded
+entity snapshots, not frozen task candidates; selected authoritative reads feed
+those snapshots back into its view.
 
 `CoordinationStore::multi_get` preserves key order, duplicate keys and missing
 records, propagates failures, and requires no cross-record snapshot. Requests
@@ -228,8 +235,9 @@ measurement scope and decisions.
 
 ## Further optimization: adaptive sizing (not implemented)
 
-Occupied-slot caching and targeted reconsideration are also **unimplemented
-investigation options**. The [refill timing report](benchmarks/discovery-productivity/refill-time.md)
+The [oldest-known storage cache profile](storage-cache-profiles.md) implements
+bounded entity retention and coordinator-supplied occupied-slot exclusion.
+The [refill timing report](benchmarks/discovery-productivity/refill-time.md)
 measured 46.14 elapsed seconds in refills that installed nothing, mostly examining
 occupied work. This is elapsed time including I/O waits, not avoidable CPU time.
 A bounded occupied-slot memo would track existing live ownership; a positive
@@ -238,8 +246,12 @@ not let hot projects suppress discovery of uncached projects. Round robin needs
 bounded discovery progress across projects/types, and cache misses must not be
 treated as proof of no demand. New lifetime/revision/eligibility changes and
 assignment settlement require reconsideration and authoritative validation.
-No candidate cache, event-driven scan suppression, new project index or fairness
-guarantee has been adopted. Current rotating scans and sparse repair remain.
+The profile uses best-effort synchronization and independent population scans.
+Legacy rotating discovery remains available with the cache disabled. No new
+fairness guarantee is established.
+The [matched cache load comparison](benchmarks/storage-cache/report.md) measured
+97.13% less native scan/query elapsed time and 7.51% less arrival CPU, with
+11.24% higher publication p95 in one five-minute pair.
 
 The current target is fixed. A future controller could adjust the waiting-task
 target to amortize admission across different worker counts and task costs.

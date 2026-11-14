@@ -160,6 +160,19 @@ impl CoordinationStore for BatchedStore {
     async fn scan(&self, a: Option<&str>, n: usize) -> Result<Vec<EntityState>> {
         self.inner.scan(a, n).await
     }
+    async fn pending_scan_upper_bound(&self) -> Result<Option<String>> {
+        self.inner.pending_scan_upper_bound().await
+    }
+    async fn scan_upper_bound(&self) -> Result<Option<String>> {
+        self.inner.scan_upper_bound().await
+    }
+    async fn scan_pending_by_age(
+        &self,
+        after: Option<&PendingAge>,
+        limit: usize,
+    ) -> Result<Vec<EntityState>> {
+        self.inner.scan_pending_by_age(after, limit).await
+    }
     async fn scan_pending(&self, a: Option<&str>, n: usize) -> Result<Vec<EntityState>> {
         self.inner.scan_pending(a, n).await
     }

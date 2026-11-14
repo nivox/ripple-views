@@ -77,6 +77,7 @@ and actor busy time increased. Each policy has one measured run.
 
 - [Design, time coverage and invariants](design.md).
 - [State model, storage responsibilities and recovery](data-model.md).
+- [Storage cache profiles and oldest-known discovery](storage-cache-profiles.md).
 - [Partition ownership and cooperative reassignment](partitioing.md).
 
 Those documents retain future protocols for promotion and richer checkpoints,
