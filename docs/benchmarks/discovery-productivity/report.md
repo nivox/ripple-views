@@ -9,7 +9,7 @@ in-process harness; they do not validate an external worker protocol or establis
 performance of the corrected drivers. No timing table below has been rewritten.
 
 Execution date: 2026-11-13. This report runs the next experiment in
-[test-plan.md](../../../test-plan.md), stages A and B. The implementation under
+the former `test-plan.md` (since removed), stages A and B. The implementation under
 observation retains separated SQLite write/point-read/scan connections,
 independent bounded read/write combiners, unbatched scans, WAL/FULL, existing
 scheduling, task sizing, source invalidation and ready-queue behavior.

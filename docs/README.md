@@ -86,8 +86,8 @@ snapshots/GC. Their presence is not an implementation claim. Bootstrap coverage,
 destination deletion ordering and distributed qualification retain the explicit
 limitations recorded there.
 
-## Experiment roadmap
+## Experiment history
 
-The repository [test plan](../test-plan.md) defines hypotheses, instrumentation,
-controlled experiments and acceptance criteria for the next performance campaign.
-It is a testing roadmap; implemented protocol contracts remain in this directory.
+Completed experiment methods and findings are retained in the
+[experiment index](benchmarks/README.md). The former `test-plan.md` was removed
+after execution; implemented protocol contracts remain in this directory.

@@ -80,7 +80,7 @@ exposing cases where bounded/forward discovery prevents max latency from seeing
 globally old demand. It does not identify the cause of the historical sustained
 slowdowns or qualify a production latency bound.
 
-Phase 0 of the [test roadmap](../test-plan.md) started on 2026-11-13. The
+Phase 0 of the former `test-plan.md` roadmap (since removed) started on 2026-11-13. The
 pre-change formatting, strict all-target Clippy, default tests and three
 sustained-example tests passed through the pinned Nix shell.
 
