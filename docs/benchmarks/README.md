@@ -20,6 +20,7 @@ validate the new worker protocol's performance; fresh matched baselines are need
 
 | Experiment | Fixed conditions | Evidence |
 | --- | --- | --- |
+| [Five-minute capacity discovery](sustained-capacity/report.md) | Current cache off/on; increasing-rate screens and fresh 300s trials; unchanged four-worker workload | Early passes at 1500/s off and 1400/s on were not a repeatable ceiling: the off repeat and later low-rate trials failed during large I/O stalls. No reliable maximum or causal cache capacity difference established. |
 | [Oldest-known storage cache](storage-cache/report.md) | Corrected worker protocol; fresh original baseline, smoke and matched cache-off/on 300s pair at 150/s | All changes verified; native scan/query elapsed -97.13%, arrival CPU -7.51%, publication p95 +11.24%. Retained opt-in implementation and final report; one pair, no fairness/capacity qualification. |
 | [Durable admission markers](durable-admission/report.md) | Corrected protocol; two reversed-order 300s pairs at 150/s, plus a fresh original baseline | 226500 verified changes including smoke; markers saved 17.7–18.1% arrival CPU but raised p95 about 54% and applied writes 46%. Provisional change discarded to preserve latency; no recovery qualification. |
 | [Refill outcome timing](discovery-productivity/refill-time.md) | Corrected protocol, unchanged scheduling, 300s at 150/s after an overhead screen | No-installation refills consumed 46.14 elapsed seconds, including 35.47s scanning; mostly occupied work, not empty demand. CPU attribution remains open. |
