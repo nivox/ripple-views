@@ -31,6 +31,16 @@ controls and do not define that experiment's task granularity or capacity.
 
 ## Ownership and ordering
 
+The runtime drives `TaskController`, composed behind the public `Engine` facade.
+Its `TaskStore` owns the private execution registry and journal. Accepted I/O
+uses `operation_snapshot` with a task-store snapshot/selected subset, sharing
+the terminal fence but not mutable live state. Completion uses explicit
+`merge_reserved`, `install_new_from`, or `install_selected_from` transfers; the
+actor never inserts/removes raw execution-map records. Ready inventory belongs
+to the controller, and private `WorkerSession` maps expose claim/receipt methods.
+Source mutations run through `IngestionController`; scheduling policy remains
+internal to `Scheduler`. See [the component map](component-map.md) for interfaces.
+
 `ConcurrentOptions.max_operations` limits active I/O operations independently of
 worker parallelism (default 8; allowed 1–1024). `mailbox_capacity` bounds queued
 requests (default 64; allowed 1–4096). A cloneable `CoordinatorHandle` accepts

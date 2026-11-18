@@ -10,6 +10,8 @@ implementation guides identify the subset that exists in the Rust prototype.
 | Topic | Document |
 | --- | --- |
 | Deployment, adapter traits, storage and legacy APIs | [Prototype guide](prototype.md) |
+| Component ownership, interfaces and connection diagram | [Component map](component-map.md) |
+| Simplified interfaces, caller dependencies and an end-to-end trace | [Component walkthrough](component-walkthrough.md) |
 | Ephemeral and checkpointed execution, ordering and recovery | [Task execution modes](task-execution.md) |
 | Worker assignments, resume cursors and bounded submission receipts | [Worker protocol](worker-protocol.md) |
 | Background ephemeral preparation and atomic worker pulls | [Fixed ready queue](ready-queue.md) |

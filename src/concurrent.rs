@@ -1,5 +1,6 @@
 //! One owner for volatile reservations, bounded concurrent durable operations.
 use crate::observations::{self, Context};
+use crate::task_controller::TaskController;
 use crate::worker::{Assignment, InputAck, SubmissionStatus, WorkOffer, WorkRequest};
 use crate::{
     engine::{ApplyResult, MAX_ACTIVE_TASKS, TaskResult},
@@ -9,7 +10,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::{Arc, atomic::Ordering},
     time::Instant,
 };
@@ -346,7 +347,7 @@ impl ConcurrentCoordinator {
         let (control_sender, control_receiver) = mpsc::channel(options.mailbox_capacity);
         let (ready_sender, ready_notifications) = watch::channel(0);
         let owner = tokio::spawn(run(
-            engine,
+            engine.into_controller(),
             receiver,
             control_receiver,
             ready_sender,
@@ -404,7 +405,7 @@ enum Job {
     Idle(oneshot::Sender<Result<bool>>, Result<bool>, u64),
 }
 struct Finished {
-    fragment: Engine,
+    fragment: TaskController,
     job: Job,
     seconds: f64,
 }
@@ -417,7 +418,7 @@ enum OwnerEvent {
 }
 
 async fn run(
-    mut engine: Engine,
+    mut engine: TaskController,
     mut receiver: mpsc::Receiver<Envelope>,
     mut control_receiver: mpsc::Receiver<Envelope>,
     ready_sender: watch::Sender<u64>,
@@ -432,13 +433,13 @@ async fn run(
     let mut metrics = CoordinatorMetrics::default();
     let mut stopping = false;
     let mut generation = 0_u64;
-    let mut ready_queue: Option<ReadyQueue> = None;
     let source_tracker = Arc::new(SourceTracker::default());
     loop {
         if stopping && receiver.is_empty() && control_receiver.is_empty() && jobs.is_empty() {
             break;
         }
-        let refill_due = ready_queue
+        let refill_due = engine
+            .ready_queue
             .as_ref()
             .filter(|queue| {
                 !stopping
@@ -446,7 +447,7 @@ async fn run(
                     && queue.stats.last_error.is_none()
                     && !admitting
                     && jobs.len() < options.max_operations
-                    && engine.active_task_count() < MAX_ACTIVE_TASKS
+                    && engine.task_store.len() < MAX_ACTIVE_TASKS
                     && queue.refill_limit() > 0
             })
             .map(|queue| queue.next_refill);
@@ -456,13 +457,13 @@ async fn run(
             envelope=receiver.recv(), if jobs.len()<options.max_operations && (!stopping || !receiver.is_empty()) => OwnerEvent::Command(envelope),
             envelope=control_receiver.recv(), if !stopping || !control_receiver.is_empty() => OwnerEvent::Command(envelope),
             _=async { tokio::time::sleep_until(refill_due.expect("guarded deadline")).await }, if refill_due.is_some() => OwnerEvent::Tick,
-            _=source_tracker.changed.notified(), if ready_queue.is_some() => OwnerEvent::Sources,
+            _=source_tracker.changed.notified(), if engine.ready_queue.is_some() => OwnerEvent::Sources,
             _=async { cache_notifications.as_ref().expect("guarded cache").notified().await }, if cache_notifications.is_some() => OwnerEvent::CachePopulation,
         };
         let owner_started = Instant::now();
         match event {
             OwnerEvent::CachePopulation => {
-                if let Some(queue) = &mut ready_queue {
+                if let Some(queue) = &mut engine.ready_queue {
                     queue.wake("wake_cache_population");
                 }
             }
@@ -473,7 +474,7 @@ async fn run(
             OwnerEvent::Finished(finished) => {
                 match *finished {
                     Err(_) => {
-                        engine.fence.store(true, Ordering::SeqCst);
+                        engine.task_store.fence().store(true, Ordering::SeqCst);
                         ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
                     }
                     Ok(Finished {
@@ -483,17 +484,14 @@ async fn run(
                     }) => {
                         metrics.operation_seconds += seconds;
                         metrics.operations_completed += 1;
-                        if fragment.poisoned {
-                            engine.fence.store(true, Ordering::SeqCst);
+                        if fragment.task_store.is_poisoned() {
+                            engine.task_store.fence().store(true, Ordering::SeqCst);
                         }
                         match job {
                             Job::AssignWork(tx, result, previous_ids) => {
-                                for (id, execution) in fragment.executions {
-                                    if !previous_ids.contains(&id) {
-                                        engine.executions.insert(id, execution);
-                                    }
-                                }
-                                engine.discovery_cursor = fragment.discovery_cursor;
+                                engine
+                                    .task_store
+                                    .install_new_from(&mut fragment.task_store, &previous_ids);
                                 engine.scheduler = fragment.scheduler;
                                 admitting = false;
                                 admission_reserved = 0;
@@ -508,7 +506,7 @@ async fn run(
                                             })
                                             .collect();
                                         if tx.send(Ok(offer)).is_ok() {
-                                            engine.worker_claims.extend(ids);
+                                            engine.workers.claim(ids);
                                         }
                                     }
                                     Err(error) => {
@@ -520,21 +518,20 @@ async fn run(
                                 merge(&mut engine, &mut fragment, &ids);
                                 busy.retain(|id| !ids.contains(id));
                                 busy_submissions.remove(&id);
-                                if let Some(submission) = fragment.worker_submissions.remove(&id) {
-                                    engine.worker_submissions.insert(id, submission);
-                                }
-                                if let Some(queue) = &mut ready_queue {
+                                engine
+                                    .workers
+                                    .merge_submission_from(&mut fragment.workers, &id);
+                                if let Some(queue) = &mut engine.ready_queue {
                                     queue.wake("wake_result_settlement");
                                 }
                                 let _ = tx.send(result.and_then(|r| engine.ready().map(|()| r)));
                             }
                             Job::ReadyRefill(result, observed_wake, refill_id, started_ns) => {
-                                engine.discovery_cursor = fragment.discovery_cursor;
                                 engine.scheduler = fragment.scheduler;
                                 admitting = false;
                                 admission_reserved = 0;
                                 admission_batches_reserved = 0;
-                                let queue = ready_queue.as_mut().expect("configured refill");
+                                let queue = engine.ready_queue.as_mut().expect("configured refill");
                                 let prepared_before = queue.stats.prepared_inputs;
                                 let tasks_before = queue.stats.prepared_tasks;
                                 let stale_before = queue.stats.discarded_preparation_inputs;
@@ -578,13 +575,10 @@ async fn run(
                                                 queue.stats.last_error = Some(error.to_string());
                                                 break;
                                             }
-                                            for id in ids {
-                                                if let Some(execution) =
-                                                    fragment.executions.remove(&id)
-                                                {
-                                                    engine.executions.insert(id, execution);
-                                                }
-                                            }
+                                            engine.task_store.install_selected_from(
+                                                &mut fragment.task_store,
+                                                &ids.into_iter().collect(),
+                                            );
                                             progress = true;
                                         }
                                     }
@@ -700,38 +694,25 @@ async fn run(
                                         "refill":refill_id,"start_ns":started_ns,"end_ns":o.now(),"wake_start":observed_wake,
                                         "wake_end":queue.wake_generation,"installed_inputs":installed,"installed_tasks":queue.stats.prepared_tasks-tasks_before,
                                         "stale_discards":queue.stats.discarded_preparation_inputs-stale_before,"report":report,
-                                        "ready_tasks":queue.batches.len(),"ready_bytes":queue.bytes,"active_inputs":engine.active_task_count(),
+                                        "ready_tasks":queue.batches.len(),"ready_bytes":queue.bytes,"active_inputs":engine.task_store.len(),
                                         "requested_again":queue.requested,"failed":queue.stats.last_error}));
                                 }
                                 ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
                             }
                             Job::Ingest(tx, result) => {
-                                if let Some(queue) = &mut ready_queue {
+                                if let Some(queue) = &mut engine.ready_queue {
                                     queue.wake("wake_ingestion_completion");
                                 }
                                 let _ = tx.send(result.and_then(|()| engine.ready()));
                             }
                             Job::Schedule(tx, result, previous_ids) => {
-                                // Discovery was exclusive; old slots were only a
-                                // read-only exclusion snapshot. Never reinstall them.
-                                if let Ok(tasks) = &result {
-                                    for task in tasks {
-                                        if let Some(execution) =
-                                            fragment.executions.remove(&task.id)
-                                        {
-                                            engine.executions.insert(task.id.clone(), execution);
-                                        }
-                                    }
-                                } else if fragment.poisoned {
-                                    // Successful earlier journal chunks must remain
-                                    // reserved even when a later chunk failed.
-                                    for (id, execution) in fragment.executions {
-                                        if !previous_ids.contains(&id) {
-                                            engine.executions.insert(id, execution);
-                                        }
-                                    }
+                                // Only new admission responsibility transfers back; the
+                                // exclusion snapshot must never overwrite live results.
+                                if result.is_ok() || fragment.task_store.is_poisoned() {
+                                    engine
+                                        .task_store
+                                        .install_new_from(&mut fragment.task_store, &previous_ids);
                                 }
-                                engine.discovery_cursor = fragment.discovery_cursor;
                                 engine.scheduler = fragment.scheduler;
                                 admission_reserved = 0;
                                 admission_batches_reserved = 0;
@@ -740,22 +721,11 @@ async fn run(
                                     .send(result.and_then(|tasks| engine.ready().map(|()| tasks)));
                             }
                             Job::ScheduleBatches(tx, result, previous_ids) => {
-                                if let Ok(batches) = &result {
-                                    for task in batches.iter().flat_map(|batch| &batch.inputs) {
-                                        if let Some(execution) =
-                                            fragment.executions.remove(&task.id)
-                                        {
-                                            engine.executions.insert(task.id.clone(), execution);
-                                        }
-                                    }
-                                } else if fragment.poisoned {
-                                    for (id, execution) in fragment.executions {
-                                        if !previous_ids.contains(&id) {
-                                            engine.executions.insert(id, execution);
-                                        }
-                                    }
+                                if result.is_ok() || fragment.task_store.is_poisoned() {
+                                    engine
+                                        .task_store
+                                        .install_new_from(&mut fragment.task_store, &previous_ids);
                                 }
-                                engine.discovery_cursor = fragment.discovery_cursor;
                                 engine.scheduler = fragment.scheduler;
                                 admission_reserved = 0;
                                 admission_batches_reserved = 0;
@@ -768,7 +738,7 @@ async fn run(
                                 merge(&mut engine, &mut fragment, &ids);
                                 busy.retain(|id| !ids.contains(id));
                                 if !ids.is_empty()
-                                    && let Some(queue) = &mut ready_queue
+                                    && let Some(queue) = &mut engine.ready_queue
                                 {
                                     queue.wake("wake_result_settlement");
                                 }
@@ -779,7 +749,7 @@ async fn run(
                                 merge(&mut engine, &mut fragment, &ids);
                                 busy.retain(|id| !ids.contains(id));
                                 if !ids.is_empty()
-                                    && let Some(queue) = &mut ready_queue
+                                    && let Some(queue) = &mut engine.ready_queue
                                 {
                                     queue.wake("wake_reconciliation");
                                 }
@@ -790,7 +760,7 @@ async fn run(
                                     && jobs.is_empty()
                                     && receiver.is_empty()
                                     && control_receiver.is_empty()
-                                    && engine.executions.is_empty()
+                                    && engine.task_store.is_empty()
                                     && !admitting;
                                 let _ = tx.send(
                                     result.and_then(|idle| engine.ready().map(|()| idle && quiet)),
@@ -815,7 +785,7 @@ async fn run(
                                 .ready()
                                 .and_then(|()| request.validate())
                                 .and_then(|()| {
-                                    if ready_queue.is_some() {
+                                    if engine.ready_queue.is_some() {
                                         Err(Error::Invalid(
                                             "use worker take_ready while ready queue is configured"
                                                 .into(),
@@ -832,11 +802,12 @@ async fn run(
                             admitting = true;
                             admission_reserved = request
                                 .reservation()
-                                .min(MAX_ACTIVE_TASKS - engine.active_task_count());
+                                .min(MAX_ACTIVE_TASKS - engine.task_store.len());
                             admission_batches_reserved = request.limit();
                             generation = generation.wrapping_add(1);
-                            let previous_ids = engine.executions.keys().cloned().collect();
-                            let mut fragment = engine.fragment(engine.executions.clone());
+                            let previous_ids = engine.task_store.keys().cloned().collect();
+                            let mut fragment =
+                                engine.operation_snapshot(engine.task_store.snapshot());
                             jobs.spawn(async move {
                                 let start = Instant::now();
                                 let result = fragment.dispatch_work(request).await;
@@ -867,10 +838,9 @@ async fn run(
                                 }
                                 engine.register_submission(&id, results)?;
                             }
-                            let submission =
-                                engine.worker_submissions.get(&id).ok_or_else(|| {
-                                    Error::Invalid("unknown worker submission".into())
-                                })?;
+                            let submission = engine.workers.submission(&id).ok_or_else(|| {
+                                Error::Invalid("unknown worker submission".into())
+                            })?;
                             if submission.results.iter().zip(&submission.states).any(
                                 |(r, state)| *state == InputAck::Pending && busy.contains(r.id()),
                             ) {
@@ -881,44 +851,49 @@ async fn run(
                         if let Err(error) = validation {
                             let _ = tx.send(Err(error));
                         } else {
-                            let submission = engine.worker_submissions[&id].clone();
+                            let submission = engine
+                                .workers
+                                .submission(&id)
+                                .expect("validated submission")
+                                .clone();
                             let ids: BTreeSet<_> = submission
                                 .results
                                 .iter()
                                 .zip(&submission.states)
                                 .filter(|(_, s)| **s == InputAck::Pending)
-                                .filter(|(r, _)| engine.executions.contains_key(r.id()))
+                                .filter(|(r, _)| engine.task_store.contains(r.id()))
                                 .map(|(r, _)| r.id().to_string())
                                 .collect();
                             busy.extend(ids.iter().cloned());
                             busy_submissions.insert(id.clone());
                             generation = generation.wrapping_add(1);
-                            let mut fragment = engine.fragment(
-                                ids.iter()
-                                    .map(|id| (id.clone(), engine.executions[id].clone()))
-                                    .collect(),
-                            );
-                            fragment.worker_submissions.insert(id.clone(), submission);
+                            let mut fragment =
+                                engine.operation_snapshot(engine.task_store.select(&ids));
+                            fragment.workers.install_submission(id.clone(), submission);
                             let scope = engine.source_tracker.as_ref().map(|tracker| {
                                 tracker.begin(
-                                    engine.worker_submissions[&id].results.iter().flat_map(|r| {
-                                        match r {
+                                    engine
+                                        .workers
+                                        .submission(&id)
+                                        .expect("validated submission")
+                                        .results
+                                        .iter()
+                                        .flat_map(|r| match r {
                                             TaskResult::Resolution { page, .. } => page
                                                 .targets
                                                 .iter()
                                                 .map(|t| t.entity.clone())
                                                 .collect::<Vec<_>>(),
                                             TaskResult::Refresh { .. } => Vec::new(),
-                                        }
-                                    }),
+                                        }),
                                 )
                             });
                             jobs.spawn(async move {
                                 let _scope = scope;
                                 let start = Instant::now();
                                 let operation = observations::next_id();
-                                let sampled=observations::active().is_some_and(|o|fragment.executions.values().any(|e|o.entity_sampled(&e.task.entity)));
-                                let paths:Vec<_>=if sampled {fragment.executions.values().map(|e|e.task.clone()).collect()}else{Vec::new()};
+                                let sampled=observations::active().is_some_and(|o|fragment.task_store.values().any(|e|o.entity_sampled(&e.task.entity)));
+                                let paths:Vec<_>=if sampled {fragment.task_store.values().map(|e|e.task.clone()).collect()}else{Vec::new()};
                                 let started_ns=observations::active().map_or(0,|o|o.now());
                                 let result = observations::scope(
                                     Context {
@@ -940,20 +915,20 @@ async fn run(
                     }
                     Command::ConfigureReady(now, queue_options, tx) => {
                         let validation = engine.ready().and_then(|()| queue_options.validate()).and_then(|()| {
-                            if engine.execution_mode() != ExecutionMode::Ephemeral || admitting || !engine.executions.is_empty() || !jobs.is_empty() {
+                            if engine.execution_mode() != ExecutionMode::Ephemeral || admitting || !engine.task_store.is_empty() || !jobs.is_empty() {
                                 Err(Error::Invalid("configure ready queue requires ephemeral mode with no live tasks/admission/I/O".into()))
                             } else { Ok(()) }
                         }).and_then(|()| engine.configure_discovery_cache(queue_options.discovery_cache.clone()));
                         if validation.is_ok() {
-                            engine.source_tracker = Some(source_tracker.clone());
-                            ready_queue = Some(ReadyQueue::new(queue_options, now));
+                            engine.set_source_tracker(Some(source_tracker.clone()));
+                            engine.ready_queue = Some(ReadyQueue::new(queue_options, now));
                             generation = generation.wrapping_add(1);
                         }
                         let _ = tx.send(validation);
                     }
                     Command::ReadyTime(now, tx) => {
                         let result = engine.ready().and_then(|()| {
-                            let queue = ready_queue.as_mut().ok_or_else(|| {
+                            let queue = engine.ready_queue.as_mut().ok_or_else(|| {
                                 Error::Invalid("ready queue is not configured".into())
                             })?;
                             if now < queue.now {
@@ -973,12 +948,12 @@ async fn run(
                         }
                         if let Err(error) = engine.ready() {
                             let _ = tx.send(Err(error));
-                        } else if let Some(queue) = &mut ready_queue {
+                        } else if let Some(queue) = &mut engine.ready_queue {
                             let sources = source_tracker.lock();
                             let (removed, retired) = queue.invalidate(&sources);
-                            for id in removed {
-                                engine.executions.remove(&id);
-                            }
+                            engine
+                                .task_store
+                                .discard_prepared(&removed.into_iter().collect());
                             let mut claimed = None;
                             if let Some(error) = &queue.stats.last_error {
                                 let _ = tx.send(Err(Error::Backend(format!(
@@ -1002,7 +977,7 @@ async fn run(
                                     batch.inputs.iter().map(|i| i.id.clone()).collect();
                                 match tx.send(Ok(Some(batch))) {
                                     Ok(()) => {
-                                        engine.worker_claims.extend(assigned_ids);
+                                        engine.workers.claim(assigned_ids);
                                         queue.stats.claimed_tasks += 1;
                                         queue.stats.claimed_inputs += count as u64;
                                         if queue.batches.len() == queue.options.low_watermark()
@@ -1055,12 +1030,13 @@ async fn run(
                             Vec::new()
                         } else {
                             engine
-                                .executions
+                                .task_store
                                 .iter()
                                 .filter(|(id, e)| {
                                     e.outcome.is_none()
                                         && !busy.contains(*id)
-                                        && ready_queue
+                                        && engine
+                                            .ready_queue
                                             .as_ref()
                                             .is_none_or(|queue| !queue.contains_input(id))
                                 })
@@ -1074,12 +1050,12 @@ async fn run(
                             .iter()
                             .filter_map(|id| {
                                 engine
-                                    .executions
+                                    .task_store
                                     .get(id)
                                     .map(|execution| execution.batch_id.clone())
                             })
                             .collect();
-                        if let Some(queue) = &ready_queue {
+                        if let Some(queue) = &engine.ready_queue {
                             busy_batches.extend(queue.batch_ids.iter().cloned());
                         }
                         let batches = engine.batches_excluding(&busy_batches);
@@ -1089,18 +1065,18 @@ async fn run(
                             active_batch_ids: engine.active_batch_ids(),
                             active_batch_count: engine.active_batch_count(),
                             reserved_batch_count: admission_batches_reserved,
-                            active_task_ids: engine.executions.keys().cloned().collect(),
+                            active_task_ids: engine.task_store.keys().cloned().collect(),
                             completed_task_ids: engine
-                                .executions
+                                .task_store
                                 .iter()
                                 .filter(|(_, e)| e.outcome.is_some())
                                 .map(|(id, _)| id.clone())
                                 .collect(),
-                            active_task_count: engine.executions.len(),
+                            active_task_count: engine.task_store.len(),
                             reserved_task_count: admission_reserved,
                             poisoned,
                             metrics: metrics.clone(),
-                            ready_queue: ready_queue.as_ref().map(|queue| {
+                            ready_queue: engine.ready_queue.as_ref().map(|queue| {
                                 let mut snapshot = queue.snapshot(admitting);
                                 snapshot.discovery_cache = engine.discovery_cache_snapshot();
                                 snapshot
@@ -1112,7 +1088,8 @@ async fn run(
                             let _ = tx.send(Err(error));
                         } else {
                             generation = generation.wrapping_add(1);
-                            let mut fragment = engine.fragment(BTreeMap::new());
+                            let mut fragment = engine
+                                .operation_snapshot(engine.task_store.select(&BTreeSet::new()));
                             let scope = engine
                                 .source_tracker
                                 .as_ref()
@@ -1136,7 +1113,7 @@ async fn run(
                         }
                     }
                     Command::Schedule(now, limit, tx) => {
-                        if ready_queue.is_some() {
+                        if engine.ready_queue.is_some() {
                             let _ = tx.send(Err(Error::Invalid(
                                 "use take_ready while ready queue is configured".into(),
                             )));
@@ -1146,13 +1123,14 @@ async fn run(
                             let _ = tx.send(Ok(Vec::new()));
                         } else {
                             let limit =
-                                limit.min(MAX_ACTIVE_TASKS.saturating_sub(engine.executions.len()));
+                                limit.min(MAX_ACTIVE_TASKS.saturating_sub(engine.task_store.len()));
                             admitting = true;
                             admission_reserved = limit;
                             admission_batches_reserved = limit;
                             generation = generation.wrapping_add(1);
-                            let previous_ids = engine.executions.keys().cloned().collect();
-                            let mut fragment = engine.fragment(engine.executions.clone());
+                            let previous_ids = engine.task_store.keys().cloned().collect();
+                            let mut fragment =
+                                engine.operation_snapshot(engine.task_store.snapshot());
                             jobs.spawn(async move {
                                 let start = Instant::now();
                                 let result = fragment.discover_and_admit(now, limit).await;
@@ -1168,7 +1146,7 @@ async fn run(
                         let validation = engine.ready().and_then(|()| {
                             crate::engine::validate_batch_limits(max_batches, max_inputs, max_bytes)
                         });
-                        if ready_queue.is_some() {
+                        if engine.ready_queue.is_some() {
                             let _ = tx.send(Err(Error::Invalid(
                                 "use take_ready while ready queue is configured".into(),
                             )));
@@ -1179,12 +1157,13 @@ async fn run(
                         } else {
                             admission_reserved = max_batches
                                 .saturating_mul(max_inputs)
-                                .min(MAX_ACTIVE_TASKS.saturating_sub(engine.executions.len()));
+                                .min(MAX_ACTIVE_TASKS.saturating_sub(engine.task_store.len()));
                             admission_batches_reserved = max_batches;
                             admitting = true;
                             generation = generation.wrapping_add(1);
-                            let previous_ids = engine.executions.keys().cloned().collect();
-                            let mut fragment = engine.fragment(engine.executions.clone());
+                            let previous_ids = engine.task_store.keys().cloned().collect();
+                            let mut fragment =
+                                engine.operation_snapshot(engine.task_store.snapshot());
                             jobs.spawn(async move {
                                 let start = Instant::now();
                                 let result = fragment
@@ -1209,8 +1188,9 @@ async fn run(
                             if ids.len() != results.len()
                                 || ids.iter().any(|id| {
                                     busy.contains(id)
-                                        || !engine.executions.contains_key(id)
-                                        || ready_queue
+                                        || !engine.task_store.contains(id)
+                                        || engine
+                                            .ready_queue
                                             .as_ref()
                                             .is_some_and(|queue| queue.contains_input(id))
                                 })
@@ -1227,11 +1207,8 @@ async fn run(
                         } else {
                             busy.extend(ids.iter().cloned());
                             generation = generation.wrapping_add(1);
-                            let mut fragment = engine.fragment(
-                                ids.iter()
-                                    .map(|id| (id.clone(), engine.executions[id].clone()))
-                                    .collect(),
-                            );
+                            let mut fragment =
+                                engine.operation_snapshot(engine.task_store.select(&ids));
                             let scope = engine.source_tracker.as_ref().map(|tracker| {
                                 tracker.begin(results.iter().flat_map(|result| {
                                     match result {
@@ -1248,8 +1225,8 @@ async fn run(
                                 let _scope = scope;
                                 let start = Instant::now();
                                 let operation = observations::next_id();
-                                let sampled = observations::active().is_some_and(|o|fragment.executions.values().any(|e|o.entity_sampled(&e.task.entity)));
-                                let paths: Vec<_> = if sampled { fragment.executions.values().map(|e|e.task.clone()).collect() } else {Vec::new()};
+                                let sampled = observations::active().is_some_and(|o|fragment.task_store.values().any(|e|o.entity_sampled(&e.task.entity)));
+                                let paths: Vec<_> = if sampled { fragment.task_store.values().map(|e|e.task.clone()).collect() } else {Vec::new()};
                                 let started_ns=observations::active().map_or(0,|o|o.now());
                                 let result = observations::scope(Context{operation,..Default::default()},fragment.apply_results(&results)).await;
                                 if let Some(o) = observations::active() { o.event("result_application",sampled,||serde_json::json!({
@@ -1267,18 +1244,15 @@ async fn run(
                             let _ = tx.send(Err(error));
                         } else {
                             let ids: BTreeSet<_> = engine
-                                .executions
+                                .task_store
                                 .iter()
                                 .filter(|(id, e)| e.outcome.is_some() && !busy.contains(*id))
                                 .map(|(id, _)| id.clone())
                                 .collect();
                             busy.extend(ids.iter().cloned());
                             generation = generation.wrapping_add(1);
-                            let mut fragment = engine.fragment(
-                                ids.iter()
-                                    .map(|id| (id.clone(), engine.executions[id].clone()))
-                                    .collect(),
-                            );
+                            let mut fragment =
+                                engine.operation_snapshot(engine.task_store.select(&ids));
                             jobs.spawn(async move {
                                 let start = Instant::now();
                                 let result = fragment.reconcile().await;
@@ -1293,10 +1267,11 @@ async fn run(
                     Command::Idle(tx) => {
                         if let Err(error) = engine.ready() {
                             let _ = tx.send(Err(error));
-                        } else if !jobs.is_empty() || !engine.executions.is_empty() {
+                        } else if !jobs.is_empty() || !engine.task_store.is_empty() {
                             let _ = tx.send(Ok(false));
                         } else {
-                            let fragment = engine.fragment(BTreeMap::new());
+                            let fragment = engine
+                                .operation_snapshot(engine.task_store.select(&BTreeSet::new()));
                             let observed_generation = generation;
                             jobs.spawn(async move {
                                 let start = Instant::now();
@@ -1314,26 +1289,26 @@ async fn run(
                 metrics.peak_operations = metrics.peak_operations.max(jobs.len());
             }
         }
-        if let Some(queue) = &mut ready_queue {
+        if let Some(queue) = &mut engine.ready_queue {
             let sources = source_tracker.lock();
             let (removed, retired) = queue.invalidate(&sources);
             drop(sources);
             if !removed.is_empty() {
-                for id in removed {
-                    engine.executions.remove(&id);
-                }
+                engine
+                    .task_store
+                    .discard_prepared(&removed.into_iter().collect());
                 generation = generation.wrapping_add(1);
                 ready_sender.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
             }
             drop(retired);
         }
-        if let Some(queue) = &mut ready_queue
+        if let Some(queue) = &mut engine.ready_queue
             && !stopping
             && queue.requested
             && queue.stats.last_error.is_none()
             && !admitting
             && jobs.len() < options.max_operations
-            && engine.active_task_count() < MAX_ACTIVE_TASKS
+            && engine.task_store.len() < MAX_ACTIVE_TASKS
             && queue.refill_limit() > 0
             && queue.next_refill <= tokio::time::Instant::now()
         {
@@ -1356,7 +1331,7 @@ async fn run(
                 o.event("refill_start",o.sampled(refill_id),||serde_json::json!({"refill":refill_id,
                     "requested_ns":queue.requested_ns,"start_ns":started_ns,"wake_generation":observed_wake,
                     "reasons":queue.wake_reasons,"ready_tasks":queue.batches.len(),"ready_bytes":queue.bytes,
-                    "active_inputs":engine.active_task_count(),"operation_slots_used":jobs.len(),"operation_limit":options.max_operations,
+                    "active_inputs":engine.task_store.len(),"operation_slots_used":jobs.len(),"operation_limit":options.max_operations,
                     "max_batches":max_batches,"input_cap":max_inputs,"task_bytes":max_bytes,"remaining_ready_bytes":total_bytes}));
                 queue.wake_reasons.clear();
             }
@@ -1364,10 +1339,10 @@ async fn run(
             admission_batches_reserved = max_batches;
             admission_reserved = max_batches
                 .saturating_mul(max_inputs)
-                .min(MAX_ACTIVE_TASKS - engine.active_task_count());
+                .min(MAX_ACTIVE_TASKS - engine.task_store.len());
             queue.stats.refill_calls += 1;
             generation = generation.wrapping_add(1);
-            let mut fragment = engine.fragment(engine.executions.clone());
+            let mut fragment = engine.operation_snapshot(engine.task_store.snapshot());
             jobs.spawn(async move {
                 let start = Instant::now();
                 let result = observations::scope(
@@ -1397,13 +1372,10 @@ async fn run(
     engine.ready()?;
     Ok(metrics)
 }
-fn merge(engine: &mut Engine, fragment: &mut Engine, ids: &BTreeSet<String>) {
-    for id in ids {
-        engine.executions.remove(id);
-        if let Some(execution) = fragment.executions.remove(id) {
-            engine.executions.insert(id.clone(), execution);
-        }
-    }
+fn merge(engine: &mut TaskController, fragment: &mut TaskController, ids: &BTreeSet<String>) {
+    engine
+        .task_store
+        .merge_reserved(&mut fragment.task_store, ids);
     engine.prune_worker_claims();
 }
 

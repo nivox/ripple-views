@@ -13,6 +13,11 @@ The Rust/Tokio prototype runs as one process and logical partition, using SQLite
 for durable demand/coverage and an optional checkpointed execution journal.
 Storage, journal, resolver and materializer traits permit replacement adapters.
 
+The implementation separates ingestion, scheduling, task lifecycle and task
+storage behind the public `Engine` facade. Start with the
+[component walkthrough](docs/component-walkthrough.md) for interfaces and call
+sequences, or the [component map](docs/component-map.md) for ownership boundaries.
+
 It supports **multi-entity tasks**, per-input completion/recovery,
 bounded concurrent coordination, and opportunistic CAS/journal write combining.
 The current comparison uses **four task workers**, sequential entity callbacks
@@ -38,7 +43,7 @@ profile for compatibility; their configurable worker sweep is a different experi
 
 ## Current evidence and limits
 
-The regular suite passes **128 tests**. The
+The regular suite covers component boundaries, concurrency and recovery. The
 [multi-input comparison](docs/benchmarks/multi-input-four-workers/README.md) shows
 coordination amortization while entity CAS writes stay fixed. The
 [five-minute mixed-source run](docs/benchmarks/sustained-mixed/README.md) validated

@@ -18,6 +18,39 @@ execution durability. The prototype supports `SchedulingPolicy::RoundRobin`
 the selection boundary without changing eligibility, compatibility, batching,
 worker execution, or journal protocols.
 
+## Implementation boundary
+
+`Scheduler` in `src/scheduling.rs` owns pending discovery, the optional discovery
+cache registration, eligibility, selected authoritative validation, compatibility
+grouping and bounded packing. Policy is internal to this component:
+`AdmissionPolicy` in `src/scheduling/policy.rs` exposes candidate selection and
+tentative cursor advancement without storage or execution lifecycle access.
+`SchedulingPolicy` remains the public runtime configuration enum.
+
+`Scheduler::plan` receives an `AdmissionContext` containing immutable
+configuration, coordination-store access, occupied input snapshots, source
+tracking and the shared failure fence. `AdmissionBudget` supplies task/input and
+byte limits, with checkpoint-envelope overhead already deducted by the owner.
+The result is a sequence of `PlannedBatch` values carrying frozen inputs and
+tentative policy state. Planning does not install tasks, append journal records,
+or reconcile demand. It may advance the advisory discovery cursor and acquire
+source watches even when a plan is discarded.
+
+`TaskController` orchestrates admission installation and execution lifecycle;
+`TaskStore` owns checkpoint writes and live state, while the concurrent owner
+supplies admission reservations. The controller commits each plan's policy state
+with the corresponding installation, after creation durability in checkpointed
+mode. The concurrent owner transfers
+scheduler state back only from its exclusive admission job; ingestion and result
+jobs cannot overwrite policy or discovery cursors. Source watches still cross
+planning and ready-queue installation so updates during authoritative reads
+cannot install stale preparation.
+
+The scheduler unit regression checks that discarding a plan leaves demand and
+the admitted policy cursor unchanged. This extraction keeps the public admission
+APIs, policy semantics, and persistence formats unchanged. The remaining
+component boundaries are documented in [the component map](component-map.md).
+
 ## Configuration and scope
 
 Existing `Engine::open` and `ConcurrentCoordinator::open` constructors select

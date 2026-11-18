@@ -133,6 +133,25 @@ pub enum WorkKind {
     },
 }
 
+impl WorkKind {
+    /// Execution ownership is per rule/subscription slot; a newer resolver
+    /// revision still shares the slot held by its frozen predecessor.
+    pub(crate) fn same_slot(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Resolve { rule: left, .. }, Self::Resolve { rule: right, .. }) => {
+                left.id == right.id
+            }
+            (
+                Self::Refresh { subscription: left },
+                Self::Refresh {
+                    subscription: right,
+                },
+            ) => left.id == right.id,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,

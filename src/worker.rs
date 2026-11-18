@@ -7,7 +7,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[async_trait]
 pub trait WorkerResults: Send + Sync {
@@ -142,16 +142,52 @@ pub(crate) struct Submission {
     failed: bool,
 }
 
-impl Engine {
+/// Volatile assignment ownership and bounded retained answers for one owner.
+/// This state is never replayed from the task journal.
+#[derive(Default)]
+pub(crate) struct WorkerSession {
+    claims: BTreeSet<String>,
+    submissions: BTreeMap<String, Submission>,
+}
+
+impl WorkerSession {
+    pub(crate) fn snapshot_claims(&self) -> Self {
+        Self {
+            claims: self.claims.clone(),
+            submissions: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn claim(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.claims.extend(ids);
+    }
+
+    pub(crate) fn submission(&self, id: &str) -> Option<&Submission> {
+        self.submissions.get(id)
+    }
+
+    pub(crate) fn install_submission(&mut self, id: String, submission: Submission) {
+        self.submissions.insert(id, submission);
+    }
+
+    pub(crate) fn merge_submission_from(&mut self, other: &mut Self, id: &str) {
+        if let Some(submission) = other.submissions.remove(id) {
+            self.submissions.insert(id.to_string(), submission);
+        }
+    }
+}
+
+impl crate::task_controller::TaskController {
     /// Supervisor-only reset after all local workers have been stopped/joined.
     /// Durable effects and execution checkpoints remain; answers may be repeated.
     pub fn abandon_worker_session(&mut self) {
-        self.worker_claims.clear();
-        self.worker_submissions.clear();
+        self.workers.claims.clear();
+        self.workers.submissions.clear();
     }
     pub(crate) fn prune_worker_claims(&mut self) {
-        self.worker_claims
-            .retain(|id| self.executions.contains_key(id));
+        self.workers
+            .claims
+            .retain(|id| self.task_store.contains(id));
     }
     /// Explicit dispatch, including recovered inputs and their checkpointed cursors.
     /// A delivered input is offered only once until the owner is reopened.
@@ -173,20 +209,20 @@ impl Engine {
                 max_live_inputs,
             } => {
                 let existing: Vec<_> = self
-                    .executions
+                    .task_store
                     .values()
-                    .filter(|e| e.outcome.is_none() && !self.worker_claims.contains(&e.task.id))
+                    .filter(|e| e.outcome.is_none() && !self.workers.claims.contains(&e.task.id))
                     .take(limit)
                     .map(|e| e.task.clone())
                     .collect();
                 let capacity = max_live_inputs
-                    .saturating_sub(self.executions.len())
+                    .saturating_sub(self.task_store.len())
                     .min(limit.saturating_sub(existing.len()));
                 let new = self.discover_and_admit(now, capacity).await?;
                 offer.admitted_inputs = new.len();
                 offer.admitted_tasks = new.len();
                 for task in existing.into_iter().chain(new) {
-                    let e = &self.executions[&task.id];
+                    let e = self.task_store.get(&task.id).expect("live input");
                     offer.assignments.push(Assignment {
                         id: e.batch_id.clone(),
                         inputs: vec![AssignedInput {
@@ -203,7 +239,9 @@ impl Engine {
                 max_bytes,
             } => {
                 for mut batch in self.batches() {
-                    batch.inputs.retain(|t| !self.worker_claims.contains(&t.id));
+                    batch
+                        .inputs
+                        .retain(|t| !self.workers.claims.contains(&t.id));
                     if !batch.inputs.is_empty() && offer.assignments.len() < limit {
                         offer.assignments.push(self.assignment(batch));
                     }
@@ -223,13 +261,13 @@ impl Engine {
                 }
             }
         }
-        self.worker_claims.extend(
+        self.workers.claims.extend(
             offer
                 .assignments
                 .iter()
                 .flat_map(|a| a.inputs.iter().map(|i| i.task.id.clone())),
         );
-        offer.live_inputs = self.executions.len();
+        offer.live_inputs = self.task_store.len();
         Ok(offer)
     }
     fn assignment(&self, batch: TaskBatch) -> Assignment {
@@ -239,7 +277,12 @@ impl Engine {
                 .inputs
                 .into_iter()
                 .map(|task| AssignedInput {
-                    continuation: self.executions[&task.id].continuation.clone(),
+                    continuation: self
+                        .task_store
+                        .get(&task.id)
+                        .expect("live input")
+                        .continuation
+                        .clone(),
                     task,
                 })
                 .collect(),
@@ -256,7 +299,7 @@ impl Engine {
                 "worker submission requires an ID of 1..=128 bytes and 1..=256 results".into(),
             ));
         }
-        if let Some(previous) = self.worker_submissions.get(id) {
+        if let Some(previous) = self.workers.submissions.get(id) {
             return if previous.results == results {
                 Ok(())
             } else {
@@ -268,14 +311,14 @@ impl Engine {
         let mut seen = BTreeSet::new();
         for result in results {
             if !seen.insert(result.id())
-                || !self.worker_claims.contains(result.id())
-                || !self.executions.contains_key(result.id())
+                || !self.workers.claims.contains(result.id())
+                || !self.task_store.contains(result.id())
             {
                 return Err(Error::Invalid(
                     "duplicate, unassigned, unknown or settled worker input".into(),
                 ));
             }
-            if self.worker_submissions.values().any(|s| {
+            if self.workers.submissions.values().any(|s| {
                 s.results
                     .iter()
                     .zip(&s.states)
@@ -288,11 +331,12 @@ impl Engine {
         }
         let bytes = serde_json::to_vec(results)?.len();
         let items: usize = self
-            .worker_submissions
+            .workers
+            .submissions
             .values()
             .map(|s| s.results.len())
             .sum();
-        let retained: usize = self.worker_submissions.values().map(|s| s.bytes).sum();
+        let retained: usize = self.workers.submissions.values().map(|s| s.bytes).sum();
         if items + results.len() > MAX_ACTIVE_TASKS
             || bytes > MAX_SUBMISSION_BYTES.saturating_sub(retained)
         {
@@ -300,7 +344,7 @@ impl Engine {
                 "worker receipt capacity exceeded; acknowledge completed submissions".into(),
             ));
         }
-        self.worker_submissions.insert(
+        self.workers.submissions.insert(
             id.into(),
             Submission {
                 results: results.to_vec(),
@@ -326,7 +370,8 @@ impl Engine {
     pub async fn retry_worker_submission(&mut self, id: &str) -> Result<SubmissionStatus> {
         self.ready()?;
         let mut submission = self
-            .worker_submissions
+            .workers
+            .submissions
             .remove(id)
             .ok_or_else(|| Error::Invalid("unknown worker submission".into()))?;
         let result = self.advance_submission(id, &mut submission).await;
@@ -334,7 +379,7 @@ impl Engine {
             submission.failed = true;
             Error::WorkerSubmissionFailed(error.to_string())
         });
-        self.worker_submissions.insert(id.into(), submission);
+        self.workers.submissions.insert(id.into(), submission);
         result
     }
     async fn advance_submission(
@@ -353,7 +398,7 @@ impl Engine {
             if s.states[i] != InputAck::Pending {
                 continue;
             }
-            if s.attempted[i] && !self.executions.contains_key(result.id()) {
+            if s.attempted[i] && !self.task_store.contains(result.id()) {
                 s.states[i] = InputAck::Complete;
             } else {
                 pending.push(result.clone());
@@ -401,7 +446,8 @@ impl Engine {
     /// Completed receipts are bounded live responsibility, not a history index.
     pub fn acknowledge_submission(&mut self, id: &str) -> Result<()> {
         let s = self
-            .worker_submissions
+            .workers
+            .submissions
             .get(id)
             .ok_or_else(|| Error::Invalid("unknown worker submission".into()))?;
         if s.failed || s.states.contains(&InputAck::Pending) {
@@ -409,7 +455,7 @@ impl Engine {
                 "worker submission is not fully acknowledged".into(),
             ));
         }
-        self.worker_submissions.remove(id);
+        self.workers.submissions.remove(id);
         Ok(())
     }
 }

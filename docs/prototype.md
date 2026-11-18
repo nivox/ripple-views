@@ -45,16 +45,20 @@ fairness and read-amplification findings.
 | Component | Implementation | Responsibility |
 | --- | --- | --- |
 | Coordination storage | `CoordinationStore`, `SqliteStore` | Authoritative demand, routing metadata, record lifetimes/revisions, and proven coverage |
-| Task history | `Journal`, `FileJournal` | Frozen input snapshots, durable outcomes, and reconciliation markers |
+| Task entity storage | `TaskStore`, optional `Journal`/`FileJournal` | Private execution state, checkpoint transitions and replay; frozen inputs, outcomes, and settlement markers |
+| Ingestion and entity mutations | `IngestionController` | Shared ingress/propagated demand merges, source CAS retries and guarded coverage/revision settlement |
+| Scheduler | `Scheduler`, internal `AdmissionPolicy` | Discovery, eligibility, authoritative validation and compatible admission plans |
 | Impact lookup | `ImpactResolver` | One bounded relationship page using an opaque continuation |
 | Output assembly | `Materializer` | Fetch contributing source data and publish or verify ordered output before returning coverage |
-| Serialized owner | `Engine` | Relevance, demand merging, admission, target application, and completion reconciliation |
+| Task lifecycle | `TaskController`, `WorkerSession`, `ReadyQueue` | Admission installation, worker assignments/receipts, target-before-progress and source-settlement ordering |
+| Public sequential facade | `Engine` | Compatible API delegating to the composed task controller |
 | Concurrent owner | `ConcurrentCoordinator`, `CoordinatorHandle` | Short serialized reservations with bounded overlapping I/O operations |
 | Read/write combining | `BatchedStore`, `BatchedJournal` | Independent point-read/CAS queues, journal batches and per-caller replies |
 | Scenario framework | `BackendFactory`, `Scenario`, scenario runners, `FixtureWorkers` | Reusable inputs, explicit source freshness, controlled execution, and inspectable outputs |
 
 `Engine` mutating methods require `&mut self`; this API remains the sequential
-profile. `ConcurrentCoordinator` serializes reservations while independent
+profile. The [component map](component-map.md) defines implementation ownership
+and exact internal interfaces. `ConcurrentCoordinator` serializes reservations while independent
 ingestion and result operations perform I/O concurrently. Blocking SQLite and journal I/O
 run on Tokio's blocking pool. Worker traits are asynchronous and independent of
 the storage adapters. The scenario driver runs a configurable number of workers
