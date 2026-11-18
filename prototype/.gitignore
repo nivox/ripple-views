@@ -1,0 +1,4 @@
+/target/
+*.sqlite-wal
+*.sqlite-shm
+/docs/benchmarks/sustained-mixed/**/backend/

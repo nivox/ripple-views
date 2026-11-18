@@ -1,10 +1,11 @@
 # Documentation authority
 
-The documents in `docs/` are the authoritative source of information about the
-system. The files in `specs/` are in-progress design work to be consolidated into
-`docs/`; they are not authoritative. If they conflict, follow `docs/`. Consolidate
-accepted design decisions into `docs/` so the authoritative documentation stays
-current.
+The documents in root `docs/` are authoritative for the fresh implementation.
+The previous implementation and its design are archived in `prototype/` as
+reference; they do not define requirements for the rewrite unless explicitly
+accepted into root `docs/`. Within the archive, `prototype/docs/` remains
+authoritative over `prototype/specs/`. Consolidate accepted design decisions
+into root `docs/` so the authoritative documentation stays current.
 
 # Development environment
 

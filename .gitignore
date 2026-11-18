@@ -1,4 +1,8 @@
 /target/
+/prototype/target/
+/.direnv/
+/prototype/.direnv/
+.envrc
 *.sqlite-wal
 *.sqlite-shm
-/docs/benchmarks/sustained-mixed/**/backend/
+/prototype/docs/benchmarks/sustained-mixed/**/backend/
