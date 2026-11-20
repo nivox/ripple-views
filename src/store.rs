@@ -29,6 +29,9 @@ pub struct Versioned<E> {
     pub revision: StoreRevision,
 }
 
+/// Keyed bulk read results, with one entry per input occurrence in any order.
+pub type ReadManyOutcome<K, E> = Vec<(K, Option<Versioned<E>>)>;
+
 /// One conditional mutation of a state record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConditionalWrite<K, E> {
@@ -95,9 +98,10 @@ pub trait EntityStateStore<K, E>: Send + Sync {
     /// an acknowledged write observes that write or a later state.
     async fn read(&self, key: &K) -> Result<Option<Versioned<E>>, StoreError>;
 
-    /// Read one slot per key in request order, including duplicates and confirmed
-    /// absences. Each read has point-read consistency. A shared snapshot is optional.
-    async fn read_many(&self, keys: &[K]) -> Result<Vec<Option<Versioned<E>>>, StoreError>;
+    /// Return one keyed result per request, including duplicates and confirmed
+    /// absences. Result order is unspecified. Each read has point-read
+    /// consistency. A shared snapshot is optional.
+    async fn read_many(&self, keys: &[K]) -> Result<ReadManyOutcome<K, E>, StoreError>;
 
     /// Atomically check the precondition and apply the mutation. An error can
     /// leave the commit status uncertain. Reread before retrying or recomputing.

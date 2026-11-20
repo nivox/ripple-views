@@ -9,7 +9,8 @@ The current library exposes these serializable models in
 [`src/model.rs`](../src/model.rs), plus a dependency builder and helpers for
 timestamp bounds and source pending-demand detection. The
 [entity state store traits](ingestion-model.md#entity-state-stores) define
-storage access for the future ingestion controller.
+storage access for the future ingestion controller and have a
+[SQLite adapter](ingestion-model.md#sqlite-targets).
 
 The previous implementation and design are preserved under
 [`prototype/`](../prototype/README.md). They are reference material for new design

@@ -1,10 +1,12 @@
 # Ripple Views
 
-A fresh Rust library starting with the [ingestion data model](docs/ingestion-model.md)
-in [`src/model.rs`](src/model.rs): source relationships, validated view dependency
-paths, project view selections, and separate source impact and view refresh demand.
-The dependency set and pinned
-development shell are retained from the previous implementation.
+Ripple Views is a Rust library for coordinating materialized views. The
+[ingestion data model](docs/ingestion-model.md) in [`src/model.rs`](src/model.rs)
+covers source relationships, validated view
+dependency paths, project view selections, and separate source impact and view
+refresh demand. The [entity state stores](docs/ingestion-model.md#entity-state-stores)
+use SQLite and support optional opportunistic batching. The dependency set and
+pinned development shell are retained from the previous implementation.
 
 The previous code, tests, benchmarks and design are preserved in
 [`prototype/`](prototype/README.md) as reference. Its

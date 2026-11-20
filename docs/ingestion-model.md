@@ -1,9 +1,10 @@
 # Ingestion data model
 
 The models in [`src/model.rs`](../src/model.rs) separate source relationships,
-static view dependency paths, source impact demand, and view refresh demand. The
-dependency builder, path advancement, and serializable records are implemented. Route derivation,
-ingestion execution, worker protocols, and storage adapters remain to be built.
+static view dependency paths, source impact demand, and view refresh demand.
+The library implements dependency building, path advancement, serializable
+records, and SQLite entity state storage with optional batching. Route
+derivation, ingestion execution, and worker protocols remain to be built.
 
 ## Source relationships and view definitions
 
@@ -369,8 +370,9 @@ and deletion. Model serialization itself provides neither durability nor CAS.
 controller can use separate backends or one backend that implements both traits.
 
 Point and bulk reads are authoritative and return each record with its storage
-revision. Bulk reads preserve request order and confirmed absences. Conditional
-writes create only on absence or replace or delete only on a matching revision.
+revision. Bulk reads return unordered key and result pairs, including one entry
+per input occurrence and `None` for confirmed absences. Conditional writes
+create only on absence and replace or delete only on a matching revision.
 Success confirms durability. Conflict confirms the precondition failed. Store
 errors can leave the commit status uncertain.
 
@@ -380,6 +382,51 @@ conflicts, and store errors. A batch-level error guarantees no item was
 attempted. Once any item may have been attempted, the adapter returns a grouped
 outcome that preserves confirmed results and associates unresolved keys with
 their errors. Atomicity applies per record.
+
+### SQLite targets
+
+[`SqliteEntityStore`](../src/sqlite/mod.rs) opens one database target. Build a
+source store and a view store from the same handle to share a database, or
+open a handle for each role to select separate files or in-memory databases.
+Each builder initializes its own entity table and indexes. For example:
+
+```rust
+let db = SqliteEntityStore::open("state.sqlite").await?;
+let source = db.source_builder().build().await?;
+let view = db.view_builder().build().await?;
+```
+
+File targets use a read-only connection and a WAL writer configured with
+`synchronous=FULL`. SQLite serializes writes to the same file. Writers to
+separate files can overlap. Each in-memory target uses one private connection
+for reads and writes, and its data lasts for the lifetime of its handles.
+
+The adapter reads a set of keys per query and executes a nonempty bulk write
+in one transaction. Persistent per-table revision counters fence stale writes across
+deletion, recreation, and reopen. Each put updates the indexed pending timestamp
+in the same conditional statement as the state and revision. The timestamp is
+the earliest outstanding demand and is encoded as eight big-endian bytes to
+preserve the full unsigned timestamp order. Each role indexes pending age across
+all projects and within a project.
+
+### Opportunistic batching
+
+[`BatchedSourceEntityStore` and `BatchedViewEntityStore`](../src/batching/mod.rs)
+wrap any implementation of the corresponding role. Read and write combining
+can be enabled independently. Each enabled queue is bounded. Its worker
+waits for one call and combines compatible calls already queued up to the
+configured item limit. A larger explicit request runs on its own.
+
+The read worker routes native bulk results by key and occurrence. If a
+combined read fails, it splits the requests at caller boundaries and retries
+the smaller read groups. The write worker combines disjoint keys and starts
+the next batch when the next queued request overlaps. It sends each caller
+its own outcome and surfaces uncertain writes for the caller to reconcile.
+
+Once a write enters the queue it still runs if its caller drops the reply.
+`shutdown` closes intake and waits for accepted queued work to finish. The
+wrappers have independent queues for each role and use the connection layout
+of the underlying stores.
 
 ## Differences from the prototype and open decisions
 
