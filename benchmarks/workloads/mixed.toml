@@ -1,0 +1,50 @@
+version = 1
+seed = 42
+
+[key_sets.existing_products]
+role = "source"
+size = 1000
+
+[key_sets.new_products]
+role = "source"
+size = 1000
+
+[key_sets.new_views]
+role = "view"
+size = 1000
+
+[[phases]]
+name = "populate"
+timing = "setup"
+
+[[phases.operations]]
+kind = "create"
+keys = "existing_products"
+count = 1000
+
+[[phases]]
+name = "mixed-traffic"
+timing = "benchmark"
+
+[[phases.operations]]
+kind = "read"
+keys = "existing_products"
+count = 7000
+missing_percent = 10
+
+[[phases.operations]]
+kind = "increment"
+keys = "existing_products"
+count = 2000
+distribution = "hot_set"
+hot_keys = 4
+
+[[phases.operations]]
+kind = "create"
+keys = "new_products"
+count = 1000
+
+[[phases.operations]]
+kind = "create"
+keys = "new_views"
+count = 1000

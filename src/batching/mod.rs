@@ -1,8 +1,16 @@
 //! Optional opportunistic batching for the entity state stores.
 
+mod pipeline;
 mod reads;
+mod trace;
 mod writes;
 
+use self::{
+    pipeline::LaneHandle,
+    reads::{ReadJob, ReadLane},
+    trace::{BatchKind, BatchTracer},
+    writes::{WriteJob, WriteLane},
+};
 use crate::{
     model::{EntityRef, SourceEntityState, ViewEntityRef, ViewEntityState},
     store::{
@@ -11,32 +19,100 @@ use crate::{
     },
 };
 use async_trait::async_trait;
-use std::{collections::BTreeSet, future::Future, sync::Arc};
-use tokio::{
-    sync::{Mutex, RwLock, RwLockReadGuard, Semaphore, mpsc, oneshot, watch},
-    task::JoinHandle,
-};
+#[cfg(feature = "opentelemetry")]
+use opentelemetry::global::BoxedTracer;
+use std::{collections::BTreeSet, sync::Arc};
+use tokio::sync::{RwLock, RwLockReadGuard, Semaphore, oneshot};
 
-/// Limits for one enabled queue. An explicit request larger than
-/// `max_items` runs on its own.
+/// Limits for one enabled batching lane.
+///
+/// For writes, an explicit `write_many` request larger than `max_items`
+/// bypasses the batching pipeline and goes directly to the backend.
 #[derive(Clone, Copy, Debug)]
 pub struct BatchLimits {
     pub queue_capacity: usize,
     pub max_items: usize,
+    pub max_in_flight: usize,
+    pub max_deferred: usize,
+}
+
+impl BatchLimits {
+    pub const DEFAULT_MAX_IN_FLIGHT: usize = 1;
+
+    /// Create limits with `max_in_flight = 1` and `max_deferred = 2 * queue_capacity`.
+    pub fn new(queue_capacity: usize, max_items: usize) -> Self {
+        Self {
+            queue_capacity,
+            max_items,
+            max_in_flight: Self::DEFAULT_MAX_IN_FLIGHT,
+            max_deferred: queue_capacity.saturating_mul(2),
+        }
+    }
+
+    pub fn with_max_in_flight(mut self, max_in_flight: usize) -> Self {
+        self.max_in_flight = max_in_flight;
+        self
+    }
+
+    pub fn with_max_deferred(mut self, max_deferred: usize) -> Self {
+        self.max_deferred = max_deferred;
+        self
+    }
+}
+
+/// Limits for the read batching lane.
+///
+/// Explicit `read_many` requests larger than `direct_threshold` bypass the
+/// batching pipeline and go directly to the backend.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadBatchLimits {
+    pub queue_capacity: usize,
+    pub max_items: usize,
+    pub max_in_flight: usize,
+    pub max_deferred: usize,
+    pub direct_threshold: usize,
+}
+
+impl ReadBatchLimits {
+    pub const DEFAULT_MAX_IN_FLIGHT: usize = 4;
+
+    /// Create read limits with `max_in_flight = 4`, `max_deferred = 2 * queue_capacity`,
+    /// and `direct_threshold = max_items`.
+    pub fn new(queue_capacity: usize, max_items: usize) -> Self {
+        Self {
+            queue_capacity,
+            max_items,
+            max_in_flight: Self::DEFAULT_MAX_IN_FLIGHT,
+            max_deferred: queue_capacity.saturating_mul(2),
+            direct_threshold: max_items,
+        }
+    }
+
+    pub fn with_direct_threshold(mut self, direct_threshold: usize) -> Self {
+        self.direct_threshold = direct_threshold;
+        self
+    }
+
+    pub fn with_max_in_flight(mut self, max_in_flight: usize) -> Self {
+        self.max_in_flight = max_in_flight;
+        self
+    }
+
+    pub fn with_max_deferred(mut self, max_deferred: usize) -> Self {
+        self.max_deferred = max_deferred;
+        self
+    }
 }
 
 /// Enable combining independently for reads and writes.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BatchingOptions {
-    pub reads: Option<BatchLimits>,
+    pub reads: Option<ReadBatchLimits>,
     pub writes: Option<BatchLimits>,
 }
 
 pub type BatchedSourceEntityStore = BatchedEntityStore<EntityRef, SourceEntityState>;
 pub type BatchedViewEntityStore = BatchedEntityStore<ViewEntityRef, ViewEntityState>;
-
-type ReadLane<K, E> = Lane<K, ReadManyOutcome<K, E>>;
-type WriteLane<K, E> = Lane<ConditionalWrite<K, E>, BulkWriteOutcome<K>>;
 
 /// Use the source or view alias to construct a wrapper for that role.
 pub struct BatchedEntityStore<K, E> {
@@ -52,7 +128,30 @@ impl BatchedSourceEntityStore {
         inner: Arc<dyn SourceEntityStore>,
         options: BatchingOptions,
     ) -> Result<Self, StoreError> {
-        Self::wrap(inner, options, |state| &state.entity)
+        Self::wrap(
+            inner,
+            options,
+            |state| &state.entity,
+            #[cfg(feature = "opentelemetry")]
+            BatchTracer::new(None, "source"),
+            #[cfg(not(feature = "opentelemetry"))]
+            BatchTracer::disabled(),
+        )
+    }
+
+    /// Trace native calls made by the optional source read and write pipelines.
+    #[cfg(feature = "opentelemetry")]
+    pub fn new_with_tracer(
+        inner: Arc<dyn SourceEntityStore>,
+        options: BatchingOptions,
+        tracer: BoxedTracer,
+    ) -> Result<Self, StoreError> {
+        Self::wrap(
+            inner,
+            options,
+            |state| &state.entity,
+            BatchTracer::new(Some(tracer), "source"),
+        )
     }
 }
 
@@ -61,7 +160,30 @@ impl BatchedViewEntityStore {
         inner: Arc<dyn ViewEntityStore>,
         options: BatchingOptions,
     ) -> Result<Self, StoreError> {
-        Self::wrap(inner, options, |state| &state.entity)
+        Self::wrap(
+            inner,
+            options,
+            |state| &state.entity,
+            #[cfg(feature = "opentelemetry")]
+            BatchTracer::new(None, "view"),
+            #[cfg(not(feature = "opentelemetry"))]
+            BatchTracer::disabled(),
+        )
+    }
+
+    /// Trace native calls made by the optional view read and write pipelines.
+    #[cfg(feature = "opentelemetry")]
+    pub fn new_with_tracer(
+        inner: Arc<dyn ViewEntityStore>,
+        options: BatchingOptions,
+        tracer: BoxedTracer,
+    ) -> Result<Self, StoreError> {
+        Self::wrap(
+            inner,
+            options,
+            |state| &state.entity,
+            BatchTracer::new(Some(tracer), "view"),
+        )
     }
 }
 
@@ -77,30 +199,54 @@ where
         inner: Arc<dyn EntityStateStore<K, E>>,
         options: BatchingOptions,
         state_key: fn(&E) -> &K,
+        tracer: BatchTracer,
     ) -> Result<Self, StoreError> {
-        for limits in [options.reads, options.writes].into_iter().flatten() {
+        for limits in [
+            options.reads.map(|r| BatchLimits {
+                queue_capacity: r.queue_capacity,
+                max_items: r.max_items,
+                max_in_flight: r.max_in_flight,
+                max_deferred: r.max_deferred,
+            }),
+            options.writes,
+        ]
+        .into_iter()
+        .flatten()
+        {
             if !(1..=Semaphore::MAX_PERMITS).contains(&limits.queue_capacity)
                 || limits.max_items == 0
+                || !(1..=Semaphore::MAX_PERMITS).contains(&limits.max_in_flight)
+                || limits.max_deferred == 0
             {
                 return Err(StoreError::new("invalid entity store batching limits"));
             }
+        }
+        if let Some(read_limits) = options.reads
+            && read_limits.direct_threshold > read_limits.max_items
+        {
+            return Err(StoreError::new("invalid entity store batching limits"));
         }
         if options.reads.is_some() || options.writes.is_some() {
             tokio::runtime::Handle::try_current().map_err(StoreError::new)?;
         }
 
         let reads = options.reads.map(|limits| {
-            let inner = inner.clone();
-            Lane::start(limits, |inbox| {
-                reads::run(inner, inbox, limits.max_items, state_key)
-            })
+            reads::start(
+                inner.clone(),
+                limits,
+                state_key,
+                tracer.for_kind(BatchKind::Read),
+            )
         });
         let writes = options.writes.map(|limits| {
-            let inner = inner.clone();
-            Lane::start(limits, |inbox| {
-                writes::run(inner, inbox, limits.max_items, state_key)
-            })
+            writes::start(
+                inner.clone(),
+                limits,
+                state_key,
+                tracer.for_kind(BatchKind::Write),
+            )
         });
+
         Ok(Self {
             inner,
             reads,
@@ -110,7 +256,7 @@ where
         })
     }
 
-    /// Close intake and wait for both queues to finish accepted requests.
+    /// Close intake and wait for all queues and direct calls to finish.
     pub async fn shutdown(&self) -> Result<(), StoreError> {
         let close_direct = async { *self.direct_closed.write().await = true };
         let (_, reads, writes) = tokio::join!(
@@ -142,14 +288,13 @@ where
             let _guard = self.direct().await?;
             return self.inner.read(key).await;
         };
-        let mut rows = lane
-            .submit(std::slice::from_ref(key), true)
-            .await?
-            .await
-            .map_err(StoreError::new)??;
-        rows.pop()
-            .map(|(_, record)| record)
-            .ok_or_else(|| StoreError::new("missing point read outcome"))
+        let (reply, response) = oneshot::channel();
+        lane.submit(|| ReadJob::Point {
+            key: key.clone(),
+            reply,
+        })
+        .await?;
+        response.await.map_err(StoreError::new)?
     }
 
     async fn read_many(&self, keys: &[K]) -> Result<ReadManyOutcome<K, E>, StoreError> {
@@ -161,10 +306,17 @@ where
             lane.check_open()?;
             return Ok(Vec::new());
         }
-        lane.submit(keys, false)
-            .await?
-            .await
-            .map_err(StoreError::new)?
+        if keys.len() > lane.direct_threshold() {
+            let _guard = self.direct().await?;
+            return self.inner.read_many(keys).await;
+        }
+        let (reply, response) = oneshot::channel();
+        lane.submit(|| ReadJob::Bulk {
+            keys: keys.to_vec(),
+            reply,
+        })
+        .await?;
+        response.await.map_err(StoreError::new)?
     }
 
     async fn write(&self, request: &ConditionalWrite<K, E>) -> Result<WriteOutcome, StoreError> {
@@ -172,18 +324,13 @@ where
             let _guard = self.direct().await?;
             return self.inner.write(request).await;
         };
-        let mut outcome = lane
-            .submit(std::slice::from_ref(request), true)
-            .await?
-            .await
-            .map_err(StoreError::new)??;
-        if let Some((_, error)) = outcome.store_errors.pop() {
-            return Err(error);
-        }
-        if outcome.has_conflicts() {
-            return Ok(WriteOutcome::Conflict);
-        }
-        Ok(WriteOutcome::Success)
+        let (reply, response) = oneshot::channel();
+        lane.submit(|| WriteJob::Point {
+            request: request.clone(),
+            reply,
+        })
+        .await?;
+        response.await.map_err(StoreError::new)?
     }
 
     async fn write_many(
@@ -204,8 +351,18 @@ where
                 return Err(StoreError::new("bulk write repeats an entity key"));
             }
         }
+        if requests.len() > lane.direct_threshold() {
+            let _guard = self.direct().await?;
+            return self.inner.write_many(requests).await;
+        }
 
-        match lane.submit(requests, false).await?.await {
+        let (reply, response) = oneshot::channel();
+        lane.submit(|| WriteJob::Bulk {
+            requests: requests.to_vec(),
+            reply,
+        })
+        .await?;
+        match response.await {
             Ok(outcome) => outcome,
             Err(error) => Ok(writes::failed_outcome(
                 requests
@@ -217,115 +374,7 @@ where
     }
 }
 
-type Reply<O> = oneshot::Sender<Result<O, StoreError>>;
-
-struct Job<I, O> {
-    items: Vec<I>,
-    point: bool,
-    reply: Reply<O>,
-}
-
-struct Lane<I, O> {
-    sender: mpsc::Sender<Job<I, O>>,
-    close: watch::Sender<bool>,
-    worker: Mutex<Option<JoinHandle<()>>>,
-}
-
-impl<I, O> Lane<I, O> {
-    fn check_open(&self) -> Result<(), StoreError> {
-        if *self.close.borrow() || self.sender.is_closed() {
-            Err(closed_error())
-        } else {
-            Ok(())
-        }
-    }
-
-    async fn shutdown(&self) -> Result<(), StoreError> {
-        self.close.send_replace(true);
-        let mut worker = self.worker.lock().await;
-        if let Some(join) = worker.as_mut() {
-            let result = join.await;
-            *worker = None;
-            result.map_err(StoreError::new)?;
-        }
-        Ok(())
-    }
-}
-
-impl<I: Clone, O> Lane<I, O> {
-    fn start<F>(limits: BatchLimits, run: impl FnOnce(Inbox<I, O>) -> F) -> Self
-    where
-        F: Future<Output = ()> + Send + 'static,
-    {
-        let (sender, receiver) = mpsc::channel(limits.queue_capacity);
-        let (close, closing) = watch::channel(false);
-        let task = tokio::spawn(run(Inbox {
-            receiver,
-            closing,
-            carry: None,
-        }));
-        Self {
-            sender,
-            close,
-            worker: Mutex::new(Some(task)),
-        }
-    }
-
-    async fn submit(
-        &self,
-        items: &[I],
-        point: bool,
-    ) -> Result<oneshot::Receiver<Result<O, StoreError>>, StoreError> {
-        self.check_open()?;
-        let permit = self.sender.reserve().await.map_err(|_| closed_error())?;
-        let items = items.to_vec();
-        let closing = self.close.borrow();
-        if *closing {
-            return Err(closed_error());
-        }
-        let (reply, response) = oneshot::channel();
-        permit.send(Job {
-            items,
-            point,
-            reply,
-        });
-        Ok(response)
-    }
-}
-
-struct Inbox<I, O> {
-    receiver: mpsc::Receiver<Job<I, O>>,
-    closing: watch::Receiver<bool>,
-    carry: Option<Job<I, O>>,
-}
-
-impl<I, O> Inbox<I, O> {
-    async fn next(&mut self) -> Option<Job<I, O>> {
-        if *self.closing.borrow() {
-            self.receiver.close();
-        }
-        if let Some(job) = self.carry.take() {
-            return Some(job);
-        }
-        if self.receiver.is_closed() {
-            return self.receiver.recv().await;
-        }
-        tokio::select! {
-            biased;
-            _ = self.closing.changed() => {
-                self.receiver.close();
-                self.receiver.recv().await
-            }
-            job = self.receiver.recv() => job,
-        }
-    }
-
-    fn try_next(&mut self) -> Option<Job<I, O>> {
-        self.receiver.try_recv().ok()
-    }
-}
-
-async fn shutdown_lane<I, O>(lane: &Option<Lane<I, O>>) -> Result<(), StoreError> {
+async fn shutdown_lane<J>(lane: &Option<LaneHandle<J>>) -> Result<(), StoreError> {
     match lane {
         Some(lane) => lane.shutdown().await,
         None => Ok(()),

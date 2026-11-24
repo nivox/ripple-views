@@ -373,3 +373,51 @@ async fn a_locked_source_file_leaves_point_reads_and_a_separate_view_writer_avai
     assert_eq!(view_write.unwrap(), WriteOutcome::Success);
     source_tx.rollback().unwrap();
 }
+
+#[tokio::test]
+async fn read_pool_size_validation_and_concurrent_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pooled.sqlite");
+    assert!(
+        SqliteEntityStore::open_with_read_pool_size(&path, 0)
+            .await
+            .is_err()
+    );
+
+    let default_db = SqliteEntityStore::open(&path).await.unwrap();
+    assert_eq!(
+        default_db.read_pool_size(),
+        SqliteEntityStore::DEFAULT_READ_POOL_SIZE
+    );
+    drop(default_db);
+
+    let mem_db = SqliteEntityStore::memory().await.unwrap();
+    assert_eq!(mem_db.read_pool_size(), 1);
+    drop(mem_db);
+
+    let db = SqliteEntityStore::open_with_read_pool_size(&path, 4)
+        .await
+        .unwrap();
+    assert_eq!(db.read_pool_size(), 4);
+    let sources = db.source_builder().build().await.unwrap();
+    let item = source("pooled-item");
+    assert_eq!(
+        sources.write(&put(item.clone())).await.unwrap(),
+        WriteOutcome::Success
+    );
+
+    let mut reads = Vec::new();
+    for _ in 0..8 {
+        let sources = sources.clone();
+        let key = item.entity.clone();
+        reads.push(tokio::spawn(async move {
+            let found = sources.read(&key).await.unwrap().unwrap();
+            assert_eq!(found.state, source("pooled-item"));
+            let bulk = sources.read_many(&[key]).await.unwrap();
+            assert_eq!(bulk.len(), 1);
+        }));
+    }
+    for handle in reads {
+        handle.await.unwrap();
+    }
+}

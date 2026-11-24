@@ -16,26 +16,120 @@ use crate::{
 use rusqlite::{Connection, OpenFlags, Row, TransactionBehavior, params, params_from_iter};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
-use tokio::{sync::Mutex, task::JoinError};
+use tokio::{
+    sync::{Mutex, OwnedSemaphorePermit, Semaphore},
+    task::JoinError,
+};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_CHUNK_SIZE: usize = 256;
 
 type ConnectionLane = Arc<Mutex<Connection>>;
 
+#[derive(Clone)]
+enum ReaderTarget {
+    Pool {
+        connections: Arc<std::sync::Mutex<Vec<Connection>>>,
+        available: Arc<Semaphore>,
+        size: usize,
+    },
+    Shared(ConnectionLane),
+}
+
+impl ReaderTarget {
+    fn size(&self) -> usize {
+        match self {
+            Self::Pool { size, .. } => *size,
+            Self::Shared(_) => 1,
+        }
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<Result<T, StoreError>, JoinError> {
+        match self {
+            Self::Shared(lane) => run(lane, work).await,
+            Self::Pool {
+                connections,
+                available,
+                ..
+            } => {
+                let permit = available
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("SQLite read pool semaphore closed");
+                let conn = connections
+                    .lock()
+                    .expect("SQLite read pool mutex poisoned")
+                    .pop()
+                    .expect("SQLite read pool connection available under permit");
+                let pool = connections.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut guard = ReturnGuard {
+                        conn: Some(conn),
+                        pool,
+                        _permit: permit,
+                    };
+                    let conn = guard.conn.as_mut().expect("connection present");
+                    if !conn.is_autocommit() {
+                        return Err(StoreError::new(
+                            "SQLite connection has an unresolved transaction",
+                        ));
+                    }
+                    work(conn)
+                })
+                .await
+            }
+        }
+    }
+}
+
+struct ReturnGuard {
+    conn: Option<Connection>,
+    pool: Arc<std::sync::Mutex<Vec<Connection>>>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Drop for ReturnGuard {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take()
+            && let Ok(mut pool) = self.pool.lock()
+        {
+            pool.push(conn);
+        }
+    }
+}
+
 /// A database handle shared by the role stores built from it.
 ///
-/// File targets use a WAL writer and a separate read-only connection. A memory
-/// target uses one private connection for both lanes.
+/// File targets use a WAL writer and a configurable pool of read-only
+/// connections. A memory target uses one private connection for both lanes.
 #[derive(Clone)]
 pub struct SqliteEntityStore {
-    reader: ConnectionLane,
+    reader: ReaderTarget,
     writer: ConnectionLane,
 }
 
 impl SqliteEntityStore {
-    /// Open or create a file-backed database. Its parent directory must exist.
+    pub const DEFAULT_READ_POOL_SIZE: usize = 4;
+
+    /// Open or create a file-backed database with `DEFAULT_READ_POOL_SIZE`
+    /// read-only connections. Its parent directory must exist.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        Self::open_with_read_pool_size(path, Self::DEFAULT_READ_POOL_SIZE).await
+    }
+
+    /// Open or create a file-backed database with `read_pool_size` read-only
+    /// connections and a dedicated WAL writer connection.
+    pub async fn open_with_read_pool_size(
+        path: impl AsRef<Path>,
+        read_pool_size: usize,
+    ) -> Result<Self, StoreError> {
+        if !(1..=Semaphore::MAX_PERMITS).contains(&read_pool_size) {
+            return Err(StoreError::new("invalid SQLite read pool size"));
+        }
         let path = path.as_ref().to_owned();
         tokio::task::spawn_blocking(move || {
             let writer = Connection::open_with_flags(
@@ -54,11 +148,19 @@ impl SqliteEntityStore {
                 .pragma_update(None, "synchronous", "FULL")
                 .map_err(StoreError::new)?;
 
-            let reader = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(StoreError::new)?;
-            reader.busy_timeout(BUSY_TIMEOUT).map_err(StoreError::new)?;
+            let mut readers = Vec::with_capacity(read_pool_size);
+            for _ in 0..read_pool_size {
+                let reader = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(StoreError::new)?;
+                reader.busy_timeout(BUSY_TIMEOUT).map_err(StoreError::new)?;
+                readers.push(reader);
+            }
             Ok(Self {
-                reader: Arc::new(Mutex::new(reader)),
+                reader: ReaderTarget::Pool {
+                    connections: Arc::new(std::sync::Mutex::new(readers)),
+                    available: Arc::new(Semaphore::new(read_pool_size)),
+                    size: read_pool_size,
+                },
                 writer: Arc::new(Mutex::new(writer)),
             })
         })
@@ -72,12 +174,17 @@ impl SqliteEntityStore {
             let connection = Connection::open_in_memory().map_err(StoreError::new)?;
             let connection = Arc::new(Mutex::new(connection));
             Ok(Self {
-                reader: connection.clone(),
+                reader: ReaderTarget::Shared(connection.clone()),
                 writer: connection,
             })
         })
         .await
         .map_err(StoreError::new)?
+    }
+
+    /// Number of read connections backing this store handle.
+    pub fn read_pool_size(&self) -> usize {
+        self.reader.size()
     }
 
     pub fn source_builder(&self) -> SqliteSourceStoreBuilder {
@@ -126,25 +233,26 @@ impl SqliteEntityStore {
         E: DeserializeOwned + Send + 'static,
     {
         let key = key.clone();
-        run(&self.reader, move |conn| {
-            let sql = format!(
-                "SELECT {}, {} FROM {} WHERE {}",
-                table.revision_column,
-                table.payload_column,
-                table.name,
-                table.key_predicate(),
-            );
-            let mut stmt = conn.prepare_cached(&sql).map_err(StoreError::new)?;
-            let mut rows = stmt
-                .query((table.key_parts)(&key))
-                .map_err(StoreError::new)?;
-            match rows.next().map_err(StoreError::new)? {
-                Some(row) => decode_record(row, 0),
-                None => Ok(None),
-            }
-        })
-        .await
-        .map_err(StoreError::new)?
+        self.reader
+            .run(move |conn| {
+                let sql = format!(
+                    "SELECT {}, {} FROM {} WHERE {}",
+                    table.revision_column,
+                    table.payload_column,
+                    table.name,
+                    table.key_predicate(),
+                );
+                let mut stmt = conn.prepare_cached(&sql).map_err(StoreError::new)?;
+                let mut rows = stmt
+                    .query((table.key_parts)(&key))
+                    .map_err(StoreError::new)?;
+                match rows.next().map_err(StoreError::new)? {
+                    Some(row) => decode_record(row, 0),
+                    None => Ok(None),
+                }
+            })
+            .await
+            .map_err(StoreError::new)?
     }
 
     async fn read_many<K, E>(
@@ -161,30 +269,31 @@ impl SqliteEntityStore {
         }
 
         let mut keys = keys.iter().cloned().map(Some).collect::<Vec<_>>();
-        run(&self.reader, move |conn| {
-            let mut results = Vec::with_capacity(keys.len());
-            for chunk in keys.chunks_mut(READ_CHUNK_SIZE) {
-                let sql = table.bulk_read_sql(chunk.len());
-                let mut stmt = conn.prepare_cached(&sql).map_err(StoreError::new)?;
-                let params = chunk
-                    .iter()
-                    .flat_map(|key| (table.key_parts)(key.as_ref().expect("unread key")));
-                let mut rows = stmt
-                    .query(params_from_iter(params))
-                    .map_err(StoreError::new)?;
-                while let Some(row) = rows.next().map_err(StoreError::new)? {
-                    let slot: u16 = row.get(0).map_err(StoreError::new)?;
-                    let record = decode_record(row, 1)?;
-                    let key = chunk[usize::from(slot)]
-                        .take()
-                        .expect("one result per request slot");
-                    results.push((key, record));
+        self.reader
+            .run(move |conn| {
+                let mut results = Vec::with_capacity(keys.len());
+                for chunk in keys.chunks_mut(READ_CHUNK_SIZE) {
+                    let sql = table.bulk_read_sql(chunk.len());
+                    let mut stmt = conn.prepare_cached(&sql).map_err(StoreError::new)?;
+                    let params = chunk
+                        .iter()
+                        .flat_map(|key| (table.key_parts)(key.as_ref().expect("unread key")));
+                    let mut rows = stmt
+                        .query(params_from_iter(params))
+                        .map_err(StoreError::new)?;
+                    while let Some(row) = rows.next().map_err(StoreError::new)? {
+                        let slot: u16 = row.get(0).map_err(StoreError::new)?;
+                        let record = decode_record(row, 1)?;
+                        let key = chunk[usize::from(slot)]
+                            .take()
+                            .expect("one result per request slot");
+                        results.push((key, record));
+                    }
                 }
-            }
-            Ok(results)
-        })
-        .await
-        .map_err(StoreError::new)?
+                Ok(results)
+            })
+            .await
+            .map_err(StoreError::new)?
     }
 
     async fn write<K, E>(

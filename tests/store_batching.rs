@@ -1,6 +1,9 @@
 use async_trait::async_trait;
 use ripple_views::{
-    batching::{BatchLimits, BatchedSourceEntityStore, BatchedViewEntityStore, BatchingOptions},
+    batching::{
+        BatchLimits, BatchedSourceEntityStore, BatchedViewEntityStore, BatchingOptions,
+        ReadBatchLimits,
+    },
     model::{Bounds, EntityRef, RefreshDemand, SourceEntityState, ViewEntityRef, ViewEntityState},
     sqlite::SqliteEntityStore,
     store::{
@@ -22,6 +25,16 @@ type Write = ConditionalWrite<EntityRef, SourceEntityState>;
 const LIMITS: BatchLimits = BatchLimits {
     queue_capacity: 8,
     max_items: 8,
+    max_in_flight: 1,
+    max_deferred: 16,
+};
+
+const READ_LIMITS: ReadBatchLimits = ReadBatchLimits {
+    queue_capacity: 8,
+    max_items: 8,
+    max_in_flight: 1,
+    max_deferred: 16,
+    direct_threshold: 8,
 };
 
 #[derive(Default)]
@@ -174,7 +187,7 @@ async fn enqueue<F: Future>(mut future: Pin<&mut F>) {
 }
 
 #[tokio::test]
-async fn writes_combine_disjoint_requests_and_drain_cancelled_callers_in_fifo_order() {
+async fn writes_combine_disjoint_requests_defer_overlaps_and_drain_cancelled_callers() {
     let probe = Arc::new(Probe::default());
     let store = BatchedSourceEntityStore::new(
         probe.clone(),
@@ -191,7 +204,6 @@ async fn writes_combine_disjoint_requests_and_drain_cancelled_callers_in_fifo_or
     probe.write_gate.entered.notified().await;
 
     let first = [insert("a"), insert("b")];
-    let middle = insert("c");
     let repeated = [
         ConditionalWrite::Delete {
             entity: key("b"),
@@ -199,12 +211,13 @@ async fn writes_combine_disjoint_requests_and_drain_cancelled_callers_in_fifo_or
         },
         insert("d"),
     ];
+    let middle = insert("c");
     let mut first_reply = Box::pin(store.write_many(&first));
-    let mut middle_reply = Box::pin(store.write(&middle));
     let mut repeated_reply = Box::pin(store.write_many(&repeated));
+    let mut middle_reply = Box::pin(store.write(&middle));
     enqueue(first_reply.as_mut()).await;
-    enqueue(middle_reply.as_mut()).await;
     enqueue(repeated_reply.as_mut()).await;
+    enqueue(middle_reply.as_mut()).await;
     drop(middle_reply);
 
     let mut shutdown = Box::pin(store.shutdown());
@@ -218,10 +231,74 @@ async fn writes_combine_disjoint_requests_and_drain_cancelled_callers_in_fifo_or
     assert!(repeated_reply.await.unwrap().is_success());
     shutdown.await.unwrap();
 
+    // `repeated` overlaps `b` so it is deferred, allowing `c` to join the first
+    // combined batch while `repeated` runs in the next batch.
     assert_eq!(
         *probe.writes.lock().unwrap(),
-        [vec!["hold"], vec!["a", "b", "c"], vec!["b", "d"],]
+        [vec!["hold"], vec!["a", "b", "c"], vec!["b", "d"]]
     );
+}
+
+#[tokio::test]
+async fn oversized_write_many_bypasses_the_pipeline_directly() {
+    let probe = Arc::new(Probe::default());
+    let store = BatchedSourceEntityStore::new(
+        probe.clone(),
+        BatchingOptions {
+            reads: None,
+            writes: Some(BatchLimits::new(8, 2)),
+        },
+    )
+    .unwrap();
+
+    let hold = insert("hold");
+    let mut held = Box::pin(store.write(&hold));
+    enqueue(held.as_mut()).await;
+    probe.write_gate.entered.notified().await;
+
+    // Larger than max_items (2): must go directly to the backend without waiting
+    // on the held pipeline executor.
+    let oversized = [insert("x"), insert("y"), insert("z")];
+    let outcome = store.write_many(&oversized).await.unwrap();
+    assert!(outcome.is_success());
+    assert_eq!(outcome.successes.len(), 3);
+
+    probe.write_gate.release.notify_one();
+    assert_eq!(held.await.unwrap(), WriteOutcome::Success);
+    store.shutdown().await.unwrap();
+
+    assert_eq!(
+        *probe.writes.lock().unwrap(),
+        [vec!["hold"], vec!["x", "y", "z"]]
+    );
+}
+
+#[tokio::test]
+async fn writes_support_multiple_in_flight_batches() {
+    let probe = Arc::new(Probe::default());
+    let store = BatchedSourceEntityStore::new(
+        probe.clone(),
+        BatchingOptions {
+            reads: None,
+            writes: Some(BatchLimits::new(8, 4).with_max_in_flight(2)),
+        },
+    )
+    .unwrap();
+
+    let hold = insert("hold");
+    let mut held = Box::pin(store.write(&hold));
+    enqueue(held.as_mut()).await;
+    probe.write_gate.entered.notified().await;
+
+    // Second executor is free, so this write completes while the first is held.
+    assert_eq!(
+        store.write(&insert("concurrent")).await.unwrap(),
+        WriteOutcome::Success
+    );
+
+    probe.write_gate.release.notify_one();
+    assert_eq!(held.await.unwrap(), WriteOutcome::Success);
+    store.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -232,7 +309,7 @@ async fn writes_route_grouped_errors_and_preserve_the_outer_error_boundary() {
         BatchingOptions {
             reads: None,
             writes: Some(BatchLimits {
-                max_items: 4,
+                max_items: 3,
                 ..LIMITS
             }),
         },
@@ -295,7 +372,7 @@ async fn reads_route_unordered_duplicates_and_split_failed_caller_groups() {
     let store = BatchedSourceEntityStore::new(
         probe.clone(),
         BatchingOptions {
-            reads: Some(LIMITS),
+            reads: Some(READ_LIMITS),
             writes: None,
         },
     )
@@ -324,20 +401,199 @@ async fn reads_route_unordered_duplicates_and_split_failed_caller_groups() {
     assert!(held.await.unwrap().is_none());
     let results = many.await.unwrap();
     assert_eq!(results.len(), 3);
-    assert_eq!(results[0], (key("missing"), None));
-    assert!(
-        results[1..]
+    assert_eq!(
+        results
             .iter()
-            .all(|(key, value)| record(key) == *value && value.is_some())
+            .filter(|(k, v)| k == &key("missing") && v.is_none())
+            .count(),
+        1
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|(k, v)| k == &key("present") && record(k) == *v && v.is_some())
+            .count(),
+        2
     );
     assert!(rejected.await.is_err());
     assert!(sibling.await.unwrap().is_none());
     assert_eq!(
         probe.reads.lock().unwrap()[1],
-        ["present", "present", "missing", "bad", "missing"]
+        ["present", "missing", "bad"]
     );
     store.shutdown().await.unwrap();
     assert!(store.write(&insert("closed")).await.is_err());
+}
+
+#[tokio::test]
+async fn oversized_read_many_bypasses_the_pipeline_directly() {
+    let probe = Arc::new(Probe::default());
+    let store = BatchedSourceEntityStore::new(
+        probe.clone(),
+        BatchingOptions {
+            reads: Some(
+                ReadBatchLimits::new(8, 4)
+                    .with_direct_threshold(2)
+                    .with_max_in_flight(1),
+            ),
+            writes: None,
+        },
+    )
+    .unwrap();
+
+    let hold = key("hold");
+    let mut held = Box::pin(store.read(&hold));
+    enqueue(held.as_mut()).await;
+    probe.read_gate.entered.notified().await;
+
+    // Larger than direct_threshold (2): must go directly to the backend without
+    // waiting on the held pipeline executor.
+    let oversized = [key("present"), key("missing"), key("other")];
+    let results = store.read_many(&oversized).await.unwrap();
+    assert_eq!(results.len(), 3);
+
+    probe.read_gate.release.notify_one();
+    assert!(held.await.unwrap().is_none());
+    store.shutdown().await.unwrap();
+
+    assert_eq!(
+        *probe.reads.lock().unwrap(),
+        [vec!["hold"], vec!["present", "missing", "other"]]
+    );
+}
+
+#[tokio::test]
+async fn zero_direct_threshold_bypasses_all_read_many_while_batching_point_reads() {
+    let probe = Arc::new(Probe::default());
+    let store = BatchedSourceEntityStore::new(
+        probe.clone(),
+        BatchingOptions {
+            reads: Some(
+                ReadBatchLimits::new(8, 4)
+                    .with_direct_threshold(0)
+                    .with_max_in_flight(1),
+            ),
+            writes: None,
+        },
+    )
+    .unwrap();
+
+    let hold = key("hold");
+    let mut held = Box::pin(store.read(&hold));
+    enqueue(held.as_mut()).await;
+    probe.read_gate.entered.notified().await;
+
+    // direct_threshold = 0 bypasses all non-empty read_many calls.
+    let direct = store.read_many(&[key("present")]).await.unwrap();
+    assert_eq!(direct.len(), 1);
+
+    // Point reads still enter the pipeline and coalesce while the executor is busy.
+    let present = key("present");
+    let missing = key("missing");
+    let mut p1 = Box::pin(store.read(&present));
+    let mut p2 = Box::pin(store.read(&missing));
+    enqueue(p1.as_mut()).await;
+    enqueue(p2.as_mut()).await;
+
+    probe.read_gate.release.notify_one();
+    assert!(held.await.unwrap().is_none());
+    assert!(p1.await.unwrap().is_some());
+    assert!(p2.await.unwrap().is_none());
+    store.shutdown().await.unwrap();
+
+    assert_eq!(
+        *probe.reads.lock().unwrap(),
+        [vec!["hold"], vec!["present"], vec!["present", "missing"]]
+    );
+}
+
+#[tokio::test]
+async fn reads_support_multiple_in_flight_batches() {
+    let default_reads = ReadBatchLimits::new(8, 4);
+    assert_eq!(
+        default_reads.max_in_flight,
+        ReadBatchLimits::DEFAULT_MAX_IN_FLIGHT
+    );
+    assert_eq!(
+        BatchLimits::new(8, 4).max_in_flight,
+        BatchLimits::DEFAULT_MAX_IN_FLIGHT
+    );
+
+    let probe = Arc::new(Probe::default());
+    let store = BatchedSourceEntityStore::new(
+        probe.clone(),
+        BatchingOptions {
+            reads: Some(default_reads),
+            writes: None,
+        },
+    )
+    .unwrap();
+
+    let hold = key("hold");
+    let mut held = Box::pin(store.read(&hold));
+    enqueue(held.as_mut()).await;
+    probe.read_gate.entered.notified().await;
+
+    // Second executor is free, so this read completes while the first is held.
+    assert!(store.read(&key("present")).await.unwrap().is_some());
+
+    probe.read_gate.release.notify_one();
+    assert!(held.await.unwrap().is_none());
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn invalid_read_direct_threshold_is_rejected() {
+    let probe = Arc::new(Probe::default());
+    let result = BatchedSourceEntityStore::new(
+        probe,
+        BatchingOptions {
+            reads: Some(ReadBatchLimits::new(8, 2).with_direct_threshold(3)),
+            writes: None,
+        },
+    );
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn reads_deduplicate_keys_across_concurrent_callers() {
+    let probe = Arc::new(Probe::default());
+    let store = BatchedSourceEntityStore::new(
+        probe.clone(),
+        BatchingOptions {
+            reads: Some(ReadBatchLimits::new(8, 4).with_max_in_flight(1)),
+            writes: None,
+        },
+    )
+    .unwrap();
+
+    let hold = key("hold");
+    let mut held = Box::pin(store.read(&hold));
+    enqueue(held.as_mut()).await;
+    probe.read_gate.entered.notified().await;
+
+    let present = key("present");
+    let missing = key("missing");
+    let both = [key("present"), key("missing")];
+    let mut r1 = Box::pin(store.read(&present));
+    let mut r2 = Box::pin(store.read_many(&both));
+    let mut r3 = Box::pin(store.read(&missing));
+    enqueue(r1.as_mut()).await;
+    enqueue(r2.as_mut()).await;
+    enqueue(r3.as_mut()).await;
+
+    probe.read_gate.release.notify_one();
+    assert!(held.await.unwrap().is_none());
+    assert!(r1.await.unwrap().is_some());
+    let r2_res = r2.await.unwrap();
+    assert_eq!(r2_res.len(), 2);
+    assert!(r3.await.unwrap().is_none());
+    store.shutdown().await.unwrap();
+
+    assert_eq!(
+        *probe.reads.lock().unwrap(),
+        [vec!["hold"], vec!["present", "missing"]]
+    );
 }
 
 #[tokio::test]
@@ -347,7 +603,7 @@ async fn batched_view_store_preserves_sqlite_cas_across_both_lanes() {
     let views = BatchedViewEntityStore::new(
         Arc::new(views),
         BatchingOptions {
-            reads: Some(LIMITS),
+            reads: Some(READ_LIMITS),
             writes: Some(LIMITS),
         },
     )

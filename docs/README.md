@@ -8,9 +8,9 @@ separate source/view demand.
 The current library exposes these serializable models in
 [`src/model.rs`](../src/model.rs), plus a dependency builder and helpers for
 timestamp bounds and source pending-demand detection. The
-[entity state store traits](ingestion-model.md#entity-state-stores) define
-storage access for the future ingestion controller and have a
-[SQLite adapter](ingestion-model.md#sqlite-targets).
+[entity state store traits](storage.md) define storage access for the future
+ingestion controller, with a [SQLite adapter](storage.md#sqlite-targets) and
+[opportunistic batching](storage.md#opportunistic-batching).
 
 The previous implementation and design are preserved under
 [`prototype/`](../prototype/README.md). They are reference material for new design

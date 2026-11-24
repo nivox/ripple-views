@@ -1,0 +1,121 @@
+# Ripple Views: System Design, Assumptions, and Invariants
+
+Ripple Views coordinates incremental maintenance of materialized views from upstream source change notifications. It tracks pending source impact, traverses configured dependency paths, schedules view refreshes, and records proven freshness boundaries. External workers execute upstream relationship lookups and assemble view outputs; the coordination engine stores compact demand and coverage state rather than mirroring upstream business data.
+
+This document defines the authoritative system-level assumptions and invariants for the implementation. See [`ingestion-model.md`](ingestion-model.md) for the concrete domain structures and [`storage.md`](storage.md) for the storage contracts, SQLite adapter, and batching wrappers.
+
+---
+
+## 1. Architectural Separation
+
+Coordination state is divided into independent concerns so entity records never carry worker leases, task claims, or cross-entity locks:
+
+| Concern | Responsibility | Authority & Durability |
+| :--- | :--- | :--- |
+| **Source impact demand** | Pending relationship lookups and per-route change time bounds on upstream entities | Durable single-record state (`SourceEntityStore`), mutated atomically per entity |
+| **View refresh demand & coverage** | Pending refresh time bounds, proven freshness watermarks, and deletion tombstones per output identity | Durable single-record state (`ViewEntityStore`), isolated from intermediate source churn |
+| **Task scheduling & execution** | Admission, eligibility ordering, in-flight deduplication, worker dispatch, and retry pacing | Exclusive per-partition runtime owner backed by durable entity state (and optional partition journals for checkpointed multi-page work) |
+
+Source entities (`EntityRef: (project_id, entity_type, entity_id)`) and materialized view outputs (`ViewEntityRef: (project_id, view_id, entity_id)`) occupy separate identity domains. Unrelated records never share a multi-record transaction; cross-entity propagation relies on ordered single-record durability barriers and idempotent retries.
+
+---
+
+## 2. Domain and Routing Model
+
+1. **Role-aware source relationships:** Each `SourceRelationship` declares an ownership dependency (`owner_type -> related_type`) under a stable behavior ID. Impact resolution runs in reverse (`related_type -> affected owner_type`). Distinct relationships between the same endpoint types remain separate lookups unless they share the same relationship ID.
+2. **Relationship-scoped recursion:** Self-referential relationships (`owner_type == related_type`) may be marked `recursive`. A recursive resolver returns only immediate targets; the engine repeats the relationship lookup on returned targets while also advancing the path.
+3. **Global views and named dependency paths:** `ViewDefinition` is global and static, anchored to one `root_entity_type` (one output record per root source entity ID), with `stability_period` and `max_latency` scheduling parameters. Each `ViewDependency` names an explicit sequence of relationship IDs from a contributing `input_type` to `root_entity_type`, where no relationship ID repeats within the same path.
+4. **Shared lookups with independent route bounds:** Source impact demand groups work by `relationship_id` so one resolver invocation serves all dependent views, while tracking `Bounds { earliest, latest }` independently per `ImpactContinuation { view_id, view_dependency_id }`. Advancing one view or merging new changes into another view never widens unrelated continuations' bounds.
+
+---
+
+## 3. Environmental and Operational Assumptions
+
+Correctness relies on explicit contracts with upstream sources, configuration management, workers, and output destinations:
+
+### Upstream sources and notifications
+- **Unique project instances:** Every `project_id` identifies a unique project instance. Deleting and recreating a project assigns a new `project_id`; upstream notifications from a retired project cannot collide with a new one.
+- **Original source timestamps:** Every change carries its upstream source `Timestamp`, which travels unchanged through every propagation hop. Arrival order and worker execution wall-clock times never replace original source time.
+- **Read-after-event-time visibility:** Upstream APIs expose a committed mutation to direct reads and relationship queries before emitting its event, and strictly before the source clock advances past that mutation's timestamp. By any freshness boundary `C > T`, all upstream mutations with timestamp `T` are visible to workers (assuming negligible clock skew relative to timestamp resolution).
+- **Complete unlink visibility without mandatory metadata:** When an upstream relationship is removed or moved, either the upstream API exposes historical/soft-deleted links or an independent change notification is emitted for affected owners so resolvers querying live state remain complete even without event metadata.
+- **Resumable relationship queries:** External resolvers can traverse arbitrarily large target sets deterministically (e.g., via keyset pagination). Links created or removed concurrently with pagination emit their own upstream change events.
+
+### Optional hint metadata
+- **Efficiency-only contract:** `Metadata` supplied with a change is opaque to the engine and strictly optional. Missing or evicted metadata must **never** prevent a worker from producing a complete, accurate result; workers may only exploit metadata to avoid broader upstream queries.
+- **Same-bound equivalence:** Because metadata is strictly an optimization hint, receiving additional metadata for a timestamp range whose source mutations are already covered does not invalidate prior worker execution or require a monotonic `pending_revision` counter.
+- **Bounded causal semilattice:** Because notifications arrive out of order and consolidate across `[earliest, latest]`, metadata merges associatively, commutatively, and idempotently as bounded, timestamp-tagged value sets scoped to the entity's active pending bounds. Entries older than an entity's remaining pending obligations (or already below its proven coverage watermark) are opportunistically pruned, and per-entity metadata capacity is bounded to prevent unbounded record growth under burst load.
+
+### Workers and destinations
+- **Trusted freshness reporting:** Materializers and impact resolvers conservatively report `covered_through` as the minimum freshness boundary (request start timestamp or verified upstream snapshot timestamp) across all contributing reads, traversed pages, and confirmed absences. Failed or incomplete reads establish no coverage.
+- **Destination write ordering:** Materializers publish outputs ordered by `(view_version, covered_through)` per output identity (or verify the destination already holds newer data) before reporting completion, preventing delayed workers from overwriting fresher outputs after lease or ownership changes.
+
+### Configuration and view lifecycle
+- **Bootstrapped static baseline:** Under normal operation, relationships and view definitions are immutable for a given ID; changing resolver semantics requires a new `relationship_id`, and `view_dependency_id`s never mutate their path meaning in place.
+- **Dynamic view lifecycle boundary:** Enabling a view on an active project requires registering an initialization (bootstrap) task for that project. Changing a `ViewDefinition` increments its version, runs a consolidation task across enabled projects, fences stale pre-change `covered_through` watermarks and in-flight materializer outputs by view version, and gracefully prunes retired dependency continuations from persisted source demand.
+
+---
+
+## 4. Coverage, Tombstones, and Cycle Termination
+
+### Exclusive freshness coverage
+Coverage is **strictly exclusive**:
+
+```text
+A source change at timestamp T is covered if and only if covered_through > T.
+```
+
+Strict inequality protects coarse timestamp units: if a mutation occurs at tick `10` and a worker starts reading during tick `10` (`covered_through = 10`), a second mutation can still occur later within tick `10` without changing `Bounds [10, 10]`. Requiring `covered_through > 10` ensures only workers whose reads started at `>= 11`—after tick `10` closed—can clear `[10, 10]`. Both view refreshes and source impact resolutions obey this rule:
+- If `covered_through > pending.latest`, pending demand for that obligation is cleared.
+- Otherwise, `pending.earliest` advances monotonically to `max(pending.earliest, covered_through)`, narrowing the uncovered window without losing newer changes.
+
+### Idle coverage retention vs. deletion tombstones
+Satisfying demand and deleting an upstream entity are distinct lifecycle states:
+1. **Settled coverage retention (idle live entity):** When all pending obligations on a coordination record are satisfied, the record clears its pending demand (`pending = None`, removing it from pending discovery indexes) while retaining its `covered_through` watermark until a configurable garbage-collection horizon elapses. Retaining `covered_through` suppresses delayed/out-of-order notifications and multi-path diamond propagation (e.g., a slow multi-hop path delivering `[10, 10]` after a direct root change already refreshed the view through `12`) without modifying `Bounds` merge rules.
+2. **Deletion tombstones:** Confirmed upstream entity deletion records an explicit tombstone alongside its coverage boundary and timestamp for the garbage-collection horizon, preventing delayed pre-deletion notifications from resurrecting deleted view outputs.
+3. **Record generation fencing:** Full eviction (garbage collection) followed by later recreation assigns a fresh, non-repeating `generation`, ensuring any straggling worker results captured from an evicted incarnation are rejected.
+
+### Instance-level recursive termination
+Type-level self-relationships (`Category -> Category`) can encounter accidental instance-level cycles (`A <-> B`) in upstream data during non-atomic edits. Because:
+1. Recursive propagation preserves the original source `Bounds` (`[10, 10]`), and
+2. Settled continuations retain their proven `covered_through` watermark (`> 10`) across the retention horizon,
+
+any cyclic edge propagating `[10, 10]` back to an already-resolved ancestor satisfies `incoming.latest < covered_through` and terminates immediately, while genuinely newer changes (`T >= covered_through`) still traverse the component once.
+
+---
+
+## 5. Scheduling, Partition Ownership, and Storage Concurrency
+
+### Propagation vs. refresh eligibility
+- **Impact resolution** is eligible immediately upon demand arrival so change timestamps reach terminal views without artificial hop delays.
+- **View refresh** coalesces rapid bursts while bounding maximum staleness using original source timestamps:
+
+```text
+eligible_at = min(bounds.latest + stability_period, bounds.earliest + max_latency)
+```
+
+### Single-owner partitions and bounded-horizon discovery
+- Deterministic partitioning maps entity identities to logical partitions, with at most one active scheduling owner per partition making admission and dispatch decisions. Cross-partition propagation writes directly to durable target entity state without requiring synchronous target-owner coordination.
+- Durable entity stores remain authoritative across restarts, while the partition owner drives normal scheduling from a compact, event-driven in-memory pending index populated once on startup and updated as durable writes complete.
+- **Bounded memory under backlog:** Because extreme load can accumulate millions of pending entities, the in-memory discovery index enforces a bounded capacity over the oldest/earliest-eligible horizon `H`:
+  - Pending entities beyond `H` when at capacity are left solely in durable storage and tracked via the minimum unindexed timestamp.
+  - Out-of-order arrivals older than `H` preempt the newest `Ready` (non-in-flight) entry in memory so older deadlines are never stranded behind the horizon cursor.
+  - Background store scans proactively refill the index as pending work drains below a low watermark.
+
+### Single-record concurrency and delta coalescing
+- **Storage revisions (`StoreRevision`):** Every durable mutation uses single-record optimistic concurrency: creation requires absence, and replacement or deletion requires an exact match on the record's opaque `StoreRevision`. Tokens from deleted records never match subsequently recreated records at the same key, including across process restarts.
+- **Target-before-source settlement:** When resolving a source impact, all resulting target demands (repeated recursive steps, next-hop source demands, and terminal view demands) must be durably committed before settling the source continuation. Interruption repeats idempotent target merges rather than dropping impact.
+- **Same-revision demand coalescing:** Additive demand mutations (`Bounds::merge`, continuation union, and causal metadata union) form a commutative join-semilattice. Concurrent additive writes conditioned on the same expected state may be coalesced into a single conditional write without altering serializable single-record semantics, while state-dependent settlements remain strictly guarded by `(generation, StoreRevision)`.
+
+---
+
+## 6. Core Invariants Summary
+
+| Invariant | Enforcing Rule |
+| :--- | :--- |
+| **No acknowledged demand is lost** | Persist source/view demand before acknowledging ingestion; keep source continuations pending until all downstream target demands are durable; treat in-memory indexes as reconstructible projections. |
+| **Coarse-timestamp and concurrent changes are never silently cleared** | Require strict `covered_through > latest` (derived from minimum worker read-start boundaries) for both resolution and refresh settlement rather than comparing `Bounds` equality. |
+| **Out-of-order and diamond arrivals converge without redundant churn** | Merge `Bounds` via `(min earliest, max latest)`, merge optional metadata via bounded timestamped set-union, and retain `covered_through` watermarks and deletion tombstones across a bounded GC horizon. |
+| **Instance cycles in recursive relationships terminate** | Preserve original `Bounds` across hops and suppress incoming continuation bounds already below the target continuation's retained `covered_through` watermark. |
+| **Deleted or evicted incarnations cannot suffer ABA corruption** | Assign fresh `generation` tokens on record recreation and guarantee `StoreRevision` uniqueness across record deletions and store reopens. |
+| **View definition changes cannot inherit invalid coverage** | Scope coverage watermarks and destination publication ordering to view version; prune retired continuation paths gracefully during reconciliation. |
+| **Backlog shedding never starves older pending work** | Bound in-memory discovery by an upper timestamp horizon, preempt newest `Ready` entries on older out-of-order arrivals, and refill monotonically from durable storage starting at the earliest unindexed timestamp. |

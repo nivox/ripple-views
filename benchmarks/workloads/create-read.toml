@@ -1,0 +1,25 @@
+version = 1
+seed = 42
+
+[key_sets.products]
+role = "source"
+size = 1000
+
+[[phases]]
+name = "create-products"
+timing = "benchmark"
+
+[[phases.operations]]
+kind = "create"
+keys = "products"
+count = 1000
+
+[[phases]]
+name = "read-products"
+timing = "benchmark"
+
+[[phases.operations]]
+kind = "read"
+keys = "products"
+count = 10000
+missing_percent = 10
