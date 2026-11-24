@@ -72,6 +72,7 @@ fn state(id: &str) -> SourceEntityState {
         generation: "generation".into(),
         metadata: Default::default(),
         impacts: Default::default(),
+        settled_at: None,
     }
 }
 
@@ -616,9 +617,12 @@ async fn batched_view_store_preserves_sqlite_cas_across_both_lanes() {
             entity_id: "one".into(),
         },
         generation: "view".into(),
-        metadata: Default::default(),
-        refresh: RefreshDemand {
-            bounds: Bounds::at(10),
+        status: ripple_views::model::ViewStatus::Pending {
+            demand: RefreshDemand {
+                bounds: Bounds::at(10),
+                metadata: Default::default(),
+            },
+            coverage: None,
         },
     };
     let put = ConditionalWrite::Put {

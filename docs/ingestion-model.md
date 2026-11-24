@@ -157,9 +157,9 @@ Runtime reconfiguration and disable/re-enable lifecycle fencing remain deferred.
 | Model | Identity / contents |
 | --- | --- |
 | `EntityRef` | Source composite key `(project_id, entity_type, entity_id)` |
-| `SourceEntityState` | Source identity, generation, metadata, pending impacts |
+| `SourceEntityState` | Source identity, generation, bounded `Metadata`, `impacts` (`pending` + retained `covered`), `settled_at: Option<WallTime>` |
 | `ViewEntityRef` | View composite key `(project_id, view_id, entity_id)` |
-| `ViewEntityState` | View identity, generation, metadata, one pending refresh |
+| `ViewEntityState` | View identity, generation, `ViewStatus` (`Pending { demand, coverage }` or `Settled { coverage, settled_at }`) |
 
 Neither identity serializes itself into a storage key. Backends own key encoding;
 SQL adapters can use composite columns and memory stores can use the references

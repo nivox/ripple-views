@@ -33,14 +33,7 @@ static TABLE: EntityTableSpec<EntityRef, SourceEntityState> = EntityTableSpec {
     ",
     key_parts: |key| [&key.project_id, &key.entity_type, &key.entity_id],
     state_key: |state| &state.entity,
-    pending_since: |state| {
-        state
-            .impacts
-            .values()
-            .flat_map(|impact| impact.continuations.values())
-            .map(|bounds| bounds.earliest)
-            .min()
-    },
+    pending_since: |state| state.pending_since(),
 };
 
 /// Initializes the source table and its pending-age indexes on an open database.

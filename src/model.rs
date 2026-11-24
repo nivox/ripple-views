@@ -1,16 +1,250 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Logical source time, expressed in a consistent caller-selected unit.
 pub type Timestamp = u64;
 
-/// Metadata supplied with a source change.
-/// It represents additional information, opaque to the engine, that can be
-/// used by workers to aid in executing their job.
-/// Missing metadata should NEVER result in the inability for a worker
-/// to execute a task, but it can be exploited to make the process more
-/// efficient.
-pub type Metadata = BTreeMap<String, serde_json::Value>;
+/// Wall-clock timestamp (e.g. epoch milliseconds) used only for idle-record GC horizons,
+/// distinct from logical source `Timestamp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct WallTime(pub u64);
+
+/// Flat per-change hints attached to a single `Change` (which carries `changed_at`).
+pub type ChangeMetadata = BTreeMap<String, serde_json::Value>;
+
+/// One timestamped metadata hint stored on an entity state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataEntry {
+    pub timestamp: Timestamp,
+    pub value: serde_json::Value,
+}
+
+/// Capacity bounds for `Metadata` semilattice merges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MetadataLimits {
+    pub max_entries_per_key: usize,
+    pub max_total_entries: usize,
+}
+
+impl Default for MetadataLimits {
+    fn default() -> Self {
+        Self {
+            max_entries_per_key: 16,
+            max_total_entries: 64,
+        }
+    }
+}
+
+/// Bounded, commutative timestamped metadata semilattice for entity records.
+///
+/// Metadata is strictly an efficiency hint; missing or evicted entries must never
+/// prevent a worker from producing a complete, accurate result.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Metadata {
+    entries: BTreeMap<String, Vec<MetadataEntry>>,
+}
+
+impl<'de> Deserialize<'de> for Metadata {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut entries = BTreeMap::<String, Vec<MetadataEntry>>::deserialize(deserializer)?;
+        for list in entries.values_mut() {
+            normalize_entry_list(list);
+        }
+        entries.retain(|_, list| !list.is_empty());
+        Ok(Self { entries })
+    }
+}
+
+impl Metadata {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_change(changed_at: Timestamp, raw: ChangeMetadata) -> Self {
+        let entries = raw
+            .into_iter()
+            .map(|(key, value)| {
+                (
+                    key,
+                    vec![MetadataEntry {
+                        timestamp: changed_at,
+                        value,
+                    }],
+                )
+            })
+            .collect();
+        Self { entries }
+    }
+
+    pub fn insert(
+        &mut self,
+        key: String,
+        timestamp: Timestamp,
+        value: serde_json::Value,
+        limits: &MetadataLimits,
+    ) {
+        let mut single = Self::new();
+        single
+            .entries
+            .insert(key, vec![MetadataEntry { timestamp, value }]);
+        self.merge(single, limits);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.values().map(Vec::len).sum()
+    }
+
+    pub fn key_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn get(&self, key: &str) -> Option<&[MetadataEntry]> {
+        self.entries.get(key).map(Vec::as_slice)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[MetadataEntry])> {
+        self.entries.iter().map(|(k, v)| (k.as_str(), v.as_slice()))
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Retain only entries with `timestamp >= min_earliest`.
+    pub fn prune_before(&mut self, min_earliest: Timestamp) {
+        self.entries.retain(|_, list| {
+            list.retain(|entry| entry.timestamp >= min_earliest);
+            !list.is_empty()
+        });
+    }
+
+    /// Merge `other` into `self` associatively, commutatively, and idempotently,
+    /// enforcing `limits.max_entries_per_key` and `limits.max_total_entries`.
+    pub fn merge(&mut self, other: Metadata, limits: &MetadataLimits) {
+        if limits.max_entries_per_key == 0 || limits.max_total_entries == 0 {
+            self.entries.clear();
+            return;
+        }
+
+        for (key, other_list) in other.entries {
+            if other_list.is_empty() {
+                continue;
+            }
+            let list = self.entries.entry(key).or_default();
+            list.extend(other_list);
+            normalize_entry_list(list);
+            if list.len() > limits.max_entries_per_key {
+                let excess = list.len() - limits.max_entries_per_key;
+                list.drain(..excess);
+            }
+        }
+        self.entries.retain(|_, list| !list.is_empty());
+
+        let total = self.len();
+        if total > limits.max_total_entries {
+            let mut ranked: Vec<(Timestamp, String, usize)> = Vec::with_capacity(total);
+            for (key, list) in &self.entries {
+                for (idx, entry) in list.iter().enumerate() {
+                    ranked.push((entry.timestamp, key.clone(), idx));
+                }
+            }
+            ranked.sort_by(|(ts_a, key_a, idx_a), (ts_b, key_b, idx_b)| {
+                ts_a.cmp(ts_b).then_with(|| key_a.cmp(key_b)).then_with(|| {
+                    cmp_json_value(
+                        &self.entries[key_a][*idx_a].value,
+                        &self.entries[key_b][*idx_b].value,
+                    )
+                })
+            });
+            let drop_count = total - limits.max_total_entries;
+            let mut keep_flags: BTreeMap<String, Vec<bool>> = self
+                .entries
+                .iter()
+                .map(|(k, v)| (k.clone(), vec![true; v.len()]))
+                .collect();
+            for (_, key, idx) in ranked.into_iter().take(drop_count) {
+                if let Some(flags) = keep_flags.get_mut(&key) {
+                    flags[idx] = false;
+                }
+            }
+            self.entries.retain(|key, list| {
+                if let Some(flags) = keep_flags.get(key) {
+                    let mut flag_iter = flags.iter().copied();
+                    list.retain(|_| flag_iter.next().unwrap_or(false));
+                }
+                !list.is_empty()
+            });
+        }
+    }
+}
+
+fn normalize_entry_list(list: &mut Vec<MetadataEntry>) {
+    list.sort_by(cmp_metadata_entry);
+    list.dedup_by(|a, b| a.timestamp == b.timestamp && a.value == b.value);
+}
+
+fn cmp_metadata_entry(a: &MetadataEntry, b: &MetadataEntry) -> Ordering {
+    a.timestamp
+        .cmp(&b.timestamp)
+        .then_with(|| cmp_json_value(&a.value, &b.value))
+}
+
+fn json_variant_rank(value: &serde_json::Value) -> u8 {
+    match value {
+        serde_json::Value::Null => 0,
+        serde_json::Value::Bool(_) => 1,
+        serde_json::Value::Number(_) => 2,
+        serde_json::Value::String(_) => 3,
+        serde_json::Value::Array(_) => 4,
+        serde_json::Value::Object(_) => 5,
+    }
+}
+
+fn cmp_json_value(a: &serde_json::Value, b: &serde_json::Value) -> Ordering {
+    use serde_json::Value;
+    let rank_cmp = json_variant_rank(a).cmp(&json_variant_rank(b));
+    if rank_cmp != Ordering::Equal {
+        return rank_cmp;
+    }
+    match (a, b) {
+        (Value::Null, Value::Null) => Ordering::Equal,
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        (Value::Number(x), Value::Number(y)) => {
+            if x == y {
+                Ordering::Equal
+            } else {
+                x.to_string().cmp(&y.to_string())
+            }
+        }
+        (Value::String(x), Value::String(y)) => x.cmp(y),
+        (Value::Array(x), Value::Array(y)) => {
+            for (xi, yi) in x.iter().zip(y.iter()) {
+                let c = cmp_json_value(xi, yi);
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            x.len().cmp(&y.len())
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            for ((kx, vx), (ky, vy)) in x.iter().zip(y.iter()) {
+                let c = kx.cmp(ky).then_with(|| cmp_json_value(vx, vy));
+                if c != Ordering::Equal {
+                    return c;
+                }
+            }
+            x.len().cmp(&y.len())
+        }
+        _ => Ordering::Equal,
+    }
+}
 
 /// Identifies an upstream entity by the composite key
 /// `(project_id, entity_type, entity_id)`.
@@ -84,6 +318,10 @@ pub struct ViewDependency {
     pub path: Vec<String>,
 }
 
+fn default_view_version() -> u32 {
+    1
+}
+
 /// Static view definition shared by projects. The root contributes implicitly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewDefinition {
@@ -94,6 +332,8 @@ pub struct ViewDefinition {
     pub dependencies: Vec<ViewDependency>,
     pub stability_period: Timestamp,
     pub max_latency: Timestamp,
+    #[serde(default = "default_view_version")]
+    pub version: u32,
 }
 
 impl ViewDefinition {
@@ -181,24 +421,48 @@ pub struct ImpactContinuation {
     pub view_dependency_id: String,
 }
 
-/// Pending shared lookup, keyed by relationship ID in `SourceEntityState`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Pending shared lookup and retained coverage, keyed by relationship ID in `SourceEntityState`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpactDemand {
-    /// Original bounds per continuation. Remove completed continuations, then
-    /// remove the lookup entry when no continuations remain.
+    /// Pending bounds per continuation.
     /// Encoded as pairs so structured keys also round-trip through JSON.
-    #[serde(with = "continuation_bounds")]
-    pub continuations: BTreeMap<ImpactContinuation, Bounds>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "pair_map")]
+    pub pending: BTreeMap<ImpactContinuation, Bounds>,
+    /// Retained exclusive coverage watermarks per continuation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "pair_map")]
+    pub covered: BTreeMap<ImpactContinuation, Timestamp>,
 }
 
-/// Pending direct view demand, keyed by view ID within the project.
+impl ImpactDemand {
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty() && self.covered.is_empty()
+    }
+
+    pub fn pending_since(&self) -> Option<Timestamp> {
+        self.pending.values().map(|bounds| bounds.earliest).min()
+    }
+}
+
+/// Proven freshness coverage for a view entity at a specific view version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewCoverage {
+    pub view_version: u32,
+    pub covered_through: Timestamp,
+}
+
+/// Pending direct view demand.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefreshDemand {
-    /// Pending source times; remove the entry once refresh proves coverage.
     pub bounds: Bounds,
+    #[serde(default, skip_serializing_if = "Metadata::is_empty")]
+    pub metadata: Metadata,
 }
 
-/// Durable source coordination state, containing demand rather than source data.
+/// Durable source coordination state, containing demand and retained coverage rather than source data.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceEntityState {
     pub entity: EntityRef,
@@ -208,15 +472,144 @@ pub struct SourceEntityState {
     /// reject results from a previous instantiation.
     /// Separate from storage-managed `revision_seq` used for optimistic locking.
     pub generation: String,
+    #[serde(default, skip_serializing_if = "Metadata::is_empty")]
     pub metadata: Metadata,
-    /// Pending impact demand keyed by `SourceRelationship.id`.
+    /// Impact demand and retained coverage keyed by `SourceRelationship.id`.
     pub impacts: BTreeMap<String, ImpactDemand>,
+    /// Wall-clock time when all impact continuations became settled.
+    /// Invariant: `Some(_)` iff `!self.has_pending()` (and `self.metadata.is_empty()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled_at: Option<WallTime>,
 }
 
 impl SourceEntityState {
-    /// Every demand entry represents pending work; completed entries are removed.
+    /// True when at least one relationship continuation has pending demand.
     pub fn has_pending(&self) -> bool {
-        !self.impacts.is_empty()
+        self.impacts.values().any(ImpactDemand::has_pending)
+    }
+
+    /// Earliest pending source timestamp across all relationships and continuations.
+    pub fn pending_since(&self) -> Option<Timestamp> {
+        self.impacts
+            .values()
+            .filter_map(ImpactDemand::pending_since)
+            .min()
+    }
+
+    /// Merge incoming demand for `(relationship_id, continuation)`, suppressing or
+    /// clamping against retained `covered_through`, and updating `metadata` and `settled_at`.
+    /// Returns `true` if pending demand was installed or widened.
+    pub fn apply_demand(
+        &mut self,
+        relationship_id: String,
+        continuation: ImpactContinuation,
+        mut bounds: Bounds,
+        metadata: Metadata,
+        limits: &MetadataLimits,
+    ) -> bool {
+        if let Some(&covered_through) = self
+            .impacts
+            .get(&relationship_id)
+            .and_then(|impact| impact.covered.get(&continuation))
+        {
+            if covered_through > bounds.latest {
+                return false;
+            }
+            bounds.earliest = bounds.earliest.max(covered_through);
+        }
+
+        let impact = self.impacts.entry(relationship_id).or_default();
+        impact
+            .pending
+            .entry(continuation)
+            .and_modify(|existing| *existing = existing.merge(bounds))
+            .or_insert(bounds);
+        self.settled_at = None;
+        self.metadata.merge(metadata, limits);
+        if let Some(min_earliest) = self.pending_since() {
+            self.metadata.prune_before(min_earliest);
+        }
+        true
+    }
+
+    /// Record proven `covered_through` for `continuations` on `relationship_id`.
+    /// Clears settled continuations, narrows partially covered ones, prunes metadata,
+    /// and sets `settled_at` when no pending continuations remain.
+    pub fn apply_resolution_coverage(
+        &mut self,
+        relationship_id: &str,
+        continuations: &[ImpactContinuation],
+        covered_through: Timestamp,
+        settled_at: WallTime,
+    ) -> bool {
+        if continuations.is_empty() {
+            return false;
+        }
+        let Some(impact) = self.impacts.get_mut(relationship_id) else {
+            return false;
+        };
+
+        let mut changed = false;
+        for continuation in continuations {
+            let prev_covered = impact.covered.get(continuation).copied();
+            let effective = prev_covered.map_or(covered_through, |c| c.max(covered_through));
+            if prev_covered != Some(effective) {
+                impact.covered.insert(continuation.clone(), effective);
+                changed = true;
+            }
+            if let Some(bounds) = impact.pending.get_mut(continuation) {
+                if effective > bounds.latest {
+                    impact.pending.remove(continuation);
+                    changed = true;
+                } else if effective > bounds.earliest {
+                    bounds.earliest = effective;
+                    changed = true;
+                }
+            }
+        }
+
+        if let Some(min_earliest) = self.pending_since() {
+            self.metadata.prune_before(min_earliest);
+            if self.settled_at.is_some() {
+                self.settled_at = None;
+                changed = true;
+            }
+        } else {
+            if !self.metadata.is_empty() {
+                self.metadata.clear();
+                changed = true;
+            }
+            if self.settled_at.is_none() {
+                self.settled_at = Some(settled_at);
+                changed = true;
+            }
+        }
+
+        changed
+    }
+
+    /// Prune retired `(relationship_id, continuation)` entries cleanly without error,
+    /// maintaining the `metadata` and `settled_at` invariants.
+    pub fn retain_continuations(
+        &mut self,
+        mut keep: impl FnMut(&str, &ImpactContinuation) -> bool,
+        settled_at: WallTime,
+    ) {
+        for (rel_id, impact) in &mut self.impacts {
+            impact.pending.retain(|c, _| keep(rel_id, c));
+            impact.covered.retain(|c, _| keep(rel_id, c));
+        }
+        self.impacts.retain(|_, impact| !impact.is_empty());
+
+        if let Some(min_earliest) = self.pending_since() {
+            self.metadata.prune_before(min_earliest);
+            self.settled_at = None;
+        } else {
+            self.metadata.clear();
+            if self.settled_at.is_none() {
+                self.settled_at = Some(settled_at);
+            }
+        }
     }
 }
 
@@ -228,15 +621,162 @@ pub struct ViewEntityRef {
     pub entity_id: String,
 }
 
-/// Pending refresh for one view entity. Remove the record when fully covered.
+/// Lifecycle state of a view entity: either pending refresh or settled with retained coverage.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewStatus {
+    Pending {
+        demand: RefreshDemand,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coverage: Option<ViewCoverage>,
+    },
+    Settled {
+        coverage: ViewCoverage,
+        settled_at: WallTime,
+    },
+}
+
+/// Durable coordination state for one view entity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewEntityState {
     pub entity: ViewEntityRef,
     /// Runtime record generation, with the same semantics as source generations.
     /// Storage-managed `revision_seq` remains outside the domain model.
     pub generation: String,
-    pub metadata: Metadata,
-    pub refresh: RefreshDemand,
+    pub status: ViewStatus,
+}
+
+impl ViewEntityState {
+    pub fn has_pending(&self) -> bool {
+        matches!(self.status, ViewStatus::Pending { .. })
+    }
+
+    pub fn pending_since(&self) -> Option<Timestamp> {
+        match &self.status {
+            ViewStatus::Pending { demand, .. } => Some(demand.bounds.earliest),
+            ViewStatus::Settled { .. } => None,
+        }
+    }
+
+    pub fn coverage(&self) -> Option<ViewCoverage> {
+        match &self.status {
+            ViewStatus::Pending { coverage, .. } => *coverage,
+            ViewStatus::Settled { coverage, .. } => Some(*coverage),
+        }
+    }
+
+    pub fn pending_demand(&self) -> Option<&RefreshDemand> {
+        match &self.status {
+            ViewStatus::Pending { demand, .. } => Some(demand),
+            ViewStatus::Settled { .. } => None,
+        }
+    }
+
+    pub fn settled_at(&self) -> Option<WallTime> {
+        match &self.status {
+            ViewStatus::Pending { .. } => None,
+            ViewStatus::Settled { settled_at, .. } => Some(*settled_at),
+        }
+    }
+
+    /// Merge incoming refresh demand for `view_version`, suppressing or clamping
+    /// against same-version `covered_through`. Returns `true` if pending demand
+    /// was installed or widened.
+    pub fn apply_demand(
+        &mut self,
+        mut bounds: Bounds,
+        metadata: Metadata,
+        view_version: u32,
+        limits: &MetadataLimits,
+    ) -> bool {
+        let existing_coverage = self.coverage();
+        if let Some(cov) = existing_coverage
+            && cov.view_version == view_version
+        {
+            if cov.covered_through > bounds.latest {
+                return false;
+            }
+            bounds.earliest = bounds.earliest.max(cov.covered_through);
+        }
+
+        match &mut self.status {
+            ViewStatus::Pending { demand, coverage } => {
+                demand.bounds = demand.bounds.merge(bounds);
+                demand.metadata.merge(metadata, limits);
+                demand.metadata.prune_before(demand.bounds.earliest);
+                if let Some(cov) = coverage
+                    && cov.view_version != view_version
+                    && view_version > cov.view_version
+                {
+                    *coverage = None;
+                }
+            }
+            ViewStatus::Settled { coverage, .. } => {
+                let next_coverage = (coverage.view_version == view_version).then_some(*coverage);
+                let mut new_metadata = Metadata::new();
+                new_metadata.merge(metadata, limits);
+                new_metadata.prune_before(bounds.earliest);
+                self.status = ViewStatus::Pending {
+                    demand: RefreshDemand {
+                        bounds,
+                        metadata: new_metadata,
+                    },
+                    coverage: next_coverage,
+                };
+            }
+        }
+        true
+    }
+
+    /// Record proven `covered_through` for `view_version`, settling `Pending` demand
+    /// when `covered_through > demand.bounds.latest` or narrowing `demand.bounds.earliest`.
+    /// Rejects stale results from an older `view_version`.
+    pub fn apply_refresh_coverage(
+        &mut self,
+        view_version: u32,
+        covered_through: Timestamp,
+        settled_at: WallTime,
+    ) -> bool {
+        let next_coverage = match self.coverage() {
+            Some(existing) if existing.view_version > view_version => return false,
+            Some(existing) if existing.view_version == view_version => ViewCoverage {
+                view_version,
+                covered_through: existing.covered_through.max(covered_through),
+            },
+            _ => ViewCoverage {
+                view_version,
+                covered_through,
+            },
+        };
+
+        match &mut self.status {
+            ViewStatus::Pending { demand, coverage } => {
+                if next_coverage.covered_through > demand.bounds.latest {
+                    self.status = ViewStatus::Settled {
+                        coverage: next_coverage,
+                        settled_at,
+                    };
+                } else {
+                    demand.bounds.earliest =
+                        demand.bounds.earliest.max(next_coverage.covered_through);
+                    demand.metadata.prune_before(demand.bounds.earliest);
+                    *coverage = Some(next_coverage);
+                }
+                true
+            }
+            ViewStatus::Settled {
+                coverage,
+                settled_at: current_settled_at,
+            } => {
+                if next_coverage != *coverage {
+                    *coverage = next_coverage;
+                    *current_settled_at = settled_at;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
 }
 
 /// An incoming notification that an upstream entity changed.
@@ -244,27 +784,31 @@ pub struct ViewEntityState {
 pub struct Change {
     pub entity: EntityRef,
     pub changed_at: Timestamp,
-    pub metadata: Metadata,
+    pub metadata: ChangeMetadata,
 }
 
-mod continuation_bounds {
+mod pair_map {
     use super::*;
-    use serde::{Deserializer, Serializer, de::Error};
 
-    pub fn serialize<S: Serializer>(
-        values: &BTreeMap<ImpactContinuation, Bounds>,
+    pub fn serialize<K: Serialize, V: Serialize, S: Serializer>(
+        values: &BTreeMap<K, V>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         values.iter().collect::<Vec<_>>().serialize(serializer)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(
+    pub fn deserialize<
+        'de,
+        K: Ord + Deserialize<'de>,
+        V: Deserialize<'de>,
+        D: Deserializer<'de>,
+    >(
         deserializer: D,
-    ) -> Result<BTreeMap<ImpactContinuation, Bounds>, D::Error> {
-        let pairs = Vec::<(ImpactContinuation, Bounds)>::deserialize(deserializer)?;
+    ) -> Result<BTreeMap<K, V>, D::Error> {
+        let pairs = Vec::<(K, V)>::deserialize(deserializer)?;
         let mut values = BTreeMap::new();
-        for (continuation, bounds) in pairs {
-            if values.insert(continuation, bounds).is_some() {
+        for (key, value) in pairs {
+            if values.insert(key, value).is_some() {
                 return Err(D::Error::custom("duplicate impact continuation"));
             }
         }

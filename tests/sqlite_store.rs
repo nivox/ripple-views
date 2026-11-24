@@ -1,7 +1,8 @@
 use ripple_views::{
     model::{
-        Bounds, EntityRef, ImpactContinuation, ImpactDemand, RefreshDemand, SourceEntityState,
-        ViewEntityRef, ViewEntityState,
+        Bounds, EntityRef, ImpactContinuation, ImpactDemand, Metadata, MetadataLimits,
+        RefreshDemand, SourceEntityState, ViewCoverage, ViewEntityRef, ViewEntityState, ViewStatus,
+        WallTime,
     },
     sqlite::SqliteEntityStore,
     store::{ConditionalWrite, EntityStateStore, SourceEntityStore, ViewEntityStore, WriteOutcome},
@@ -17,8 +18,9 @@ fn source(id: &str) -> SourceEntityState {
             entity_id: id.into(),
         },
         generation: "source-generation".into(),
-        metadata: BTreeMap::new(),
+        metadata: Metadata::new(),
         impacts: BTreeMap::new(),
+        settled_at: None,
     }
 }
 
@@ -30,9 +32,12 @@ fn view(id: &str, time: u64) -> ViewEntityState {
             entity_id: id.into(),
         },
         generation: "view-generation".into(),
-        metadata: BTreeMap::new(),
-        refresh: RefreshDemand {
-            bounds: Bounds::at(time),
+        status: ViewStatus::Pending {
+            demand: RefreshDemand {
+                bounds: Bounds::at(time),
+                metadata: Metadata::new(),
+            },
+            coverage: None,
         },
     }
 }
@@ -68,7 +73,9 @@ async fn shared_file_separates_roles_and_fences_replaced_and_recreated_records()
     assert_eq!(first.state, original);
 
     let mut replacement = original.clone();
-    replacement.metadata.insert("hint".into(), 1.into());
+    replacement
+        .metadata
+        .insert("hint".into(), 1, 1.into(), &MetadataLimits::default());
     assert_eq!(
         sources
             .write(&ConditionalWrite::Put {
@@ -270,7 +277,7 @@ async fn pending_age_indexes_track_conditional_updates_and_unsigned_times() {
     pending.impacts.insert(
         "variants".into(),
         ImpactDemand {
-            continuations: BTreeMap::from([
+            pending: BTreeMap::from([
                 (
                     ImpactContinuation {
                         view_id: "a".into(),
@@ -286,6 +293,7 @@ async fn pending_age_indexes_track_conditional_updates_and_unsigned_times() {
                     Bounds::at(7),
                 ),
             ]),
+            covered: BTreeMap::new(),
         },
     );
     sources.write(&put(pending.clone())).await.unwrap();
@@ -308,7 +316,7 @@ async fn pending_age_indexes_track_conditional_updates_and_unsigned_times() {
     let mut stmt = conn
         .prepare(
             "SELECT entity_id FROM view_entities INDEXED BY view_entities_by_project_pending_age
-         WHERE project_id = 'shop' ORDER BY pending_since, view_id, entity_id",
+         WHERE project_id = 'shop' AND pending_since IS NOT NULL ORDER BY pending_since, view_id, entity_id",
         )
         .unwrap();
     let ordered = stmt
@@ -420,4 +428,140 @@ async fn read_pool_size_validation_and_concurrent_reads() {
     for handle in reads {
         handle.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_indexes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partial.sqlite");
+    let db = SqliteEntityStore::open(&path).await.unwrap();
+    let sources = db.source_builder().build().await.unwrap();
+    let views = db.view_builder().build().await.unwrap();
+
+    // Insert a settled view entity (pending_since = NULL)
+    let settled_view = ViewEntityState {
+        entity: ViewEntityRef {
+            project_id: "shop".into(),
+            view_id: "Product".into(),
+            entity_id: "settled".into(),
+        },
+        generation: "vg1".into(),
+        status: ViewStatus::Settled {
+            coverage: ViewCoverage {
+                view_version: 1,
+                covered_through: 11,
+            },
+            settled_at: WallTime(100),
+        },
+    };
+    assert_eq!(
+        views.write(&put(settled_view.clone())).await.unwrap(),
+        WriteOutcome::Success
+    );
+
+    let conn = Connection::open(&path).unwrap();
+    let pending_views: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM view_entities INDEXED BY view_entities_by_pending_age
+             WHERE pending_since IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending_views, 0);
+
+    // Re-activate the view with uncovered demand
+    let rev = views
+        .read(&settled_view.entity)
+        .await
+        .unwrap()
+        .unwrap()
+        .revision;
+    let mut updated_view = settled_view;
+    assert!(updated_view.apply_demand(
+        Bounds::at(15),
+        Metadata::new(),
+        1,
+        &MetadataLimits::default(),
+    ));
+    assert_eq!(
+        views
+            .write(&ConditionalWrite::Put {
+                expected: Some(rev),
+                state: updated_view,
+            })
+            .await
+            .unwrap(),
+        WriteOutcome::Success
+    );
+    let pending_views: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM view_entities INDEXED BY view_entities_by_pending_age
+             WHERE pending_since IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending_views, 1);
+
+    // Source with only covered continuations has pending_since = NULL
+    let mut src = source("covered-only");
+    let c1 = ImpactContinuation {
+        view_id: "v1".into(),
+        view_dependency_id: "d1".into(),
+    };
+    let c2 = ImpactContinuation {
+        view_id: "v2".into(),
+        view_dependency_id: "d2".into(),
+    };
+    src.impacts.insert(
+        "rel".into(),
+        ImpactDemand {
+            pending: BTreeMap::new(),
+            covered: BTreeMap::from([(c1, 11)]),
+        },
+    );
+    src.settled_at = Some(WallTime(100));
+    assert_eq!(
+        sources.write(&put(src.clone())).await.unwrap(),
+        WriteOutcome::Success
+    );
+    let pending_sources: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM source_entities INDEXED BY source_entities_by_pending_age
+             WHERE pending_since IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending_sources, 0);
+
+    // Adding a pending continuation alongside a covered one indexes the pending earliest
+    let rev = sources.read(&src.entity).await.unwrap().unwrap().revision;
+    assert!(src.apply_demand(
+        "rel".into(),
+        c2,
+        Bounds::at(25),
+        Metadata::new(),
+        &MetadataLimits::default(),
+    ));
+    assert_eq!(
+        sources
+            .write(&ConditionalWrite::Put {
+                expected: Some(rev),
+                state: src,
+            })
+            .await
+            .unwrap(),
+        WriteOutcome::Success
+    );
+    let pending_since: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT pending_since FROM source_entities INDEXED BY source_entities_by_pending_age
+             WHERE pending_since IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending_since, Some(25u64.to_be_bytes().to_vec()));
 }

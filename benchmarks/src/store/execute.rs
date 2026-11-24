@@ -4,8 +4,8 @@ use super::{
 };
 use ripple_views::{
     model::{
-        Bounds, EntityRef, ImpactContinuation, ImpactDemand, Metadata, RefreshDemand,
-        SourceEntityState, ViewEntityRef, ViewEntityState,
+        Bounds, ChangeMetadata, EntityRef, ImpactContinuation, ImpactDemand, Metadata,
+        RefreshDemand, SourceEntityState, ViewEntityRef, ViewEntityState, ViewStatus,
     },
     store::{ConditionalWrite, EntityStateStore, Versioned, WriteOutcome},
 };
@@ -89,15 +89,17 @@ fn source(id: String) -> SourceEntityState {
         impacts: BTreeMap::from([(
             "product-variants".into(),
             ImpactDemand {
-                continuations: BTreeMap::from([(
+                pending: BTreeMap::from([(
                     ImpactContinuation {
                         view_id: "products".into(),
                         view_dependency_id: "variants".into(),
                     },
                     Bounds::at(1),
                 )]),
+                covered: BTreeMap::new(),
             },
         )]),
+        settled_at: None,
     }
 }
 
@@ -109,9 +111,12 @@ fn view(id: String) -> ViewEntityState {
             entity_id: id,
         },
         generation: "initial".into(),
-        metadata: initial_metadata(),
-        refresh: RefreshDemand {
-            bounds: Bounds::at(1),
+        status: ViewStatus::Pending {
+            demand: RefreshDemand {
+                bounds: Bounds::at(1),
+                metadata: initial_metadata(),
+            },
+            coverage: None,
         },
     }
 }
@@ -119,7 +124,7 @@ fn view(id: String) -> ViewEntityState {
 const COUNTER: &str = "benchmark_counter";
 
 fn initial_metadata() -> Metadata {
-    BTreeMap::from([(COUNTER.into(), 0u64.into())])
+    Metadata::from_change(1, ChangeMetadata::from([(COUNTER.into(), 0u64.into())]))
 }
 
 pub(super) trait Fixture: Clone + Eq + Send + Sync {
@@ -132,12 +137,14 @@ pub(super) trait Fixture: Clone + Eq + Send + Sync {
     fn counter(&self) -> Result<u64> {
         self.metadata()
             .get(COUNTER)
-            .and_then(serde_json::Value::as_u64)
+            .and_then(|entries| entries.last())
+            .and_then(|entry| entry.value.as_u64())
             .ok_or_else(|| invalid("stored benchmark counter is missing or invalid"))
     }
 
     fn set_counter(&mut self, counter: u64) {
-        self.metadata_mut().insert(COUNTER.into(), counter.into());
+        *self.metadata_mut() =
+            Metadata::from_change(1, ChangeMetadata::from([(COUNTER.into(), counter.into())]));
     }
 }
 
@@ -162,10 +169,16 @@ impl Fixture for ViewEntityState {
         &self.entity
     }
     fn metadata(&self) -> &Metadata {
-        &self.metadata
+        match &self.status {
+            ViewStatus::Pending { demand, .. } => &demand.metadata,
+            ViewStatus::Settled { .. } => unreachable!("benchmark view fixture is pending"),
+        }
     }
     fn metadata_mut(&mut self) -> &mut Metadata {
-        &mut self.metadata
+        match &mut self.status {
+            ViewStatus::Pending { demand, .. } => &mut demand.metadata,
+            ViewStatus::Settled { .. } => unreachable!("benchmark view fixture is pending"),
+        }
     }
 }
 

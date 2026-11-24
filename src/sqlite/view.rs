@@ -21,17 +21,19 @@ static TABLE: EntityTableSpec<ViewEntityRef, ViewEntityState> = EntityTableSpec 
             entity_id TEXT NOT NULL,
             revision BLOB NOT NULL,
             payload TEXT NOT NULL,
-            pending_since BLOB NOT NULL,
+            pending_since BLOB,
             PRIMARY KEY (project_id, view_id, entity_id)
         );
         CREATE INDEX IF NOT EXISTS view_entities_by_pending_age
-        ON view_entities (pending_since, project_id, view_id, entity_id);
+        ON view_entities (pending_since, project_id, view_id, entity_id)
+        WHERE pending_since IS NOT NULL;
         CREATE INDEX IF NOT EXISTS view_entities_by_project_pending_age
-        ON view_entities (project_id, pending_since, view_id, entity_id);
+        ON view_entities (project_id, pending_since, view_id, entity_id)
+        WHERE pending_since IS NOT NULL;
     ",
     key_parts: |key| [&key.project_id, &key.view_id, &key.entity_id],
     state_key: |state| &state.entity,
-    pending_since: |state| Some(state.refresh.bounds.earliest),
+    pending_since: |state| state.pending_since(),
 };
 
 /// Initializes the view table and its pending-age indexes on an open database.
