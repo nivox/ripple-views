@@ -422,10 +422,14 @@ fn shared_price_variant_product_snapshots_preserve_scope_and_independent_bounds(
                 },
                 generation: format!("{}-generation-1", route.view_id),
                 status: ViewStatus::Pending {
-                    demand: RefreshDemand {
-                        bounds: *bounds,
-                        metadata: Metadata::new(),
-                    },
+                    demand: RefreshDemand::new(
+                        *bounds,
+                        Metadata::new(),
+                        &RefreshTiming {
+                            stability_period: 2,
+                            max_latency: 30,
+                        },
+                    ),
                     coverage: None,
                 },
             }
@@ -628,10 +632,14 @@ fn recursive_relationship_repeats_and_advances_shared_continuations() {
                 },
                 generation: "category-view-B-g1".into(),
                 status: ViewStatus::Pending {
-                    demand: RefreshDemand {
-                        bounds: *bounds,
-                        metadata: Metadata::new(),
-                    },
+                    demand: RefreshDemand::new(
+                        *bounds,
+                        Metadata::new(),
+                        &RefreshTiming {
+                            stability_period: 2,
+                            max_latency: 30,
+                        },
+                    ),
                     coverage: None,
                 },
             }),
@@ -803,6 +811,10 @@ fn metadata_semilattice_laws_hold_under_out_of_order_duplicates_and_caps() {
 #[test]
 fn view_entity_state_exclusive_coverage_diamond_suppression_and_version_fencing() {
     let limits = MetadataLimits::default();
+    let timing = RefreshTiming {
+        stability_period: 2,
+        max_latency: 10,
+    };
     let mut meta = Metadata::new();
     meta.insert("hint".into(), 10, json!("a"), &limits);
 
@@ -814,23 +826,23 @@ fn view_entity_state_exclusive_coverage_diamond_suppression_and_version_fencing(
         },
         generation: "g1".into(),
         status: ViewStatus::Pending {
-            demand: RefreshDemand {
-                bounds: Bounds::at(10),
-                metadata: meta,
-            },
+            demand: RefreshDemand::new(Bounds::at(10), meta, &timing),
             coverage: None,
         },
     };
+    assert_eq!(view.eligible_at(), Some(12));
 
     // Exclusive boundary: covered_through == 10 does NOT clear [10, 10]
-    assert!(view.apply_refresh_coverage(1, 10, WallTime(100)));
+    assert!(view.apply_refresh_coverage(1, 10, &timing, WallTime(100)));
     assert!(view.has_pending());
     assert_eq!(view.pending_since(), Some(10));
+    assert_eq!(view.eligible_at(), Some(12));
 
     // covered_through == 11 clears [10, 10] and transitions to Settled
-    assert!(view.apply_refresh_coverage(1, 11, WallTime(101)));
+    assert!(view.apply_refresh_coverage(1, 11, &timing, WallTime(101)));
     assert!(!view.has_pending());
     assert_eq!(view.pending_since(), None);
+    assert_eq!(view.eligible_at(), None);
     assert_eq!(view.settled_at(), Some(WallTime(101)));
     assert_eq!(
         view.coverage(),
@@ -841,35 +853,45 @@ fn view_entity_state_exclusive_coverage_diamond_suppression_and_version_fencing(
     );
 
     // Diamond / late pre-deletion event at T = 10 is suppressed
-    assert!(!view.apply_demand(Bounds::at(10), Metadata::new(), 1, &limits));
+    assert!(!view.apply_demand(Bounds::at(10), Metadata::new(), 1, &timing, &limits));
     assert!(!view.has_pending());
 
     // Newer / recreated entity event at T = 15 re-activates Pending
-    assert!(view.apply_demand(Bounds::at(15), Metadata::new(), 1, &limits));
+    assert!(view.apply_demand(Bounds::at(15), Metadata::new(), 1, &timing, &limits));
     assert!(view.has_pending());
     assert_eq!(view.pending_since(), Some(15));
+    assert_eq!(view.eligible_at(), Some(17));
 
-    // Partial coverage: [15, 20] with covered_through = 17 narrows earliest to 17
-    assert!(view.apply_demand(Bounds::at(20), Metadata::new(), 1, &limits));
-    assert!(view.apply_refresh_coverage(1, 17, WallTime(102)));
+    // Burst to T = 26 hits max_latency cap: min(26 + 2, 15 + 10) = 25
+    assert!(view.apply_demand(Bounds::at(26), Metadata::new(), 1, &timing, &limits));
+    assert_eq!(view.eligible_at(), Some(25));
+
+    // Partial coverage: [15, 26] with covered_through = 17 narrows earliest to 17,
+    // advancing eligible_at to min(26 + 2, 17 + 10) = 27
+    assert!(view.apply_refresh_coverage(1, 17, &timing, WallTime(102)));
     assert_eq!(
         view.pending_demand().unwrap().bounds,
         Bounds {
             earliest: 17,
-            latest: 20
+            latest: 26
         }
     );
+    assert_eq!(view.eligible_at(), Some(27));
 
     // Stale lower-version worker completion is rejected
-    assert!(!view.apply_refresh_coverage(0, 100, WallTime(103)));
+    assert!(!view.apply_refresh_coverage(0, 100, &timing, WallTime(103)));
     assert_eq!(view.pending_since(), Some(17));
 
     // View version bump invalidates v1 coverage and allows [10, 10] to schedule
-    assert!(view.apply_refresh_coverage(1, 25, WallTime(104)));
+    assert!(view.apply_refresh_coverage(1, 27, &timing, WallTime(104)));
     assert!(!view.has_pending());
-    assert!(view.apply_demand(Bounds::at(10), Metadata::new(), 2, &limits));
+    assert!(view.apply_demand(Bounds::at(10), Metadata::new(), 2, &timing, &limits));
     assert!(view.has_pending());
     assert_eq!(view.coverage(), None);
+    assert_eq!(view.eligible_at(), Some(12));
+
+    // Saturating arithmetic near u64::MAX
+    assert_eq!(timing.eligible_at(Bounds::at(u64::MAX - 1)), u64::MAX);
 }
 
 #[test]

@@ -5,6 +5,27 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Logical source time, expressed in a consistent caller-selected unit.
 pub type Timestamp = u64;
 
+/// Logical source duration, expressed in the same caller-selected unit as `Timestamp`.
+pub type LogicalDuration = u64;
+
+/// Scheduling parameters that determine when pending view refresh demand becomes eligible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefreshTiming {
+    pub stability_period: LogicalDuration,
+    pub max_latency: LogicalDuration,
+}
+
+impl RefreshTiming {
+    /// Compute `min(bounds.latest + stability_period, bounds.earliest + max_latency)`
+    /// using saturating arithmetic.
+    pub fn eligible_at(&self, bounds: Bounds) -> Timestamp {
+        bounds
+            .latest
+            .saturating_add(self.stability_period)
+            .min(bounds.earliest.saturating_add(self.max_latency))
+    }
+}
+
 /// Wall-clock timestamp (e.g. epoch milliseconds) used only for idle-record GC horizons,
 /// distinct from logical source `Timestamp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -330,13 +351,21 @@ pub struct ViewDefinition {
     /// One output per root source entity, using that source entity's ID.
     pub root_entity_type: String,
     pub dependencies: Vec<ViewDependency>,
-    pub stability_period: Timestamp,
-    pub max_latency: Timestamp,
+    pub stability_period: LogicalDuration,
+    pub max_latency: LogicalDuration,
     #[serde(default = "default_view_version")]
     pub version: u32,
 }
 
 impl ViewDefinition {
+    /// Extract the scheduling timing parameters for this view.
+    pub fn timing(&self) -> RefreshTiming {
+        RefreshTiming {
+            stability_period: self.stability_period,
+            max_latency: self.max_latency,
+        }
+    }
+
     /// Look up a continuation's named path in this static view definition.
     pub fn dependency(&self, id: &str) -> Option<&ViewDependency> {
         self.dependencies
@@ -458,8 +487,20 @@ pub struct ViewCoverage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefreshDemand {
     pub bounds: Bounds,
+    pub eligible_at: Timestamp,
     #[serde(default, skip_serializing_if = "Metadata::is_empty")]
     pub metadata: Metadata,
+}
+
+impl RefreshDemand {
+    /// Construct pending refresh demand with `eligible_at` computed from `bounds` and `timing`.
+    pub fn new(bounds: Bounds, metadata: Metadata, timing: &RefreshTiming) -> Self {
+        Self {
+            bounds,
+            eligible_at: timing.eligible_at(bounds),
+            metadata,
+        }
+    }
 }
 
 /// Durable source coordination state, containing demand and retained coverage rather than source data.
@@ -657,6 +698,13 @@ impl ViewEntityState {
         }
     }
 
+    pub fn eligible_at(&self) -> Option<Timestamp> {
+        match &self.status {
+            ViewStatus::Pending { demand, .. } => Some(demand.eligible_at),
+            ViewStatus::Settled { .. } => None,
+        }
+    }
+
     pub fn coverage(&self) -> Option<ViewCoverage> {
         match &self.status {
             ViewStatus::Pending { coverage, .. } => *coverage,
@@ -686,6 +734,7 @@ impl ViewEntityState {
         mut bounds: Bounds,
         metadata: Metadata,
         view_version: u32,
+        timing: &RefreshTiming,
         limits: &MetadataLimits,
     ) -> bool {
         let existing_coverage = self.coverage();
@@ -701,6 +750,7 @@ impl ViewEntityState {
         match &mut self.status {
             ViewStatus::Pending { demand, coverage } => {
                 demand.bounds = demand.bounds.merge(bounds);
+                demand.eligible_at = timing.eligible_at(demand.bounds);
                 demand.metadata.merge(metadata, limits);
                 demand.metadata.prune_before(demand.bounds.earliest);
                 if let Some(cov) = coverage
@@ -716,10 +766,7 @@ impl ViewEntityState {
                 new_metadata.merge(metadata, limits);
                 new_metadata.prune_before(bounds.earliest);
                 self.status = ViewStatus::Pending {
-                    demand: RefreshDemand {
-                        bounds,
-                        metadata: new_metadata,
-                    },
+                    demand: RefreshDemand::new(bounds, new_metadata, timing),
                     coverage: next_coverage,
                 };
             }
@@ -734,6 +781,7 @@ impl ViewEntityState {
         &mut self,
         view_version: u32,
         covered_through: Timestamp,
+        timing: &RefreshTiming,
         settled_at: WallTime,
     ) -> bool {
         let next_coverage = match self.coverage() {
@@ -758,6 +806,7 @@ impl ViewEntityState {
                 } else {
                     demand.bounds.earliest =
                         demand.bounds.earliest.max(next_coverage.covered_through);
+                    demand.eligible_at = timing.eligible_at(demand.bounds);
                     demand.metadata.prune_before(demand.bounds.earliest);
                     *coverage = Some(next_coverage);
                 }

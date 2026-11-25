@@ -330,7 +330,12 @@ independent bounds, repetition, next-hop demand, and terminal refresh.
 ## Completion, generations, and storage revisions
 
 Original source time travels unchanged through resolution. `Timestamp` is a
-caller-selected unsigned unit; arrivals and execution times do not replace it.
+caller-selected unsigned unit (`u64`), and `LogicalDuration` (`u64`) expresses
+durations in the same unit (such as `ViewDefinition.stability_period` and
+`max_latency`, exposed via `RefreshTiming`). `RefreshDemand` stores
+`eligible_at` computed from `RefreshTiming::eligible_at(bounds)` whenever
+demand is created, widened, or narrowed. Arrivals and execution times do not
+replace original source time.
 Bounds are inclusive and must satisfy `earliest <= latest`; public fields and
 deserialization do not enforce this invariant.
 

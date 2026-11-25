@@ -55,13 +55,32 @@ lifetime of its handles.
 
 The adapter reads keys in chunks (`256` keys per query)—wrapping multi-chunk
 `read_many` calls in a `DEFERRED` read transaction so all chunks share one WAL
-snapshot—and executes a nonempty bulk write in one transaction. Persistent
-per-table revision counters fence
-stale writes across deletion, recreation, and reopen. Each put updates the
-indexed `pending_since` timestamp in the same conditional statement as the state
-and revision. The timestamp is the earliest outstanding demand and is encoded as
-eight big-endian bytes to preserve full unsigned timestamp order. Each role
-indexes pending age across all projects and within a project.
+snapshot—using precomputed power-of-two padded `VALUES` queries (`1..=256`,
+padding unused slots with `NULL` keys) to avoid prepared-statement cache
+thrashing, and executes a nonempty bulk write in one transaction.
+
+Both `source_entities` and `view_entities` intentionally remain standard `rowid`
+tables rather than `WITHOUT ROWID`. Because rows carry variable-size JSON
+payloads (`payload TEXT`, often exceeding 200 bytes with `Metadata` and
+`impacts`), inlining payloads into the composite-key B-tree under `WITHOUT ROWID`
+lowers B-tree fan-out, increases page splits on random-key inserts, and dirties
+more WAL pages under `synchronous=FULL`—which reduced write throughput in
+benchmarks without improving reads.
+
+Storage revisions are 8-byte `u64` tokens allocated with zero per-write SQL or
+atomics: `Put { expected: None }` (create) seeds the revision from wall-clock
+nanoseconds since `UNIX_EPOCH`, and `Put { expected: Some(rev) }` (update)
+increments `rev + 1` while checking `WHERE <pk> AND revision = ?expected`. This
+removes any per-instance epoch state and assumes negligible wall-clock skew
+across delete/recreate cycles.
+
+Each put updates the indexed `pending_since` timestamp (and `eligible_at` on
+`view_entities`) in the same conditional statement as the state and revision.
+Timestamps are encoded as order-preserving signed 64-bit `INTEGER`s
+(`(ts ^ (1 << 63)) as i64`) to preserve full unsigned `u64` order. Source
+pending indexes order by `pending_since`; view pending indexes order by
+`(eligible_at, pending_since)` across all projects and within a project
+(`WHERE eligible_at IS NOT NULL`).
 
 ## Opportunistic batching
 

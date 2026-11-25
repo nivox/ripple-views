@@ -1,8 +1,8 @@
 use ripple_views::{
     model::{
         Bounds, EntityRef, ImpactContinuation, ImpactDemand, Metadata, MetadataLimits,
-        RefreshDemand, SourceEntityState, ViewCoverage, ViewEntityRef, ViewEntityState, ViewStatus,
-        WallTime,
+        RefreshDemand, RefreshTiming, SourceEntityState, ViewCoverage, ViewEntityRef,
+        ViewEntityState, ViewStatus, WallTime,
     },
     sqlite::SqliteEntityStore,
     store::{
@@ -35,6 +35,17 @@ fn source(id: &str) -> SourceEntityState {
 }
 
 fn view(id: &str, time: u64) -> ViewEntityState {
+    view_with_timing(
+        id,
+        Bounds::at(time),
+        &RefreshTiming {
+            stability_period: 0,
+            max_latency: 0,
+        },
+    )
+}
+
+fn view_with_timing(id: &str, bounds: Bounds, timing: &RefreshTiming) -> ViewEntityState {
     ViewEntityState {
         entity: ViewEntityRef {
             project_id: "shop".into(),
@@ -43,13 +54,14 @@ fn view(id: &str, time: u64) -> ViewEntityState {
         },
         generation: "view-generation".into(),
         status: ViewStatus::Pending {
-            demand: RefreshDemand {
-                bounds: Bounds::at(time),
-                metadata: Metadata::new(),
-            },
+            demand: RefreshDemand::new(bounds, Metadata::new(), timing),
             coverage: None,
         },
     }
+}
+
+fn encode_ts(ts: u64) -> i64 {
+    (ts ^ (1u64 << 63)) as i64
 }
 
 fn put<K, E>(state: E) -> ConditionalWrite<K, E> {
@@ -81,11 +93,22 @@ async fn shared_file_separates_roles_and_fences_replaced_and_recreated_records()
     );
     let first = source_store.read(&original.entity).await.unwrap().unwrap();
     assert_eq!(first.state, original);
+    assert_eq!(first.revision.as_bytes().len(), 8);
 
     let mut replacement = original.clone();
     replacement
         .metadata
         .insert("hint".into(), 1, 1.into(), &MetadataLimits::default());
+    assert_eq!(
+        sources
+            .write(&ConditionalWrite::Put {
+                expected: Some(ripple_views::store::StoreRevision::new(vec![1, 2, 3])),
+                state: replacement.clone(),
+            })
+            .await
+            .unwrap(),
+        WriteOutcome::Conflict
+    );
     assert_eq!(
         sources
             .write(&ConditionalWrite::Put {
@@ -99,6 +122,10 @@ async fn shared_file_separates_roles_and_fences_replaced_and_recreated_records()
     let current = sources.read(&original.entity).await.unwrap().unwrap();
     assert_eq!(current.state, replacement);
     assert_ne!(current.revision, first.revision);
+    assert_eq!(
+        u64::from_be_bytes(current.revision.as_bytes().try_into().unwrap()),
+        u64::from_be_bytes(first.revision.as_bytes().try_into().unwrap()) + 1
+    );
     let stale_delete = ConditionalWrite::Delete {
         entity: original.entity.clone(),
         expected: first.revision,
@@ -317,16 +344,16 @@ async fn pending_age_indexes_track_conditional_updates_and_unsigned_times() {
         conn.query_row(
             "SELECT pending_since FROM source_entities WHERE entity_id = 'pending'",
             [],
-            |row| row.get::<_, Option<Vec<u8>>>(0),
+            |row| row.get::<_, Option<i64>>(0),
         )
         .unwrap()
     };
-    assert_eq!(source_age(), Some(7u64.to_be_bytes().to_vec()));
+    assert_eq!(source_age(), Some(encode_ts(7)));
 
     let mut stmt = conn
         .prepare(
-            "SELECT entity_id FROM view_entities INDEXED BY view_entities_by_project_pending_age
-         WHERE project_id = 'shop' AND pending_since IS NOT NULL ORDER BY pending_since, view_id, entity_id",
+            "SELECT entity_id FROM view_entities INDEXED BY view_entities_by_project_eligibility
+         WHERE project_id = 'shop' AND eligible_at IS NOT NULL ORDER BY eligible_at, pending_since, view_id, entity_id",
         )
         .unwrap();
     let ordered = stmt
@@ -472,8 +499,8 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
     let conn = Connection::open(&path).unwrap();
     let pending_views: i64 = conn
         .query_row(
-            "SELECT count(*) FROM view_entities INDEXED BY view_entities_by_pending_age
-             WHERE pending_since IS NOT NULL",
+            "SELECT count(*) FROM view_entities INDEXED BY view_entities_by_eligibility
+             WHERE eligible_at IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -492,6 +519,10 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
         Bounds::at(15),
         Metadata::new(),
         1,
+        &RefreshTiming {
+            stability_period: 0,
+            max_latency: 0,
+        },
         &MetadataLimits::default(),
     ));
     assert_eq!(
@@ -506,8 +537,8 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
     );
     let pending_views: i64 = conn
         .query_row(
-            "SELECT count(*) FROM view_entities INDEXED BY view_entities_by_pending_age
-             WHERE pending_since IS NOT NULL",
+            "SELECT count(*) FROM view_entities INDEXED BY view_entities_by_eligibility
+             WHERE eligible_at IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -565,7 +596,7 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
             .unwrap(),
         WriteOutcome::Success
     );
-    let pending_since: Option<Vec<u8>> = conn
+    let pending_since: Option<i64> = conn
         .query_row(
             "SELECT pending_since FROM source_entities INDEXED BY source_entities_by_pending_age
              WHERE pending_since IS NOT NULL",
@@ -573,7 +604,7 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(pending_since, Some(25u64.to_be_bytes().to_vec()));
+    assert_eq!(pending_since, Some(encode_ts(25)));
 }
 
 #[tokio::test]
@@ -667,7 +698,10 @@ async fn corrupt_json_payload_returns_corrupt_record_error() {
     let sources = db.source_builder().build().await.unwrap();
 
     let s = source("corrupt-me");
-    assert_eq!(sources.write(&put(s.clone())).await.unwrap(), WriteOutcome::Success);
+    assert_eq!(
+        sources.write(&put(s.clone())).await.unwrap(),
+        WriteOutcome::Success
+    );
 
     let conn = Connection::open(&path).unwrap();
     conn.execute(
@@ -684,4 +718,144 @@ async fn corrupt_json_payload_returns_corrupt_record_error() {
         .await
         .unwrap_err();
     assert_eq!(bulk_err.kind(), StoreErrorKind::CorruptRecord);
+}
+
+#[tokio::test]
+async fn boundary_timestamps_preserve_unsigned_order_under_shifted_integer_encoding() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("boundary-ts.sqlite");
+    let db = SqliteEntityStore::open(&path).await.unwrap();
+    let views = db.view_builder().build().await.unwrap();
+    let timing = RefreshTiming {
+        stability_period: 0,
+        max_latency: 0,
+    };
+
+    let boundaries = [
+        ("b0", 0u64),
+        ("b1", 1),
+        ("b_imax", i64::MAX as u64),
+        ("b_sign", 1u64 << 63),
+        ("b_umax", u64::MAX),
+    ];
+    let writes: Vec<_> = boundaries
+        .iter()
+        .rev()
+        .map(|(id, ts)| put(view_with_timing(id, Bounds::at(*ts), &timing)))
+        .collect();
+    assert!(views.write_many(&writes).await.unwrap().is_success());
+
+    let conn = Connection::open(&path).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT entity_id FROM view_entities INDEXED BY view_entities_by_eligibility
+             WHERE eligible_at IS NOT NULL ORDER BY eligible_at, pending_since",
+        )
+        .unwrap();
+    let ordered: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(ordered, ["b0", "b1", "b_imax", "b_sign", "b_umax"]);
+}
+
+#[tokio::test]
+async fn view_eligibility_index_orders_by_eligible_at_then_pending_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("eligibility.sqlite");
+    let db = SqliteEntityStore::open(&path).await.unwrap();
+    let views = db.view_builder().build().await.unwrap();
+    let timing = RefreshTiming {
+        stability_period: 5,
+        max_latency: 20,
+    };
+
+    // older pending_since (10), later eligible_at = min(19+5, 10+20) = 24
+    let burst = view_with_timing(
+        "burst",
+        Bounds {
+            earliest: 10,
+            latest: 19,
+        },
+        &timing,
+    );
+    // newer pending_since (15), earlier eligible_at = min(15+5, 15+20) = 20
+    let quiet = view_with_timing("quiet", Bounds::at(15), &timing);
+    assert!(
+        views
+            .write_many(&[put(burst), put(quiet)])
+            .await
+            .unwrap()
+            .is_success()
+    );
+
+    let conn = Connection::open(&path).unwrap();
+    let mut stmt = conn
+        .prepare(
+            "SELECT entity_id FROM view_entities INDEXED BY view_entities_by_eligibility
+             WHERE eligible_at IS NOT NULL ORDER BY eligible_at, pending_since",
+        )
+        .unwrap();
+    let ordered: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(ordered, ["quiet", "burst"]);
+}
+
+#[tokio::test]
+async fn padded_bulk_reads_handle_partial_full_and_multi_chunk_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("padded.sqlite");
+    let db = SqliteEntityStore::open(&path).await.unwrap();
+    let sources = db.source_builder().build().await.unwrap();
+
+    // 260 items > READ_CHUNK_SIZE (256), exercising full 256-slot chunk + 4-slot remainder
+    let items: Vec<_> = (0..260).map(|i| source(&format!("k-{i:04}"))).collect();
+    let writes: Vec<_> = items.iter().cloned().map(put).collect();
+    assert!(sources.write_many(&writes).await.unwrap().is_success());
+
+    let missing = source("missing-key").entity;
+
+    // Non-power-of-two < 256
+    let small = [
+        items[0].entity.clone(),
+        missing.clone(),
+        items[1].entity.clone(),
+        items[2].entity.clone(),
+        items[0].entity.clone(),
+    ];
+    let small_res = sources.read_many(&small).await.unwrap();
+    assert_eq!(small_res.len(), 5);
+    assert_eq!(small_res.iter().filter(|(_, r)| r.is_none()).count(), 1);
+    assert_eq!(
+        small_res
+            .iter()
+            .filter(|(k, r)| k == &items[0].entity && r.is_some())
+            .count(),
+        2
+    );
+
+    // Exact 256
+    let exact_256: Vec<_> = items[..256].iter().map(|s| s.entity.clone()).collect();
+    let exact_res = sources.read_many(&exact_256).await.unwrap();
+    assert_eq!(exact_res.len(), 256);
+    assert!(exact_res.iter().all(|(_, r)| r.is_some()));
+
+    // > 256
+    let mut multi: Vec<_> = items.iter().map(|s| s.entity.clone()).collect();
+    multi.insert(3, missing.clone());
+    multi.push(items[0].entity.clone());
+    let multi_res = sources.read_many(&multi).await.unwrap();
+    assert_eq!(multi_res.len(), multi.len());
+    assert_eq!(multi_res.iter().filter(|(_, r)| r.is_none()).count(), 1);
+    assert_eq!(
+        multi_res
+            .iter()
+            .filter(|(k, r)| k == &items[0].entity && r.is_some())
+            .count(),
+        2
+    );
 }

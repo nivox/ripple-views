@@ -7,6 +7,7 @@ use crate::{
     },
 };
 use async_trait::async_trait;
+use std::sync::OnceLock;
 
 static TABLE: EntityTableSpec<EntityRef, SourceEntityState> = EntityTableSpec {
     name: "source_entities",
@@ -14,6 +15,7 @@ static TABLE: EntityTableSpec<EntityRef, SourceEntityState> = EntityTableSpec {
     revision_column: "revision",
     payload_column: "payload",
     pending_since_column: "pending_since",
+    eligible_at_column: None,
     init_sql: "
         CREATE TABLE IF NOT EXISTS source_entities (
             project_id TEXT NOT NULL,
@@ -21,7 +23,7 @@ static TABLE: EntityTableSpec<EntityRef, SourceEntityState> = EntityTableSpec {
             entity_id TEXT NOT NULL,
             revision BLOB NOT NULL,
             payload TEXT NOT NULL,
-            pending_since BLOB,
+            pending_since INTEGER,
             PRIMARY KEY (project_id, entity_type, entity_id)
         );
         CREATE INDEX IF NOT EXISTS source_entities_by_pending_age
@@ -34,6 +36,8 @@ static TABLE: EntityTableSpec<EntityRef, SourceEntityState> = EntityTableSpec {
     key_parts: |key| [&key.project_id, &key.entity_type, &key.entity_id],
     state_key: |state| &state.entity,
     pending_since: |state| state.pending_since(),
+    eligible_at: None,
+    sql: OnceLock::new(),
 };
 
 /// Initializes the source table and its pending-age indexes on an open database.

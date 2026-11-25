@@ -35,10 +35,10 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 26.536935,
+          "initialization_ms": 25.189542,
           "phases": [
             {
-              "elapsed_ms": 4429.766998,
+              "elapsed_ms": 3986.481401,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -67,29 +67,29 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 133.514873,
-                  "p95_ms": 167.703006,
-                  "p99_ms": 171.45713800000001,
+                  "p50_ms": 126.18134,
+                  "p95_ms": 137.36123,
+                  "p99_ms": 149.0265,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 225.7455077098843,
+              "operations_per_second": 250.84777762895175,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 17850.301964,
+              "elapsed_ms": 16052.439991,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 22659,
-                  "read_items": 22659,
+                  "read": 22654,
+                  "read_items": 22654,
                   "read_many": 0,
-                  "write": 16659,
-                  "write_items": 16659,
+                  "write": 16654,
+                  "write_items": 16654,
                   "write_many": 0
                 },
                 "view": {
@@ -109,9 +109,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 33.947257,
-                  "p95_ms": 46.447136,
-                  "p99_ms": 55.800917999999996,
+                  "p50_ms": 30.846728,
+                  "p95_ms": 42.047154000000006,
+                  "p99_ms": 50.786958,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -122,23 +122,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.134786,
-                  "p95_ms": 0.252242,
-                  "p99_ms": 0.353325,
+                  "p50_ms": 0.13178399999999998,
+                  "p95_ms": 0.25974,
+                  "p99_ms": 0.364317,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 15659,
+                  "cas_attempts": 15654,
                   "completed": 2000,
-                  "conflicts": 13659,
+                  "conflicts": 13654,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 186.119172,
-                  "p95_ms": 657.730361,
-                  "p99_ms": 860.629669,
-                  "rereads": 13659,
+                  "p50_ms": 174.133605,
+                  "p95_ms": 584.102827,
+                  "p99_ms": 757.870492,
+                  "rereads": 13654,
                   "role": "source"
                 },
                 {
@@ -148,21 +148,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 33.533459,
-                  "p95_ms": 44.553077,
-                  "p99_ms": 59.997499000000005,
+                  "p50_ms": 30.68677,
+                  "p95_ms": 42.468517,
+                  "p99_ms": 52.241816,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 616.2360738874053,
+              "operations_per_second": 685.2540801378037,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 36.062540999999996
+          "verification_ms": 30.249417
         },
         {
           "config": {
@@ -179,10 +179,10 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 26.747566,
+          "initialization_ms": 24.411544,
           "phases": [
             {
-              "elapsed_ms": 4176.39076,
+              "elapsed_ms": 3974.51802,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -211,29 +211,29 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 132.033074,
-                  "p95_ms": 146.32552600000002,
-                  "p99_ms": 154.76817400000002,
+                  "p50_ms": 124.173798,
+                  "p95_ms": 148.445516,
+                  "p99_ms": 161.944256,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 239.4411963501231,
+              "operations_per_second": 251.60283459980388,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 17902.263844,
+              "elapsed_ms": 16166.921746,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 22691,
-                  "read_items": 22691,
+                  "read": 22662,
+                  "read_items": 22662,
                   "read_many": 0,
-                  "write": 16691,
-                  "write_items": 16691,
+                  "write": 16662,
+                  "write_items": 16662,
                   "write_many": 0
                 },
                 "view": {
@@ -253,9 +253,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 33.690993000000006,
-                  "p95_ms": 45.89094,
-                  "p99_ms": 60.630004,
+                  "p50_ms": 30.908488000000002,
+                  "p95_ms": 42.928103,
+                  "p99_ms": 52.86548,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -266,23 +266,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.136148,
-                  "p95_ms": 0.25909899999999997,
-                  "p99_ms": 0.35225300000000004,
+                  "p50_ms": 0.13831,
+                  "p95_ms": 0.26597,
+                  "p99_ms": 0.39391,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 15691,
+                  "cas_attempts": 15662,
                   "completed": 2000,
-                  "conflicts": 13691,
+                  "conflicts": 13662,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 192.14625199999998,
-                  "p95_ms": 676.802818,
-                  "p99_ms": 839.1258230000001,
-                  "rereads": 13691,
+                  "p50_ms": 178.636843,
+                  "p95_ms": 587.776976,
+                  "p99_ms": 747.061198,
+                  "rereads": 13662,
                   "role": "source"
                 },
                 {
@@ -292,21 +292,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 33.050878999999995,
-                  "p95_ms": 45.122418999999994,
-                  "p99_ms": 59.894546,
+                  "p50_ms": 30.663126,
+                  "p95_ms": 42.146811,
+                  "p99_ms": 53.773686,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 614.4474294342771,
+              "operations_per_second": 680.4016356868683,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 31.895051000000002
+          "verification_ms": 27.379595
         },
         {
           "config": {
@@ -323,10 +323,10 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 24.856216,
+          "initialization_ms": 23.59977,
           "phases": [
             {
-              "elapsed_ms": 4130.113181,
+              "elapsed_ms": 4017.3752470000004,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -355,29 +355,29 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 130.76126499999998,
-                  "p95_ms": 144.782251,
-                  "p99_ms": 158.28785000000002,
+                  "p50_ms": 125.981455,
+                  "p95_ms": 145.32277299999998,
+                  "p99_ms": 154.4473,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 242.12411529067975,
+              "operations_per_second": 248.91874383573108,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 17905.876938999998,
+              "elapsed_ms": 16173.451878000002,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 22671,
-                  "read_items": 22671,
+                  "read": 22647,
+                  "read_items": 22647,
                   "read_many": 0,
-                  "write": 16671,
-                  "write_items": 16671,
+                  "write": 16647,
+                  "write_items": 16647,
                   "write_many": 0
                 },
                 "view": {
@@ -397,9 +397,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 33.705715999999995,
-                  "p95_ms": 45.988369,
-                  "p99_ms": 53.871944,
+                  "p50_ms": 30.915521000000002,
+                  "p95_ms": 42.628254999999996,
+                  "p99_ms": 54.154874,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -410,23 +410,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.13607499999999997,
-                  "p95_ms": 0.258198,
-                  "p99_ms": 0.34738800000000003,
+                  "p50_ms": 0.14098999999999998,
+                  "p95_ms": 0.266769,
+                  "p99_ms": 0.371149,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 15671,
+                  "cas_attempts": 15647,
                   "completed": 2000,
-                  "conflicts": 13671,
+                  "conflicts": 13647,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 184.533512,
-                  "p95_ms": 666.011578,
-                  "p99_ms": 879.083717,
-                  "rereads": 13671,
+                  "p50_ms": 176.582222,
+                  "p95_ms": 589.886777,
+                  "p99_ms": 730.838245,
+                  "rereads": 13647,
                   "role": "source"
                 },
                 {
@@ -436,21 +436,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 33.388904,
-                  "p95_ms": 45.006412000000005,
-                  "p99_ms": 54.341551,
+                  "p50_ms": 30.801039999999997,
+                  "p95_ms": 41.518129,
+                  "p99_ms": 56.839731,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 614.3234446139517,
+              "operations_per_second": 680.126919285721,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 30.955902000000002
+          "verification_ms": 26.828775999999998
         }
       ]
     },
@@ -497,10 +497,10 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 27.013355999999998,
+          "initialization_ms": 24.105351,
           "phases": [
             {
-              "elapsed_ms": 381.295055,
+              "elapsed_ms": 346.947362,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -529,178 +529,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 11.408455,
-                  "p95_ms": 15.685227,
-                  "p99_ms": 20.866789,
+                  "p50_ms": 10.58566,
+                  "p95_ms": 11.678942,
+                  "p99_ms": 23.458778,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 2622.6408837114345,
+              "operations_per_second": 2882.2816067412555,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 18815.475843,
+              "elapsed_ms": 16204.302409,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 23632,
-                  "read_items": 24094,
-                  "read_many": 215,
-                  "write": 12534,
-                  "write_items": 18098,
-                  "write_many": 2671
-                },
-                "view": {
-                  "read": 0,
-                  "read_items": 0,
-                  "read_many": 0,
-                  "write": 982,
-                  "write_items": 1000,
-                  "write_many": 6
-                }
-              },
-              "operations": [
-                {
-                  "cas_attempts": 1000,
-                  "completed": 1000,
-                  "conflicts": 0,
-                  "hits": 0,
-                  "kind": "create",
-                  "misses": 0,
-                  "p50_ms": 4.179793,
-                  "p95_ms": 8.557788,
-                  "p99_ms": 14.851681000000001,
-                  "rereads": 0,
-                  "role": "source"
-                },
-                {
-                  "cas_attempts": 0,
-                  "completed": 7000,
-                  "conflicts": 0,
-                  "hits": 6300,
-                  "kind": "read",
-                  "misses": 700,
-                  "p50_ms": 0.168743,
-                  "p95_ms": 0.306756,
-                  "p99_ms": 0.446724,
-                  "rereads": 0,
-                  "role": "source"
-                },
-                {
-                  "cas_attempts": 17098,
-                  "completed": 2000,
-                  "conflicts": 15098,
-                  "hits": 0,
-                  "kind": "increment",
-                  "misses": 0,
-                  "p50_ms": 7.0573809999999995,
-                  "p95_ms": 1815.1187439999999,
-                  "p99_ms": 4693.157058,
-                  "rereads": 15098,
-                  "role": "source"
-                },
-                {
-                  "cas_attempts": 1000,
-                  "completed": 1000,
-                  "conflicts": 0,
-                  "hits": 0,
-                  "kind": "create",
-                  "misses": 0,
-                  "p50_ms": 4.098266,
-                  "p95_ms": 8.349162,
-                  "p99_ms": 14.852374,
-                  "rereads": 0,
-                  "role": "view"
-                }
-              ],
-              "operations_per_second": 584.6251294299514,
-              "planned_read_requests": 7000,
-              "planned_write_requests": 4000,
-              "timing": "benchmark"
-            }
-          ],
-          "seed": 42,
-          "verification_ms": 43.373528
-        },
-        {
-          "config": {
-            "callers": 32,
-            "db_dir": null,
-            "force_conflicts": false,
-            "layout": "shared_file",
-            "max_attempts": 1024,
-            "mode": {
-              "kind": "batched",
-              "max_items": 256,
-              "queue_capacity": 64,
-              "reads": true,
-              "writes": true
-            },
-            "read_concurrency": 4,
-            "read_many_size": null,
-            "trace_writes": false,
-            "write_many_size": null
-          },
-          "initialization_ms": 26.318938,
-          "phases": [
-            {
-              "elapsed_ms": 361.712004,
-              "forced_first_attempt_conflicts": 0,
-              "name": "populate",
-              "native_calls": {
-                "source": {
-                  "read": 0,
-                  "read_items": 0,
-                  "read_many": 0,
-                  "write": 32,
-                  "write_items": 1000,
-                  "write_many": 32
-                },
-                "view": {
-                  "read": 0,
-                  "read_items": 0,
-                  "read_many": 0,
-                  "write": 0,
-                  "write_items": 0,
-                  "write_many": 0
-                }
-              },
-              "operations": [
-                {
-                  "cas_attempts": 1000,
-                  "completed": 1000,
-                  "conflicts": 0,
-                  "hits": 0,
-                  "kind": "create",
-                  "misses": 0,
-                  "p50_ms": 10.911871999999999,
-                  "p95_ms": 13.59911,
-                  "p99_ms": 17.893947,
-                  "rereads": 0,
-                  "role": "source"
-                }
-              ],
-              "operations_per_second": 2764.6303936321674,
-              "planned_read_requests": 0,
-              "planned_write_requests": 1000,
-              "timing": "setup"
-            },
-            {
-              "elapsed_ms": 18800.247711,
-              "forced_first_attempt_conflicts": 0,
-              "name": "mixed-traffic",
-              "native_calls": {
-                "source": {
-                  "read": 23518,
-                  "read_items": 24095,
-                  "read_many": 272,
-                  "write": 12526,
-                  "write_items": 18101,
-                  "write_many": 2678
+                  "read": 23525,
+                  "read_items": 24009,
+                  "read_many": 230,
+                  "write": 12416,
+                  "write_items": 18020,
+                  "write_many": 2693
                 },
                 "view": {
                   "read": 0,
@@ -719,9 +571,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 4.204378,
-                  "p95_ms": 8.594735,
-                  "p99_ms": 14.426127000000001,
+                  "p50_ms": 6.519169,
+                  "p95_ms": 8.582213,
+                  "p99_ms": 14.574727000000001,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -732,23 +584,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.171132,
-                  "p95_ms": 0.306919,
-                  "p99_ms": 0.427287,
+                  "p50_ms": 0.158772,
+                  "p95_ms": 0.303488,
+                  "p99_ms": 0.433615,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 17101,
+                  "cas_attempts": 17020,
                   "completed": 2000,
-                  "conflicts": 15101,
+                  "conflicts": 15020,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 7.00439,
-                  "p95_ms": 1723.498953,
-                  "p99_ms": 4674.238684,
-                  "rereads": 15101,
+                  "p50_ms": 7.265491,
+                  "p95_ms": 1657.53122,
+                  "p99_ms": 4072.473325,
+                  "rereads": 15020,
                   "role": "source"
                 },
                 {
@@ -758,21 +610,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 4.105341999999999,
-                  "p95_ms": 8.489094000000001,
-                  "p99_ms": 15.505721,
+                  "p50_ms": 6.409229,
+                  "p95_ms": 7.8659300000000005,
+                  "p99_ms": 13.376969,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 585.0986736501304,
+              "operations_per_second": 678.8320609155326,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 43.336763
+          "verification_ms": 57.420595
         },
         {
           "config": {
@@ -793,10 +645,10 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 25.555832000000002,
+          "initialization_ms": 24.245308,
           "phases": [
             {
-              "elapsed_ms": 375.9577,
+              "elapsed_ms": 315.903368,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -825,30 +677,178 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 11.096419,
-                  "p95_ms": 15.634675000000001,
-                  "p99_ms": 20.636833,
+                  "p50_ms": 9.339355000000001,
+                  "p95_ms": 15.082862,
+                  "p99_ms": 18.261522,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 2659.8737038767927,
+              "operations_per_second": 3165.5249715476284,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 18684.174313,
+              "elapsed_ms": 16185.086548000001,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 23696,
-                  "read_items": 24082,
-                  "read_many": 186,
-                  "write": 12541,
-                  "write_items": 18095,
-                  "write_many": 2663
+                  "read": 23541,
+                  "read_items": 24008,
+                  "read_many": 223,
+                  "write": 12421,
+                  "write_items": 18019,
+                  "write_many": 2687
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 984,
+                  "write_items": 1000,
+                  "write_many": 5
+                }
+              },
+              "operations": [
+                {
+                  "cas_attempts": 1000,
+                  "completed": 1000,
+                  "conflicts": 0,
+                  "hits": 0,
+                  "kind": "create",
+                  "misses": 0,
+                  "p50_ms": 6.44919,
+                  "p95_ms": 8.052657,
+                  "p99_ms": 14.445298000000001,
+                  "rereads": 0,
+                  "role": "source"
+                },
+                {
+                  "cas_attempts": 0,
+                  "completed": 7000,
+                  "conflicts": 0,
+                  "hits": 6300,
+                  "kind": "read",
+                  "misses": 700,
+                  "p50_ms": 0.163308,
+                  "p95_ms": 0.311264,
+                  "p99_ms": 0.44929600000000003,
+                  "rereads": 0,
+                  "role": "source"
+                },
+                {
+                  "cas_attempts": 17019,
+                  "completed": 2000,
+                  "conflicts": 15019,
+                  "hits": 0,
+                  "kind": "increment",
+                  "misses": 0,
+                  "p50_ms": 7.296394,
+                  "p95_ms": 1623.2482109999999,
+                  "p99_ms": 3906.063982,
+                  "rereads": 15019,
+                  "role": "source"
+                },
+                {
+                  "cas_attempts": 1000,
+                  "completed": 1000,
+                  "conflicts": 0,
+                  "hits": 0,
+                  "kind": "create",
+                  "misses": 0,
+                  "p50_ms": 6.384262,
+                  "p95_ms": 7.9069910000000005,
+                  "p99_ms": 14.339393000000001,
+                  "rereads": 0,
+                  "role": "view"
+                }
+              ],
+              "operations_per_second": 679.6380091868755,
+              "planned_read_requests": 7000,
+              "planned_write_requests": 4000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 40.383221
+        },
+        {
+          "config": {
+            "callers": 32,
+            "db_dir": null,
+            "force_conflicts": false,
+            "layout": "shared_file",
+            "max_attempts": 1024,
+            "mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "read_concurrency": 4,
+            "read_many_size": null,
+            "trace_writes": false,
+            "write_many_size": null
+          },
+          "initialization_ms": 24.619220000000002,
+          "phases": [
+            {
+              "elapsed_ms": 312.33553400000005,
+              "forced_first_attempt_conflicts": 0,
+              "name": "populate",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_items": 1000,
+                  "write_many": 64
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_items": 0,
+                  "write_many": 0
+                }
+              },
+              "operations": [
+                {
+                  "cas_attempts": 1000,
+                  "completed": 1000,
+                  "conflicts": 0,
+                  "hits": 0,
+                  "kind": "create",
+                  "misses": 0,
+                  "p50_ms": 9.288879999999999,
+                  "p95_ms": 12.637018999999999,
+                  "p99_ms": 17.225030999999998,
+                  "rereads": 0,
+                  "role": "source"
+                }
+              ],
+              "operations_per_second": 3201.685018650487,
+              "planned_read_requests": 0,
+              "planned_write_requests": 1000,
+              "timing": "setup"
+            },
+            {
+              "elapsed_ms": 16217.535777,
+              "forced_first_attempt_conflicts": 0,
+              "name": "mixed-traffic",
+              "native_calls": {
+                "source": {
+                  "read": 23610,
+                  "read_items": 24010,
+                  "read_many": 187,
+                  "write": 12422,
+                  "write_items": 18018,
+                  "write_many": 2690
                 },
                 "view": {
                   "read": 0,
@@ -867,9 +867,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 4.1609799999999995,
-                  "p95_ms": 8.451998,
-                  "p99_ms": 14.817962,
+                  "p50_ms": 6.5540210000000005,
+                  "p95_ms": 8.489518,
+                  "p99_ms": 13.725321000000001,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -880,23 +880,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.16774499999999998,
-                  "p95_ms": 0.30045,
-                  "p99_ms": 0.408282,
+                  "p50_ms": 0.163581,
+                  "p95_ms": 0.30822,
+                  "p99_ms": 0.437974,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 17095,
+                  "cas_attempts": 17018,
                   "completed": 2000,
-                  "conflicts": 15095,
+                  "conflicts": 15018,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 6.89193,
-                  "p95_ms": 1722.98182,
-                  "p99_ms": 4526.4123930000005,
-                  "rereads": 15095,
+                  "p50_ms": 7.299619,
+                  "p95_ms": 1665.866379,
+                  "p99_ms": 4129.629684,
+                  "rereads": 15018,
                   "role": "source"
                 },
                 {
@@ -906,21 +906,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 4.087426,
-                  "p95_ms": 8.426796,
-                  "p99_ms": 14.646571,
+                  "p50_ms": 6.33813,
+                  "p95_ms": 7.806321,
+                  "p99_ms": 13.555344,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 588.7335354362683,
+              "operations_per_second": 678.2781398639119,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 41.232889
+          "verification_ms": 39.288156
         }
       ]
     },
@@ -959,10 +959,10 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 42.295895,
+          "initialization_ms": 66.242362,
           "phases": [
             {
-              "elapsed_ms": 4201.7728529999995,
+              "elapsed_ms": 3940.956729,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -991,29 +991,29 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 130.17332000000002,
-                  "p95_ms": 158.94651100000002,
-                  "p99_ms": 171.51820600000002,
+                  "p50_ms": 124.86730899999999,
+                  "p95_ms": 133.98144100000002,
+                  "p99_ms": 137.124297,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 237.99477862921975,
+              "operations_per_second": 253.74549094674924,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 15760.514937,
+              "elapsed_ms": 14584.000931,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 23393,
-                  "read_items": 23393,
+                  "read": 23344,
+                  "read_items": 23344,
                   "read_many": 0,
-                  "write": 17393,
-                  "write_items": 17393,
+                  "write": 17344,
+                  "write_items": 17344,
                   "write_many": 0
                 },
                 "view": {
@@ -1033,9 +1033,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 29.887186,
-                  "p95_ms": 41.445398000000004,
-                  "p99_ms": 58.348847,
+                  "p50_ms": 27.821318,
+                  "p95_ms": 40.955301999999996,
+                  "p99_ms": 52.916565999999996,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -1046,23 +1046,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.11667799999999999,
-                  "p95_ms": 0.23642300000000002,
-                  "p99_ms": 0.349285,
+                  "p50_ms": 0.12505400000000003,
+                  "p95_ms": 0.258704,
+                  "p99_ms": 0.388259,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16393,
+                  "cas_attempts": 16344,
                   "completed": 2000,
-                  "conflicts": 14393,
+                  "conflicts": 14344,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 185.538422,
-                  "p95_ms": 604.3343639999999,
-                  "p99_ms": 783.284998,
-                  "rereads": 14393,
+                  "p50_ms": 175.60491,
+                  "p95_ms": 541.669981,
+                  "p99_ms": 681.1230230000001,
+                  "rereads": 14344,
                   "role": "source"
                 },
                 {
@@ -1072,21 +1072,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 5.914617,
-                  "p95_ms": 13.166407,
-                  "p99_ms": 20.702287,
+                  "p50_ms": 6.428227,
+                  "p95_ms": 14.375036000000001,
+                  "p99_ms": 22.900461,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 697.9467386675274,
+              "operations_per_second": 754.2511860800978,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 32.525371
+          "verification_ms": 26.603277000000002
         },
         {
           "config": {
@@ -1103,10 +1103,10 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 40.424613,
+          "initialization_ms": 41.971552,
           "phases": [
             {
-              "elapsed_ms": 4218.298786,
+              "elapsed_ms": 3935.3515359999997,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -1135,29 +1135,29 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 130.928148,
-                  "p95_ms": 157.562389,
-                  "p99_ms": 169.18576399999998,
+                  "p50_ms": 125.12911299999999,
+                  "p95_ms": 133.339449,
+                  "p99_ms": 137.255377,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 237.0623919099504,
+              "operations_per_second": 254.10690527952877,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 15823.31625,
+              "elapsed_ms": 14554.995758000001,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 23352,
-                  "read_items": 23352,
+                  "read": 23302,
+                  "read_items": 23302,
                   "read_many": 0,
-                  "write": 17352,
-                  "write_items": 17352,
+                  "write": 17302,
+                  "write_items": 17302,
                   "write_many": 0
                 },
                 "view": {
@@ -1177,9 +1177,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 30.072947,
-                  "p95_ms": 41.912454000000004,
-                  "p99_ms": 57.476676,
+                  "p50_ms": 27.783625999999998,
+                  "p95_ms": 41.096332,
+                  "p99_ms": 53.745402999999996,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -1190,23 +1190,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.117244,
-                  "p95_ms": 0.23551799999999998,
-                  "p99_ms": 0.325623,
+                  "p50_ms": 0.12181800000000001,
+                  "p95_ms": 0.2592,
+                  "p99_ms": 0.385115,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16352,
+                  "cas_attempts": 16302,
                   "completed": 2000,
-                  "conflicts": 14352,
+                  "conflicts": 14302,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 180.312778,
-                  "p95_ms": 615.764729,
-                  "p99_ms": 825.999795,
-                  "rereads": 14352,
+                  "p50_ms": 168.35825400000002,
+                  "p95_ms": 568.1803100000001,
+                  "p99_ms": 725.27471,
+                  "rereads": 14302,
                   "role": "source"
                 },
                 {
@@ -1216,21 +1216,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 6.218285,
-                  "p95_ms": 12.957898,
-                  "p99_ms": 23.709652000000002,
+                  "p50_ms": 6.409042,
+                  "p95_ms": 13.601218999999999,
+                  "p99_ms": 23.168798000000002,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 695.1766511018195,
+              "operations_per_second": 755.7542566753389,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 30.858808
+          "verification_ms": 28.491255
         },
         {
           "config": {
@@ -1247,10 +1247,10 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 41.03246,
+          "initialization_ms": 43.343728,
           "phases": [
             {
-              "elapsed_ms": 4171.519669,
+              "elapsed_ms": 3949.276299,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -1279,29 +1279,29 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 131.062947,
-                  "p95_ms": 146.642351,
-                  "p99_ms": 156.350575,
+                  "p50_ms": 125.10101000000002,
+                  "p95_ms": 135.646512,
+                  "p99_ms": 139.719603,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 239.72079226458993,
+              "operations_per_second": 253.21094911825008,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 15867.407632,
+              "elapsed_ms": 14584.350262,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 23383,
-                  "read_items": 23383,
+                  "read": 23317,
+                  "read_items": 23317,
                   "read_many": 0,
-                  "write": 17383,
-                  "write_items": 17383,
+                  "write": 17317,
+                  "write_items": 17317,
                   "write_many": 0
                 },
                 "view": {
@@ -1321,9 +1321,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 30.127335000000002,
-                  "p95_ms": 41.943012,
-                  "p99_ms": 56.731016000000004,
+                  "p50_ms": 27.663329,
+                  "p95_ms": 40.592710999999994,
+                  "p99_ms": 58.403842,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -1334,23 +1334,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.118933,
-                  "p95_ms": 0.24287199999999998,
-                  "p99_ms": 0.35862,
+                  "p50_ms": 0.12374500000000001,
+                  "p95_ms": 0.25665,
+                  "p99_ms": 0.362007,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16383,
+                  "cas_attempts": 16317,
                   "completed": 2000,
-                  "conflicts": 14383,
+                  "conflicts": 14317,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 184.021132,
-                  "p95_ms": 600.605009,
-                  "p99_ms": 796.9519,
-                  "rereads": 14383,
+                  "p50_ms": 174.50669699999997,
+                  "p95_ms": 546.0576609999999,
+                  "p99_ms": 712.116317,
+                  "rereads": 14317,
                   "role": "source"
                 },
                 {
@@ -1360,21 +1360,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 6.075815,
-                  "p95_ms": 13.108782,
-                  "p99_ms": 21.312873,
+                  "p50_ms": 6.440914,
+                  "p95_ms": 13.184315,
+                  "p99_ms": 23.120176999999998,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 693.2449367353595,
+              "operations_per_second": 754.2331199121609,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 31.489554000000002
+          "verification_ms": 27.001763
         }
       ]
     },
@@ -1421,158 +1421,10 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 44.310315,
+          "initialization_ms": 41.886074,
           "phases": [
             {
-              "elapsed_ms": 384.752857,
-              "forced_first_attempt_conflicts": 0,
-              "name": "populate",
-              "native_calls": {
-                "source": {
-                  "read": 0,
-                  "read_items": 0,
-                  "read_many": 0,
-                  "write": 32,
-                  "write_items": 1000,
-                  "write_many": 32
-                },
-                "view": {
-                  "read": 0,
-                  "read_items": 0,
-                  "read_many": 0,
-                  "write": 0,
-                  "write_items": 0,
-                  "write_many": 0
-                }
-              },
-              "operations": [
-                {
-                  "cas_attempts": 1000,
-                  "completed": 1000,
-                  "conflicts": 0,
-                  "hits": 0,
-                  "kind": "create",
-                  "misses": 0,
-                  "p50_ms": 11.207742999999999,
-                  "p95_ms": 15.39239,
-                  "p99_ms": 20.007638,
-                  "rereads": 0,
-                  "role": "source"
-                }
-              ],
-              "operations_per_second": 2599.071018724105,
-              "planned_read_requests": 0,
-              "planned_write_requests": 1000,
-              "timing": "setup"
-            },
-            {
-              "elapsed_ms": 16145.141001999998,
-              "forced_first_attempt_conflicts": 0,
-              "name": "mixed-traffic",
-              "native_calls": {
-                "source": {
-                  "read": 23445,
-                  "read_items": 23960,
-                  "read_many": 242,
-                  "write": 12278,
-                  "write_items": 17964,
-                  "write_many": 2699
-                },
-                "view": {
-                  "read": 0,
-                  "read_items": 0,
-                  "read_many": 0,
-                  "write": 976,
-                  "write_items": 1000,
-                  "write_many": 9
-                }
-              },
-              "operations": [
-                {
-                  "cas_attempts": 1000,
-                  "completed": 1000,
-                  "conflicts": 0,
-                  "hits": 0,
-                  "kind": "create",
-                  "misses": 0,
-                  "p50_ms": 7.001274,
-                  "p95_ms": 10.49212,
-                  "p99_ms": 13.301302,
-                  "rereads": 0,
-                  "role": "source"
-                },
-                {
-                  "cas_attempts": 0,
-                  "completed": 7000,
-                  "conflicts": 0,
-                  "hits": 6300,
-                  "kind": "read",
-                  "misses": 700,
-                  "p50_ms": 0.146758,
-                  "p95_ms": 0.307501,
-                  "p99_ms": 0.447687,
-                  "rereads": 0,
-                  "role": "source"
-                },
-                {
-                  "cas_attempts": 16964,
-                  "completed": 2000,
-                  "conflicts": 14964,
-                  "hits": 0,
-                  "kind": "increment",
-                  "misses": 0,
-                  "p50_ms": 7.558594,
-                  "p95_ms": 1654.6518740000001,
-                  "p99_ms": 3905.306664,
-                  "rereads": 14964,
-                  "role": "source"
-                },
-                {
-                  "cas_attempts": 1000,
-                  "completed": 1000,
-                  "conflicts": 0,
-                  "hits": 0,
-                  "kind": "create",
-                  "misses": 0,
-                  "p50_ms": 6.258171,
-                  "p95_ms": 10.170463,
-                  "p99_ms": 13.408835,
-                  "rereads": 0,
-                  "role": "view"
-                }
-              ],
-              "operations_per_second": 681.3195374780165,
-              "planned_read_requests": 7000,
-              "planned_write_requests": 4000,
-              "timing": "benchmark"
-            }
-          ],
-          "seed": 42,
-          "verification_ms": 43.515094
-        },
-        {
-          "config": {
-            "callers": 32,
-            "db_dir": null,
-            "force_conflicts": false,
-            "layout": "split_file",
-            "max_attempts": 1024,
-            "mode": {
-              "kind": "batched",
-              "max_items": 256,
-              "queue_capacity": 64,
-              "reads": true,
-              "writes": true
-            },
-            "read_concurrency": 4,
-            "read_many_size": null,
-            "trace_writes": false,
-            "write_many_size": null
-          },
-          "initialization_ms": 41.436103,
-          "phases": [
-            {
-              "elapsed_ms": 327.10138700000005,
+              "elapsed_ms": 313.875854,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -1601,38 +1453,38 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 9.612006,
-                  "p95_ms": 13.553617000000001,
-                  "p99_ms": 17.171585,
+                  "p50_ms": 9.312808,
+                  "p95_ms": 12.793559,
+                  "p99_ms": 16.751187,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 3057.1560982100023,
+              "operations_per_second": 3185.973012119626,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 15991.429329,
+              "elapsed_ms": 13815.994215,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 23441,
-                  "read_items": 23954,
-                  "read_many": 244,
-                  "write": 12292,
-                  "write_items": 17963,
-                  "write_many": 2682
+                  "read": 23430,
+                  "read_items": 23862,
+                  "read_many": 204,
+                  "write": 12181,
+                  "write_items": 17872,
+                  "write_many": 2663
                 },
                 "view": {
                   "read": 0,
                   "read_items": 0,
                   "read_many": 0,
-                  "write": 974,
+                  "write": 958,
                   "write_items": 1000,
-                  "write_many": 10
+                  "write_many": 18
                 }
               },
               "operations": [
@@ -1643,9 +1495,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 6.887059,
-                  "p95_ms": 10.373657,
-                  "p99_ms": 13.489858,
+                  "p50_ms": 6.964266,
+                  "p95_ms": 10.405327000000002,
+                  "p99_ms": 13.049337,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -1656,23 +1508,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.142002,
-                  "p95_ms": 0.30359400000000003,
-                  "p99_ms": 0.49140900000000004,
+                  "p50_ms": 0.14536200000000002,
+                  "p95_ms": 0.30711900000000003,
+                  "p99_ms": 0.465649,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16963,
+                  "cas_attempts": 16872,
                   "completed": 2000,
-                  "conflicts": 14963,
+                  "conflicts": 14872,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 7.496265999999999,
-                  "p95_ms": 1660.044585,
-                  "p99_ms": 3842.088617,
-                  "rereads": 14963,
+                  "p50_ms": 7.552214,
+                  "p95_ms": 1501.7834859999998,
+                  "p99_ms": 3066.577636,
+                  "rereads": 14872,
                   "role": "source"
                 },
                 {
@@ -1682,21 +1534,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 6.3081059999999995,
-                  "p95_ms": 10.379223999999999,
-                  "p99_ms": 13.484246,
+                  "p50_ms": 6.472528,
+                  "p95_ms": 12.791738,
+                  "p99_ms": 13.271023,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 687.8684683958684,
+              "operations_per_second": 796.1786773229335,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 43.470666
+          "verification_ms": 39.431884000000004
         },
         {
           "config": {
@@ -1717,10 +1569,158 @@
             "trace_writes": false,
             "write_many_size": null
           },
-          "initialization_ms": 45.414873,
+          "initialization_ms": 41.664930000000005,
           "phases": [
             {
-              "elapsed_ms": 352.618807,
+              "elapsed_ms": 321.451237,
+              "forced_first_attempt_conflicts": 0,
+              "name": "populate",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_items": 1000,
+                  "write_many": 64
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_items": 0,
+                  "write_many": 0
+                }
+              },
+              "operations": [
+                {
+                  "cas_attempts": 1000,
+                  "completed": 1000,
+                  "conflicts": 0,
+                  "hits": 0,
+                  "kind": "create",
+                  "misses": 0,
+                  "p50_ms": 9.333951,
+                  "p95_ms": 15.74931,
+                  "p99_ms": 18.275212999999997,
+                  "rereads": 0,
+                  "role": "source"
+                }
+              ],
+              "operations_per_second": 3110.891746233971,
+              "planned_read_requests": 0,
+              "planned_write_requests": 1000,
+              "timing": "setup"
+            },
+            {
+              "elapsed_ms": 13785.692975,
+              "forced_first_attempt_conflicts": 0,
+              "name": "mixed-traffic",
+              "native_calls": {
+                "source": {
+                  "read": 23414,
+                  "read_items": 23858,
+                  "read_many": 208,
+                  "write": 12183,
+                  "write_items": 17868,
+                  "write_many": 2658
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 958,
+                  "write_items": 1000,
+                  "write_many": 18
+                }
+              },
+              "operations": [
+                {
+                  "cas_attempts": 1000,
+                  "completed": 1000,
+                  "conflicts": 0,
+                  "hits": 0,
+                  "kind": "create",
+                  "misses": 0,
+                  "p50_ms": 6.981865,
+                  "p95_ms": 10.407938,
+                  "p99_ms": 13.580152,
+                  "rereads": 0,
+                  "role": "source"
+                },
+                {
+                  "cas_attempts": 0,
+                  "completed": 7000,
+                  "conflicts": 0,
+                  "hits": 6300,
+                  "kind": "read",
+                  "misses": 700,
+                  "p50_ms": 0.140894,
+                  "p95_ms": 0.296743,
+                  "p99_ms": 0.449038,
+                  "rereads": 0,
+                  "role": "source"
+                },
+                {
+                  "cas_attempts": 16868,
+                  "completed": 2000,
+                  "conflicts": 14868,
+                  "hits": 0,
+                  "kind": "increment",
+                  "misses": 0,
+                  "p50_ms": 7.516234,
+                  "p95_ms": 1426.9637619999999,
+                  "p99_ms": 3291.072363,
+                  "rereads": 14868,
+                  "role": "source"
+                },
+                {
+                  "cas_attempts": 1000,
+                  "completed": 1000,
+                  "conflicts": 0,
+                  "hits": 0,
+                  "kind": "create",
+                  "misses": 0,
+                  "p50_ms": 6.413911,
+                  "p95_ms": 12.699045000000002,
+                  "p99_ms": 13.960699,
+                  "rereads": 0,
+                  "role": "view"
+                }
+              ],
+              "operations_per_second": 797.9286946218966,
+              "planned_read_requests": 7000,
+              "planned_write_requests": 4000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 39.291304
+        },
+        {
+          "config": {
+            "callers": 32,
+            "db_dir": null,
+            "force_conflicts": false,
+            "layout": "split_file",
+            "max_attempts": 1024,
+            "mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "read_concurrency": 4,
+            "read_many_size": null,
+            "trace_writes": false,
+            "write_many_size": null
+          },
+          "initialization_ms": 40.186002,
+          "phases": [
+            {
+              "elapsed_ms": 310.9461,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -1749,38 +1749,38 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 9.841709,
-                  "p95_ms": 15.833403999999998,
-                  "p99_ms": 20.148882999999998,
+                  "p50_ms": 9.211171,
+                  "p95_ms": 12.33816,
+                  "p99_ms": 16.694076,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 2835.923609712627,
+              "operations_per_second": 3215.991453181114,
               "planned_read_requests": 0,
               "planned_write_requests": 1000,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 16100.475203999998,
+              "elapsed_ms": 13753.716237999999,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
-                  "read": 23469,
-                  "read_items": 23947,
-                  "read_many": 227,
-                  "write": 12280,
-                  "write_items": 17958,
-                  "write_many": 2692
+                  "read": 23435,
+                  "read_items": 23860,
+                  "read_many": 199,
+                  "write": 12185,
+                  "write_items": 17870,
+                  "write_many": 2657
                 },
                 "view": {
                   "read": 0,
                   "read_items": 0,
                   "read_many": 0,
-                  "write": 980,
+                  "write": 954,
                   "write_items": 1000,
-                  "write_many": 7
+                  "write_many": 20
                 }
               },
               "operations": [
@@ -1791,9 +1791,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 6.960846,
-                  "p95_ms": 10.379724999999999,
-                  "p99_ms": 13.523446999999999,
+                  "p50_ms": 6.965696,
+                  "p95_ms": 10.376478,
+                  "p99_ms": 13.041548,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -1804,23 +1804,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.146945,
-                  "p95_ms": 0.31218,
-                  "p99_ms": 0.48599,
+                  "p50_ms": 0.138315,
+                  "p95_ms": 0.296885,
+                  "p99_ms": 0.47558300000000003,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16958,
+                  "cas_attempts": 16870,
                   "completed": 2000,
-                  "conflicts": 14958,
+                  "conflicts": 14870,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 7.543439,
-                  "p95_ms": 1643.317082,
-                  "p99_ms": 3986.2460180000003,
-                  "rereads": 14958,
+                  "p50_ms": 7.508228,
+                  "p95_ms": 1522.475719,
+                  "p99_ms": 3045.781982,
+                  "rereads": 14870,
                   "role": "source"
                 },
                 {
@@ -1830,21 +1830,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 6.3157939999999995,
-                  "p95_ms": 10.255266,
-                  "p99_ms": 13.174567,
+                  "p50_ms": 6.48074,
+                  "p95_ms": 12.737795,
+                  "p99_ms": 14.747212000000001,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 683.2096482013874,
+              "operations_per_second": 799.7838409380743,
               "planned_read_requests": 7000,
               "planned_write_requests": 4000,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 41.421211
+          "verification_ms": 40.018682999999996
         }
       ]
     },
@@ -1884,10 +1884,10 @@
             "trace_writes": false,
             "write_many_size": 8
           },
-          "initialization_ms": 22.82214,
+          "initialization_ms": 24.783587999999998,
           "phases": [
             {
-              "elapsed_ms": 660.247297,
+              "elapsed_ms": 599.908186,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -1916,30 +1916,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 160.326051,
-                  "p95_ms": 194.575823,
-                  "p99_ms": 195.236084,
+                  "p50_ms": 152.82654000000002,
+                  "p95_ms": 167.194067,
+                  "p99_ms": 170.92756,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 1514.5840119963416,
+              "operations_per_second": 1666.9217445884294,
               "planned_read_requests": 0,
               "planned_write_requests": 125,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 70723.340786,
+              "elapsed_ms": 15953.862629,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 23927,
-                  "read_many": 18473,
+                  "read_items": 23880,
+                  "read_many": 18358,
                   "write": 0,
-                  "write_items": 17927,
-                  "write_many": 16697
+                  "write_items": 17880,
+                  "write_many": 16582
                 },
                 "view": {
                   "read": 0,
@@ -1958,9 +1958,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 127.02693300000001,
-                  "p95_ms": 137.467188,
-                  "p99_ms": 155.47666199999998,
+                  "p50_ms": 29.249935,
+                  "p95_ms": 42.188483,
+                  "p99_ms": 57.168043000000004,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -1971,23 +1971,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.37486699999999995,
-                  "p95_ms": 0.552572,
-                  "p99_ms": 0.700841,
+                  "p50_ms": 0.293933,
+                  "p95_ms": 0.492264,
+                  "p99_ms": 0.696832,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16927,
+                  "cas_attempts": 16880,
                   "completed": 2000,
-                  "conflicts": 14927,
+                  "conflicts": 14880,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 886.144499,
-                  "p95_ms": 2829.168969,
-                  "p99_ms": 3626.230345,
-                  "rereads": 14927,
+                  "p50_ms": 184.039223,
+                  "p95_ms": 663.926441,
+                  "p99_ms": 818.528079,
+                  "rereads": 14880,
                   "role": "source"
                 },
                 {
@@ -1997,21 +1997,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.887311,
-                  "p95_ms": 137.38013099999998,
-                  "p99_ms": 156.804384,
+                  "p50_ms": 29.1895,
+                  "p95_ms": 42.685162999999996,
+                  "p99_ms": 60.378941999999995,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 155.5356389806956,
+              "operations_per_second": 689.488198300319,
               "planned_read_requests": 2674,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 30.921092
+          "verification_ms": 26.902432
         },
         {
           "config": {
@@ -2028,10 +2028,10 @@
             "trace_writes": false,
             "write_many_size": 8
           },
-          "initialization_ms": 25.741666,
+          "initialization_ms": 23.687995,
           "phases": [
             {
-              "elapsed_ms": 724.393998,
+              "elapsed_ms": 594.1668119999999,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -2060,30 +2060,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 183.671633,
-                  "p95_ms": 195.788562,
-                  "p99_ms": 196.418433,
+                  "p50_ms": 148.008416,
+                  "p95_ms": 165.891108,
+                  "p99_ms": 166.063497,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 1380.464226320108,
+              "operations_per_second": 1683.0290413460523,
               "planned_read_requests": 0,
               "planned_write_requests": 125,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 70597.258971,
+              "elapsed_ms": 15943.882225,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 23867,
-                  "read_many": 18440,
+                  "read_items": 23854,
+                  "read_many": 18394,
                   "write": 0,
-                  "write_items": 17867,
-                  "write_many": 16664
+                  "write_items": 17854,
+                  "write_many": 16618
                 },
                 "view": {
                   "read": 0,
@@ -2102,9 +2102,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.85004099999999,
-                  "p95_ms": 137.31600999999998,
-                  "p99_ms": 150.150431,
+                  "p50_ms": 29.122477,
+                  "p95_ms": 42.790146,
+                  "p99_ms": 54.032955,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -2115,23 +2115,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.369714,
-                  "p95_ms": 0.5591240000000001,
-                  "p99_ms": 0.7338699999999999,
+                  "p50_ms": 0.290269,
+                  "p95_ms": 0.508217,
+                  "p99_ms": 0.6675099999999999,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16867,
+                  "cas_attempts": 16854,
                   "completed": 2000,
-                  "conflicts": 14867,
+                  "conflicts": 14854,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 884.777038,
-                  "p95_ms": 2824.234891,
-                  "p99_ms": 3502.311374,
-                  "rereads": 14867,
+                  "p50_ms": 190.596159,
+                  "p95_ms": 622.7170629999999,
+                  "p99_ms": 785.413865,
+                  "rereads": 14854,
                   "role": "source"
                 },
                 {
@@ -2141,21 +2141,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.846012,
-                  "p95_ms": 138.063481,
-                  "p99_ms": 154.22379899999999,
+                  "p50_ms": 29.240901,
+                  "p95_ms": 41.565866,
+                  "p99_ms": 58.682518,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 155.81341485961357,
+              "operations_per_second": 689.9197977486315,
               "planned_read_requests": 2674,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 30.911457
+          "verification_ms": 26.882321
         },
         {
           "config": {
@@ -2172,10 +2172,10 @@
             "trace_writes": false,
             "write_many_size": 8
           },
-          "initialization_ms": 26.839803999999997,
+          "initialization_ms": 25.065044,
           "phases": [
             {
-              "elapsed_ms": 651.734656,
+              "elapsed_ms": 584.607713,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -2204,30 +2204,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 156.259069,
-                  "p95_ms": 191.50003500000003,
-                  "p99_ms": 193.105875,
+                  "p50_ms": 143.59049,
+                  "p95_ms": 153.70775,
+                  "p99_ms": 155.582942,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 1534.3667714978778,
+              "operations_per_second": 1710.5487624656091,
               "planned_read_requests": 0,
               "planned_write_requests": 125,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 70709.479937,
+              "elapsed_ms": 15940.113169,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 23932,
-                  "read_many": 18459,
+                  "read_items": 23946,
+                  "read_many": 18382,
                   "write": 0,
-                  "write_items": 17932,
-                  "write_many": 16683
+                  "write_items": 17946,
+                  "write_many": 16606
                 },
                 "view": {
                   "read": 0,
@@ -2246,9 +2246,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.88841400000001,
-                  "p95_ms": 137.848668,
-                  "p99_ms": 150.460857,
+                  "p50_ms": 29.233843999999998,
+                  "p95_ms": 44.04102,
+                  "p99_ms": 59.008634,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -2259,23 +2259,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.36923300000000003,
-                  "p95_ms": 0.5616939999999999,
-                  "p99_ms": 0.678103,
+                  "p50_ms": 0.292676,
+                  "p95_ms": 0.503237,
+                  "p99_ms": 0.653723,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16932,
+                  "cas_attempts": 16946,
                   "completed": 2000,
-                  "conflicts": 14932,
+                  "conflicts": 14946,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 890.37771,
-                  "p95_ms": 2846.2769630000003,
-                  "p99_ms": 3589.208535,
-                  "rereads": 14932,
+                  "p50_ms": 196.866832,
+                  "p95_ms": 616.6095270000001,
+                  "p99_ms": 831.3330490000001,
+                  "rereads": 14946,
                   "role": "source"
                 },
                 {
@@ -2285,21 +2285,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.91040000000001,
-                  "p95_ms": 137.75220299999998,
-                  "p99_ms": 152.446109,
+                  "p50_ms": 29.136278,
+                  "p95_ms": 41.995594,
+                  "p99_ms": 59.438876,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 155.56612790534828,
+              "operations_per_second": 690.0829299877602,
               "planned_read_requests": 2674,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 30.394834999999997
+          "verification_ms": 26.878453
         }
       ]
     },
@@ -2347,10 +2347,10 @@
             "trace_writes": false,
             "write_many_size": 8
           },
-          "initialization_ms": 26.875045,
+          "initialization_ms": 24.108455,
           "phases": [
             {
-              "elapsed_ms": 63.950022999999995,
+              "elapsed_ms": 55.370627,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -2379,30 +2379,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 15.745036,
-                  "p95_ms": 16.5349,
-                  "p99_ms": 16.813853,
+                  "p50_ms": 13.465357000000001,
+                  "p95_ms": 14.061010000000001,
+                  "p99_ms": 14.291319,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 15637.210951433122,
+              "operations_per_second": 18060.116964180306,
               "planned_read_requests": 0,
               "planned_write_requests": 125,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 66925.94065199999,
+              "elapsed_ms": 15670.226395,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 24300,
-                  "read_many": 19466,
+                  "read_items": 24266,
+                  "read_many": 19344,
                   "write": 0,
-                  "write_items": 18313,
-                  "write_many": 15346
+                  "write_items": 18298,
+                  "write_many": 15225
                 },
                 "view": {
                   "read": 0,
@@ -2421,9 +2421,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.788482999999999,
-                  "p95_ms": 11.296911,
-                  "p99_ms": 15.579827,
+                  "p50_ms": 4.11014,
+                  "p95_ms": 8.425557,
+                  "p99_ms": 14.759575,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -2434,23 +2434,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.42058999999999996,
-                  "p95_ms": 0.669538,
-                  "p99_ms": 0.896016,
+                  "p50_ms": 0.35105200000000003,
+                  "p95_ms": 0.621884,
+                  "p99_ms": 0.9830869999999999,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 17313,
+                  "cas_attempts": 17298,
                   "completed": 2000,
-                  "conflicts": 15313,
+                  "conflicts": 15298,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 8.001327000000002,
-                  "p95_ms": 5134.233402999999,
-                  "p99_ms": 23382.45379,
-                  "rereads": 15313,
+                  "p50_ms": 7.563871,
+                  "p95_ms": 1478.375411,
+                  "p99_ms": 3793.652979,
+                  "rereads": 15298,
                   "role": "source"
                 },
                 {
@@ -2460,21 +2460,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.657311,
-                  "p95_ms": 8.899429,
-                  "p99_ms": 16.485222,
+                  "p50_ms": 4.018123999999999,
+                  "p95_ms": 7.932415,
+                  "p99_ms": 14.906203999999999,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 164.3607828718845,
+              "operations_per_second": 701.9681606839988,
               "planned_read_requests": 2674,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 44.823922
+          "verification_ms": 39.109065
         },
         {
           "config": {
@@ -2495,10 +2495,10 @@
             "trace_writes": false,
             "write_many_size": 8
           },
-          "initialization_ms": 24.562977999999998,
+          "initialization_ms": 25.241712,
           "phases": [
             {
-              "elapsed_ms": 68.450975,
+              "elapsed_ms": 59.162600000000005,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -2527,30 +2527,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 16.542193,
-                  "p95_ms": 17.891283,
-                  "p99_ms": 18.309706,
+                  "p50_ms": 14.053826,
+                  "p95_ms": 16.141272,
+                  "p99_ms": 16.473565999999998,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 14608.995708242286,
+              "operations_per_second": 16902.570204825344,
               "planned_read_requests": 0,
               "planned_write_requests": 125,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 66788.776121,
+              "elapsed_ms": 15720.441261,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 24298,
-                  "read_many": 19463,
+                  "read_items": 24248,
+                  "read_many": 19331,
                   "write": 0,
-                  "write_items": 18313,
-                  "write_many": 15346
+                  "write_items": 18272,
+                  "write_many": 15216
                 },
                 "view": {
                   "read": 0,
@@ -2569,9 +2569,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.75593,
-                  "p95_ms": 11.374969,
-                  "p99_ms": 15.574378999999999,
+                  "p50_ms": 4.130654,
+                  "p95_ms": 8.767413,
+                  "p99_ms": 15.052586999999999,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -2582,23 +2582,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.41723299999999997,
-                  "p95_ms": 0.6624,
-                  "p99_ms": 0.888859,
+                  "p50_ms": 0.35484699999999997,
+                  "p95_ms": 0.622101,
+                  "p99_ms": 0.890786,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 17313,
+                  "cas_attempts": 17272,
                   "completed": 2000,
-                  "conflicts": 15313,
+                  "conflicts": 15272,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 8.039355,
-                  "p95_ms": 5166.3461990000005,
-                  "p99_ms": 23389.195238,
-                  "rereads": 15313,
+                  "p50_ms": 7.610559,
+                  "p95_ms": 1502.3788069999998,
+                  "p99_ms": 3993.840374,
+                  "rereads": 15272,
                   "role": "source"
                 },
                 {
@@ -2608,21 +2608,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.678323,
-                  "p95_ms": 9.646022,
-                  "p99_ms": 16.75474,
+                  "p50_ms": 3.998527,
+                  "p95_ms": 7.988811999999999,
+                  "p99_ms": 13.514460000000001,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 164.69833164889116,
+              "operations_per_second": 699.7259057409101,
               "planned_read_requests": 2674,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 43.35351300000001
+          "verification_ms": 39.511472
         },
         {
           "config": {
@@ -2643,10 +2643,10 @@
             "trace_writes": false,
             "write_many_size": 8
           },
-          "initialization_ms": 24.949272,
+          "initialization_ms": 24.969514,
           "phases": [
             {
-              "elapsed_ms": 59.425435,
+              "elapsed_ms": 56.331201,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -2675,30 +2675,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 14.769267000000001,
-                  "p95_ms": 15.358360999999999,
-                  "p99_ms": 15.930894,
+                  "p50_ms": 13.678831,
+                  "p95_ms": 14.209242,
+                  "p99_ms": 14.419894000000001,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 16827.811188929456,
+              "operations_per_second": 17752.151245630288,
               "planned_read_requests": 0,
               "planned_write_requests": 125,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 67082.468186,
+              "elapsed_ms": 15688.939866,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 24299,
-                  "read_many": 19453,
+                  "read_items": 24256,
+                  "read_many": 19316,
                   "write": 0,
-                  "write_items": 18313,
-                  "write_many": 15346
+                  "write_items": 18285,
+                  "write_many": 15223
                 },
                 "view": {
                   "read": 0,
@@ -2717,9 +2717,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.778309,
-                  "p95_ms": 11.484122,
-                  "p99_ms": 15.359126,
+                  "p50_ms": 4.113866,
+                  "p95_ms": 8.412263999999999,
+                  "p99_ms": 12.369049,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -2730,23 +2730,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.42268,
-                  "p95_ms": 0.679473,
-                  "p99_ms": 1.088889,
+                  "p50_ms": 0.35717000000000004,
+                  "p95_ms": 0.6215189999999999,
+                  "p99_ms": 0.837734,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 17313,
+                  "cas_attempts": 17285,
                   "completed": 2000,
-                  "conflicts": 15313,
+                  "conflicts": 15285,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 8.045791,
-                  "p95_ms": 5196.442012,
-                  "p99_ms": 23061.717178,
-                  "rereads": 15313,
+                  "p50_ms": 7.59133,
+                  "p95_ms": 1557.973327,
+                  "p99_ms": 3984.8268390000003,
+                  "rereads": 15285,
                   "role": "source"
                 },
                 {
@@ -2756,21 +2756,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.676037,
-                  "p95_ms": 9.899315000000001,
-                  "p99_ms": 15.642705999999999,
+                  "p50_ms": 4.004752,
+                  "p95_ms": 7.957901999999999,
+                  "p99_ms": 14.703924,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 163.97727002978226,
+              "operations_per_second": 701.1308663269498,
               "planned_read_requests": 2674,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 40.599415
+          "verification_ms": 39.412206999999995
         }
       ]
     },
@@ -2810,10 +2810,10 @@
             "trace_writes": false,
             "write_many_size": 32
           },
-          "initialization_ms": 23.948591,
+          "initialization_ms": 24.6644,
           "phases": [
             {
-              "elapsed_ms": 202.081018,
+              "elapsed_ms": 201.075005,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -2842,30 +2842,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 87.593287,
-                  "p95_ms": 189.722477,
-                  "p99_ms": 200.322971,
+                  "p50_ms": 88.659763,
+                  "p95_ms": 188.76254500000002,
+                  "p99_ms": 198.781884,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 4948.510304911469,
+              "operations_per_second": 4973.268557173478,
               "planned_read_requests": 0,
               "planned_write_requests": 32,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 70576.406255,
+              "elapsed_ms": 15962.466078,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 23826,
-                  "read_many": 18368,
+                  "read_items": 23976,
+                  "read_many": 18318,
                   "write": 0,
-                  "write_items": 17826,
-                  "write_many": 16653
+                  "write_items": 17976,
+                  "write_many": 16603
                 },
                 "view": {
                   "read": 0,
@@ -2884,9 +2884,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.885162,
-                  "p95_ms": 137.17875400000003,
-                  "p99_ms": 148.732488,
+                  "p50_ms": 29.368705,
+                  "p95_ms": 40.846539,
+                  "p99_ms": 56.173566,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -2897,23 +2897,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.378688,
-                  "p95_ms": 0.682418,
-                  "p99_ms": 1.378195,
+                  "p50_ms": 0.297048,
+                  "p95_ms": 0.5804,
+                  "p99_ms": 1.425854,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16826,
+                  "cas_attempts": 16976,
                   "completed": 2000,
-                  "conflicts": 14826,
+                  "conflicts": 14976,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 887.394684,
-                  "p95_ms": 2847.2766690000003,
-                  "p99_ms": 3505.836225,
-                  "rereads": 14826,
+                  "p50_ms": 191.282558,
+                  "p95_ms": 635.474302,
+                  "p99_ms": 781.656035,
+                  "rereads": 14976,
                   "role": "source"
                 },
                 {
@@ -2923,21 +2923,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.86319800000001,
-                  "p95_ms": 138.429337,
-                  "p99_ms": 151.766602,
+                  "p50_ms": 29.221550999999998,
+                  "p95_ms": 41.272147000000004,
+                  "p99_ms": 60.163578,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 155.85945195701578,
+              "operations_per_second": 689.1165779929559,
               "planned_read_requests": 2613,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 31.05622
+          "verification_ms": 27.909515
         },
         {
           "config": {
@@ -2954,10 +2954,10 @@
             "trace_writes": false,
             "write_many_size": 32
           },
-          "initialization_ms": 24.428203,
+          "initialization_ms": 25.433754,
           "phases": [
             {
-              "elapsed_ms": 217.407078,
+              "elapsed_ms": 204.012842,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -2986,30 +2986,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 105.681539,
-                  "p95_ms": 205.022117,
-                  "p99_ms": 215.648875,
+                  "p50_ms": 90.466364,
+                  "p95_ms": 191.627825,
+                  "p99_ms": 202.245943,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 4599.666253736228,
+              "operations_per_second": 4901.652220500903,
               "planned_read_requests": 0,
               "planned_write_requests": 32,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 70694.581488,
+              "elapsed_ms": 15945.109007,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 23855,
-                  "read_many": 18385,
+                  "read_items": 23888,
+                  "read_many": 18306,
                   "write": 0,
-                  "write_items": 17855,
-                  "write_many": 16670
+                  "write_items": 17888,
+                  "write_many": 16591
                 },
                 "view": {
                   "read": 0,
@@ -3028,9 +3028,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.73479000000002,
-                  "p95_ms": 138.591591,
-                  "p99_ms": 152.35779699999998,
+                  "p50_ms": 29.180770000000003,
+                  "p95_ms": 43.676463999999996,
+                  "p99_ms": 63.156697,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -3041,23 +3041,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.377004,
-                  "p95_ms": 0.6537350000000001,
-                  "p99_ms": 1.291612,
+                  "p50_ms": 0.302205,
+                  "p95_ms": 0.605262,
+                  "p99_ms": 1.158316,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16855,
+                  "cas_attempts": 16888,
                   "completed": 2000,
-                  "conflicts": 14855,
+                  "conflicts": 14888,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 887.505569,
-                  "p95_ms": 2861.022734,
-                  "p99_ms": 3580.1710089999997,
-                  "rereads": 14855,
+                  "p50_ms": 193.16322599999998,
+                  "p95_ms": 634.7385559999999,
+                  "p99_ms": 834.177006,
+                  "rereads": 14888,
                   "role": "source"
                 },
                 {
@@ -3067,21 +3067,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.814865,
-                  "p95_ms": 138.171904,
-                  "p99_ms": 154.79709,
+                  "p50_ms": 29.277341,
+                  "p95_ms": 40.809053999999996,
+                  "p99_ms": 56.45866,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 155.59891251166383,
+              "operations_per_second": 689.8667168202446,
               "planned_read_requests": 2613,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 32.989115
+          "verification_ms": 27.369956000000002
         },
         {
           "config": {
@@ -3098,10 +3098,10 @@
             "trace_writes": false,
             "write_many_size": 32
           },
-          "initialization_ms": 26.593359,
+          "initialization_ms": 23.888491000000002,
           "phases": [
             {
-              "elapsed_ms": 219.680406,
+              "elapsed_ms": 197.290411,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -3130,30 +3130,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 101.029695,
-                  "p95_ms": 206.896005,
-                  "p99_ms": 217.716163,
+                  "p50_ms": 82.348982,
+                  "p95_ms": 185.200096,
+                  "p99_ms": 195.502314,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 4552.067333670168,
+              "operations_per_second": 5068.670063239921,
               "planned_read_requests": 0,
               "planned_write_requests": 32,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 70711.157152,
+              "elapsed_ms": 15956.974787,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 23919,
-                  "read_many": 18396,
+                  "read_items": 23899,
+                  "read_many": 18342,
                   "write": 0,
-                  "write_items": 17919,
-                  "write_many": 16681
+                  "write_items": 17899,
+                  "write_many": 16627
                 },
                 "view": {
                   "read": 0,
@@ -3172,9 +3172,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.98051199999999,
-                  "p95_ms": 138.280975,
-                  "p99_ms": 153.695446,
+                  "p50_ms": 29.064449,
+                  "p95_ms": 41.055177,
+                  "p99_ms": 60.206255999999996,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -3185,23 +3185,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.37538099999999996,
-                  "p95_ms": 0.6485259999999999,
-                  "p99_ms": 1.32307,
+                  "p50_ms": 0.300386,
+                  "p95_ms": 0.5676760000000001,
+                  "p99_ms": 0.873371,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 16919,
+                  "cas_attempts": 16899,
                   "completed": 2000,
-                  "conflicts": 14919,
+                  "conflicts": 14899,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 887.717744,
-                  "p95_ms": 2805.3459780000003,
-                  "p99_ms": 3591.577346,
-                  "rereads": 14919,
+                  "p50_ms": 189.128468,
+                  "p95_ms": 621.20983,
+                  "p99_ms": 786.593481,
+                  "rereads": 14899,
                   "role": "source"
                 },
                 {
@@ -3211,21 +3211,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 126.974806,
-                  "p95_ms": 137.356227,
-                  "p99_ms": 151.704847,
+                  "p50_ms": 29.019292,
+                  "p95_ms": 40.743551000000004,
+                  "p99_ms": 60.125785,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 155.56243799482039,
+              "operations_per_second": 689.3537244266124,
               "planned_read_requests": 2613,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 37.622512
+          "verification_ms": 28.335121
         }
       ]
     },
@@ -3273,10 +3273,10 @@
             "trace_writes": false,
             "write_many_size": 32
           },
-          "initialization_ms": 27.713326,
+          "initialization_ms": 27.56037,
           "phases": [
             {
-              "elapsed_ms": 51.670529,
+              "elapsed_ms": 41.280323,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -3286,7 +3286,7 @@
                   "read_many": 0,
                   "write": 0,
                   "write_items": 1000,
-                  "write_many": 5
+                  "write_many": 4
                 },
                 "view": {
                   "read": 0,
@@ -3305,30 +3305,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 28.125673,
-                  "p95_ms": 49.658375,
-                  "p99_ms": 49.822005000000004,
+                  "p50_ms": 20.406744,
+                  "p95_ms": 39.555268999999996,
+                  "p99_ms": 39.605814,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 19353.391949983714,
+              "operations_per_second": 24224.61665331446,
               "planned_read_requests": 0,
               "planned_write_requests": 32,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 67869.63229600001,
+              "elapsed_ms": 15659.113585,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 24299,
-                  "read_many": 19416,
+                  "read_items": 24253,
+                  "read_many": 19286,
                   "write": 0,
-                  "write_items": 18313,
-                  "write_many": 15346
+                  "write_items": 18287,
+                  "write_many": 15216
                 },
                 "view": {
                   "read": 0,
@@ -3347,9 +3347,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.764018,
-                  "p95_ms": 11.507136,
-                  "p99_ms": 15.831653000000001,
+                  "p50_ms": 4.112679999999999,
+                  "p95_ms": 8.219349000000001,
+                  "p99_ms": 12.415855,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -3360,23 +3360,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.417183,
-                  "p95_ms": 0.7977299999999999,
-                  "p99_ms": 1.4993230000000002,
+                  "p50_ms": 0.366435,
+                  "p95_ms": 0.697544,
+                  "p99_ms": 1.161238,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 17313,
+                  "cas_attempts": 17287,
                   "completed": 2000,
-                  "conflicts": 15313,
+                  "conflicts": 15287,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 8.012364,
-                  "p95_ms": 5159.577889,
-                  "p99_ms": 23860.969377,
-                  "rereads": 15313,
+                  "p50_ms": 7.592504,
+                  "p95_ms": 1527.851977,
+                  "p99_ms": 3796.082686,
+                  "rereads": 15287,
                   "role": "source"
                 },
                 {
@@ -3386,21 +3386,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.669034,
-                  "p95_ms": 9.621537,
-                  "p99_ms": 15.424947,
+                  "p50_ms": 4.009199,
+                  "p95_ms": 7.849632000000001,
+                  "p99_ms": 13.906529,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 162.0754323822718,
+              "operations_per_second": 702.4663267362077,
               "planned_read_requests": 2613,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 46.712841999999995
+          "verification_ms": 39.278233
         },
         {
           "config": {
@@ -3421,10 +3421,10 @@
             "trace_writes": false,
             "write_many_size": 32
           },
-          "initialization_ms": 25.190823,
+          "initialization_ms": 25.140549,
           "phases": [
             {
-              "elapsed_ms": 48.861999000000004,
+              "elapsed_ms": 41.138743999999996,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -3434,7 +3434,7 @@
                   "read_many": 0,
                   "write": 0,
                   "write_items": 1000,
-                  "write_many": 5
+                  "write_many": 4
                 },
                 "view": {
                   "read": 0,
@@ -3453,30 +3453,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 26.499594000000002,
-                  "p95_ms": 46.998111,
-                  "p99_ms": 47.017541,
+                  "p50_ms": 20.65025,
+                  "p95_ms": 38.844463000000005,
+                  "p99_ms": 38.871140999999994,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 20465.802064299496,
+              "operations_per_second": 24307.985678901623,
               "planned_read_requests": 0,
               "planned_write_requests": 32,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 67067.599357,
+              "elapsed_ms": 15716.671765,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 24297,
-                  "read_many": 19403,
+                  "read_items": 24262,
+                  "read_many": 19299,
                   "write": 0,
-                  "write_items": 18313,
-                  "write_many": 15346
+                  "write_items": 18287,
+                  "write_many": 15213
                 },
                 "view": {
                   "read": 0,
@@ -3495,9 +3495,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.784994,
-                  "p95_ms": 11.847835,
-                  "p99_ms": 15.775384,
+                  "p50_ms": 4.1353800000000005,
+                  "p95_ms": 8.405529999999999,
+                  "p99_ms": 14.765843,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -3508,23 +3508,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.422176,
-                  "p95_ms": 0.853322,
-                  "p99_ms": 1.3887699999999998,
+                  "p50_ms": 0.36055,
+                  "p95_ms": 0.70778,
+                  "p99_ms": 1.598213,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 17313,
+                  "cas_attempts": 17287,
                   "completed": 2000,
-                  "conflicts": 15313,
+                  "conflicts": 15287,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 8.015191,
-                  "p95_ms": 5190.0659510000005,
-                  "p99_ms": 23375.949225,
-                  "rereads": 15313,
+                  "p50_ms": 7.58072,
+                  "p95_ms": 1555.22738,
+                  "p99_ms": 3905.9179889999996,
+                  "rereads": 15287,
                   "role": "source"
                 },
                 {
@@ -3534,21 +3534,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.662546,
-                  "p95_ms": 9.913279000000001,
-                  "p99_ms": 15.295714,
+                  "p50_ms": 4.010856,
+                  "p95_ms": 7.930777999999999,
+                  "p99_ms": 14.788722,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 164.0136236492846,
+              "operations_per_second": 699.8937284225965,
               "planned_read_requests": 2613,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 48.833583
+          "verification_ms": 40.660771999999994
         },
         {
           "config": {
@@ -3569,10 +3569,10 @@
             "trace_writes": false,
             "write_many_size": 32
           },
-          "initialization_ms": 26.65886,
+          "initialization_ms": 26.159519999999997,
           "phases": [
             {
-              "elapsed_ms": 51.913762000000006,
+              "elapsed_ms": 41.058046,
               "forced_first_attempt_conflicts": 0,
               "name": "populate",
               "native_calls": {
@@ -3582,7 +3582,7 @@
                   "read_many": 0,
                   "write": 0,
                   "write_items": 1000,
-                  "write_many": 5
+                  "write_many": 4
                 },
                 "view": {
                   "read": 0,
@@ -3601,30 +3601,30 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 30.389948999999998,
-                  "p95_ms": 50.027009,
-                  "p99_ms": 50.037736,
+                  "p50_ms": 21.015738,
+                  "p95_ms": 39.609604,
+                  "p99_ms": 39.645837,
                   "rereads": 0,
                   "role": "source"
                 }
               ],
-              "operations_per_second": 19262.71496178605,
+              "operations_per_second": 24355.7620837582,
               "planned_read_requests": 0,
               "planned_write_requests": 32,
               "timing": "setup"
             },
             {
-              "elapsed_ms": 66863.57885300001,
+              "elapsed_ms": 15719.084578,
               "forced_first_attempt_conflicts": 0,
               "name": "mixed-traffic",
               "native_calls": {
                 "source": {
                   "read": 0,
-                  "read_items": 24298,
-                  "read_many": 19404,
+                  "read_items": 24250,
+                  "read_many": 19276,
                   "write": 0,
-                  "write_items": 18313,
-                  "write_many": 15346
+                  "write_items": 18281,
+                  "write_many": 15217
                 },
                 "view": {
                   "read": 0,
@@ -3643,9 +3643,9 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.781350000000001,
-                  "p95_ms": 11.155412,
-                  "p99_ms": 16.421192,
+                  "p50_ms": 4.152218,
+                  "p95_ms": 8.757902999999999,
+                  "p99_ms": 13.992475,
                   "rereads": 0,
                   "role": "source"
                 },
@@ -3656,23 +3656,23 @@
                   "hits": 6300,
                   "kind": "read",
                   "misses": 700,
-                  "p50_ms": 0.430088,
-                  "p95_ms": 0.7839,
-                  "p99_ms": 1.528843,
+                  "p50_ms": 0.371714,
+                  "p95_ms": 0.775821,
+                  "p99_ms": 1.636032,
                   "rereads": 0,
                   "role": "source"
                 },
                 {
-                  "cas_attempts": 17313,
+                  "cas_attempts": 17281,
                   "completed": 2000,
-                  "conflicts": 15313,
+                  "conflicts": 15281,
                   "hits": 0,
                   "kind": "increment",
                   "misses": 0,
-                  "p50_ms": 8.011776,
-                  "p95_ms": 5145.410124,
-                  "p99_ms": 23072.362499,
-                  "rereads": 15313,
+                  "p50_ms": 7.561113000000001,
+                  "p95_ms": 1542.5219889999998,
+                  "p99_ms": 3995.071818,
+                  "rereads": 15281,
                   "role": "source"
                 },
                 {
@@ -3682,21 +3682,21 @@
                   "hits": 0,
                   "kind": "create",
                   "misses": 0,
-                  "p50_ms": 7.667153000000001,
-                  "p95_ms": 9.463318,
-                  "p99_ms": 16.132071,
+                  "p50_ms": 4.036906,
+                  "p95_ms": 8.004415000000002,
+                  "p99_ms": 15.315301,
                   "rereads": 0,
                   "role": "view"
                 }
               ],
-              "operations_per_second": 164.51407759945917,
+              "operations_per_second": 699.7862976954332,
               "planned_read_requests": 2613,
               "planned_write_requests": 3556,
               "timing": "benchmark"
             }
           ],
           "seed": 42,
-          "verification_ms": 43.790856000000005
+          "verification_ms": 39.249099
         }
       ]
     }

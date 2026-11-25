@@ -4,7 +4,10 @@ use ripple_views::{
         BatchLimits, BatchedSourceEntityStore, BatchedViewEntityStore, BatchingOptions,
         ReadBatchLimits,
     },
-    model::{Bounds, EntityRef, RefreshDemand, SourceEntityState, ViewEntityRef, ViewEntityState},
+    model::{
+        Bounds, EntityRef, RefreshDemand, RefreshTiming, SourceEntityState, ViewEntityRef,
+        ViewEntityState,
+    },
     sqlite::SqliteEntityStore,
     store::{
         BulkWriteOutcome, ConditionalWrite, EntityStateStore, ReadManyOutcome, SourceEntityStore,
@@ -672,10 +675,14 @@ async fn batched_view_store_preserves_sqlite_cas_across_both_lanes() {
         },
         generation: "view".into(),
         status: ripple_views::model::ViewStatus::Pending {
-            demand: RefreshDemand {
-                bounds: Bounds::at(10),
-                metadata: Default::default(),
-            },
+            demand: RefreshDemand::new(
+                Bounds::at(10),
+                Default::default(),
+                &RefreshTiming {
+                    stability_period: 0,
+                    max_latency: 0,
+                },
+            ),
             coverage: None,
         },
     };

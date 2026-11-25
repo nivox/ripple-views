@@ -5,7 +5,8 @@ use super::{
 use ripple_views::{
     model::{
         Bounds, ChangeMetadata, EntityRef, ImpactContinuation, ImpactDemand, Metadata,
-        RefreshDemand, SourceEntityState, ViewEntityRef, ViewEntityState, ViewStatus,
+        RefreshDemand, RefreshTiming, SourceEntityState, ViewEntityRef, ViewEntityState,
+        ViewStatus,
     },
     store::{ConditionalWrite, EntityStateStore, Versioned, WriteOutcome},
 };
@@ -112,10 +113,14 @@ fn view(id: String) -> ViewEntityState {
         },
         generation: "initial".into(),
         status: ViewStatus::Pending {
-            demand: RefreshDemand {
-                bounds: Bounds::at(1),
-                metadata: initial_metadata(),
-            },
+            demand: RefreshDemand::new(
+                Bounds::at(1),
+                initial_metadata(),
+                &RefreshTiming {
+                    stability_period: 0,
+                    max_latency: 0,
+                },
+            ),
             coverage: None,
         },
     }
