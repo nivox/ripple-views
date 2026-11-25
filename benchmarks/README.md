@@ -6,13 +6,14 @@ and build directory. Run it from the repository root in the pinned Nix shell.
 ```sh
 nix develop --command cargo run --release --locked \
   --manifest-path benchmarks/Cargo.toml --bin stores -- \
-  --workload benchmarks/workloads/create-read.toml --layout shared-file --mode bulk --bulk-size 32
+  --workload benchmarks/workloads/stores/create-read.toml --layout shared-file --mode bulk --bulk-size 32
 ```
 
 The store runner accepts `--help` for the full set of options. It prints JSON to
-stdout, with one result per trial. Pass `--db-dir` to place each fresh trial
-database in a temporary subdirectory of a particular filesystem. Use the same
-filesystem, workload, caller count, and repetitions for paired comparisons.
+stdout with a top-level `runs` array, each containing an optional `matrix` label
+and `trials` array. Pass `--db-dir` to place each fresh trial database in a
+temporary subdirectory of a particular filesystem. Use the same filesystem,
+workload, caller count, and repetitions for paired comparisons.
 
 ## Workload files
 
@@ -57,14 +58,50 @@ opportunistic read batching, use the same read request size in `point` and
 `batched-read` modes. Set `--write-many-size` in both runs to control fixture
 creation independently of the measured read pattern.
 
+## `[config]` and `[matrix]`
+
+Workloads can optionally define a `[config]` section with any of the CLI
+settings (`layout`, `mode`, `callers`, `read_concurrency`, `bulk_size`,
+`write_many_size`, `read_many_size`, `batch_items`, `queue_capacity`,
+`max_attempts`, `force_conflicts`, `trace_writes`, `db_dir`, `repetitions`).
+CLI flags always override `[config]` (use `--no-force-conflicts` and
+`--no-trace-writes` to turn off boolean settings enabled in `[config]`).
+
+Workloads can also define a `[matrix]` section to sweep combinations of those
+settings:
+
+```toml
+[config]
+layout = "shared-file"
+repetitions = 3
+
+[matrix]
+mode = ["point", "batched-write"]
+callers = [8, 32]
+
+[[matrix.exclude]]
+mode = "point"
+callers = 32
+
+[[matrix.include]]
+mode = "bulk"
+bulk_size = 32
+callers = 32
+```
+
+Axis arrays expand as a Cartesian product, `[[matrix.exclude]]` filters out
+matching combinations, and `[[matrix.include]]` appends explicit combinations
+(and can be used without axes). If a CLI flag is passed for a field that is
+also a `[matrix]` axis, the CLI value pins that axis.
+
 ## Example workloads
 
 | File | Purpose |
 | --- | --- |
-| [create-read.toml](workloads/create-read.toml) | Measure creation from an empty store, then reads with 10% misses. |
-| [mixed.toml](workloads/mixed.toml) | Mix reads and hot-set increments with concurrent source and view creates. Compare shared and split files with this workload. |
-| [hot-key.toml](workloads/hot-key.toml) | Measure naturally overlapping CAS retries on one key. With `--force-conflicts`, the initial caller wave reads one revision before attempting its writes. The runner verifies that exactly one first attempt succeeds. Use the forced mode as a correctness check. |
-| [create-race.toml](workloads/create-race.toml) | Read planned and acknowledged keys while view records are being created. |
+| [create-read.toml](workloads/stores/create-read.toml) | Measure creation from an empty store, then reads with 10% misses. |
+| [mixed.toml](workloads/stores/mixed.toml) | Mix reads and hot-set increments with concurrent source and view creates. Compare shared and split files with this workload. |
+| [hot-key.toml](workloads/stores/hot-key.toml) | Measure naturally overlapping CAS retries on one key. With `--force-conflicts`, the initial caller wave reads one revision before attempting its writes. The runner verifies that exactly one first attempt succeeds. Use the forced mode as a correctness check. |
+| [create-race.toml](workloads/stores/create-race.toml) | Read planned and acknowledged keys while view records are being created. |
 
 Results include initialization time, per-phase throughput, per-role and
 operation latency percentiles, hits and misses, CAS attempts, conflicts and
@@ -79,6 +116,26 @@ reports planned caller read and write requests separately from native calls and
 CAS attempts. It checks the final payload and counter for every created key. A store error fails
 the trial, since an uncertain write may already have committed.
 
+## Runner script
+
+Use [`benchmarks/scripts/run_stores.py`](scripts/run_stores.py) to build `stores`, run all
+workloads (or a subset), format median + variance tables for throughput, `p50`,
+and `p95` latency, and optionally save or compare against a baseline:
+
+```sh
+# Run all workloads in release mode
+nix develop --command benchmarks/scripts/run_stores.py
+
+# Run selected workloads, forward flags to stores, and save raw JSON
+nix develop --command benchmarks/scripts/run_stores.py hot-key mixed --save results/base -- --repetitions 3 --layout memory
+
+# Run and compare against a saved baseline
+nix develop --command benchmarks/scripts/run_stores.py hot-key --save results/curr --baseline results/base -- --repetitions 3 --layout memory
+
+# Compare two saved folders without re-running
+nix develop --command benchmarks/scripts/run_stores.py --compare-only results/curr --baseline results/base
+```
+
 ## Trace the write batcher
 
 Add `--trace-writes` to a run using `--mode batched` or `--mode batched-write`.
@@ -87,7 +144,7 @@ For example:
 ```sh
 nix develop --command cargo run --release --locked \
   --manifest-path benchmarks/Cargo.toml --bin stores -- \
-  --workload benchmarks/workloads/create-read.toml --mode batched-write \
+  --workload benchmarks/workloads/stores/create-read.toml --mode batched-write \
   --callers 64 --batch-items 32 --trace-writes
 ```
 

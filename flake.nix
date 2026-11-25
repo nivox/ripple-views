@@ -27,6 +27,7 @@
               clippy
               rust-analyzer
               pkg-config
+              python3
               jq
               time
               stdenv.cc

@@ -1,5 +1,5 @@
 use super::{CompletedRead, CompletedReadResult, NativeRead, PreparedRead, ReadCaller};
-use crate::store::EntityStateStore;
+use crate::store::{EntityStateStore, StoreErrorKind};
 use std::collections::BTreeSet;
 
 pub(super) async fn run_one<K, E>(
@@ -20,14 +20,15 @@ where
             let expected_unique = keys.len();
             let result = span.call(inner.read_many(&keys)).await;
             drop(keys);
-            if result.is_ok() || callers.len() == 1 {
+            if matches!(&result, Err(err) if callers.len() > 1 && err.kind() == StoreErrorKind::CorruptRecord)
+            {
+                split_and_retry(inner, callers).await
+            } else {
                 CompletedReadResult::Bulk {
                     expected_unique,
                     callers,
                     result,
                 }
-            } else {
-                split_and_retry(inner, callers).await
             }
         }
     };
@@ -36,14 +37,15 @@ where
 
 async fn split_and_retry<K, E>(
     inner: &dyn EntityStateStore<K, E>,
-    callers: Vec<ReadCaller<K, E>>,
+    mut callers: Vec<ReadCaller<K, E>>,
 ) -> CompletedReadResult<K, E>
 where
     K: Clone + Ord + Send + Sync,
     E: Send + Sync,
 {
     let mut results = Vec::new();
-    let mut pending = vec![callers];
+    let right = callers.split_off(callers.len() / 2);
+    let mut pending = vec![right, callers];
 
     while let Some(mut group) = pending.pop() {
         if group.len() == 1 && matches!(group[0], ReadCaller::Point { .. }) {
@@ -64,16 +66,16 @@ where
                 callers: group,
                 result,
             }),
-            Err(_) if group.len() == 1 => results.push(CompletedReadResult::Bulk {
-                expected_unique,
-                callers: group,
-                result,
-            }),
-            Err(_) => {
+            Err(ref err) if group.len() > 1 && err.kind() == StoreErrorKind::CorruptRecord => {
                 let right = group.split_off(group.len() / 2);
                 pending.push(right);
                 pending.push(group);
             }
+            Err(_) => results.push(CompletedReadResult::Bulk {
+                expected_unique,
+                callers: group,
+                result,
+            }),
         }
     }
 

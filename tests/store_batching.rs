@@ -8,7 +8,7 @@ use ripple_views::{
     sqlite::SqliteEntityStore,
     store::{
         BulkWriteOutcome, ConditionalWrite, EntityStateStore, ReadManyOutcome, SourceEntityStore,
-        StoreError, StoreRevision, Versioned, WriteOutcome,
+        StoreError, StoreErrorKind, StoreRevision, Versioned, WriteOutcome,
     },
 };
 use std::{
@@ -108,7 +108,10 @@ impl EntityStateStore<EntityRef, SourceEntityState> for Probe {
             self.read_gate.hold().await;
         }
         if key.entity_id == "bad" {
-            return Err(StoreError::new("bad read"));
+            return Err(StoreError::corrupt_record("bad read"));
+        }
+        if key.entity_id == "backend-fail" {
+            return Err(StoreError::new("backend unavailable"));
         }
         Ok(record(key))
     }
@@ -119,7 +122,10 @@ impl EntityStateStore<EntityRef, SourceEntityState> for Probe {
             .unwrap()
             .push(keys.iter().map(|key| key.entity_id.clone()).collect());
         if keys.iter().any(|key| key.entity_id == "bad") {
-            return Err(StoreError::new("bad read"));
+            return Err(StoreError::corrupt_record("bad read"));
+        }
+        if keys.iter().any(|key| key.entity_id == "backend-fail") {
+            return Err(StoreError::new("backend unavailable"));
         }
 
         Ok(keys
@@ -422,8 +428,56 @@ async fn reads_route_unordered_duplicates_and_split_failed_caller_groups() {
         probe.reads.lock().unwrap()[1],
         ["present", "missing", "bad"]
     );
+    assert_ne!(
+        probe.reads.lock().unwrap()[2],
+        ["present", "missing", "bad"]
+    );
     store.shutdown().await.unwrap();
     assert!(store.write(&insert("closed")).await.is_err());
+}
+
+#[tokio::test]
+async fn reads_fail_fast_on_backend_errors_without_bisection() {
+    let probe = Arc::new(Probe::default());
+    let store = BatchedSourceEntityStore::new(
+        probe.clone(),
+        BatchingOptions {
+            reads: Some(READ_LIMITS),
+            writes: None,
+        },
+    )
+    .unwrap();
+
+    let hold = key("hold");
+    let mut held = Box::pin(store.read(&hold));
+    enqueue(held.as_mut()).await;
+    probe.read_gate.entered.notified().await;
+
+    let k1 = key("present");
+    let k2 = key("missing");
+    let k3 = key("backend-fail");
+    let k4 = key("other");
+    let mut r1 = Box::pin(store.read(&k1));
+    let mut r2 = Box::pin(store.read(&k2));
+    let mut r3 = Box::pin(store.read(&k3));
+    let mut r4 = Box::pin(store.read(&k4));
+    enqueue(r1.as_mut()).await;
+    enqueue(r2.as_mut()).await;
+    enqueue(r3.as_mut()).await;
+    enqueue(r4.as_mut()).await;
+
+    probe.read_gate.release.notify_one();
+    assert!(held.await.unwrap().is_none());
+    for res in [r1.await, r2.await, r3.await, r4.await] {
+        let err = res.unwrap_err();
+        assert_eq!(err.kind(), StoreErrorKind::Backend);
+    }
+    store.shutdown().await.unwrap();
+
+    let reads = probe.reads.lock().unwrap();
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[0], ["hold"]);
+    assert_eq!(reads[1], ["present", "missing", "backend-fail", "other"]);
 }
 
 #[tokio::test]

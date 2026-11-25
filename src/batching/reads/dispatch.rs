@@ -52,9 +52,10 @@ fn dispatch_bulk<K: Clone + Ord, E: Clone>(
     let rows = match outcome {
         Ok(rows) => rows,
         Err(error) => {
+            let kind = error.kind();
             let error = Arc::new(error);
             for caller in callers {
-                let err = StoreError::new(error.clone());
+                let err = StoreError::with_kind(kind, error.clone());
                 match caller {
                     ReadCaller::Point { reply, .. } => {
                         let _ = reply.send(Err(err));

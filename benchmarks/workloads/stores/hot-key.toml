@@ -1,0 +1,51 @@
+version = 1
+seed = 42
+
+[config]
+layout = "shared-file"
+mode = "point"
+callers = 16
+read_concurrency = 4
+queue_capacity = 64
+batch_items = 256
+max_attempts = 1024
+repetitions = 3
+
+[matrix]
+mode = ["point", "batched"]
+
+[[matrix.include]]
+mode = "batched"
+batch_items = 16
+
+[[matrix.include]]
+mode = "point"
+write_many_size = 1
+read_many_size = 1
+
+[[matrix.include]]
+mode = "batched"
+write_many_size = 1
+read_many_size = 1
+
+[key_sets.products]
+role = "source"
+size = 1
+
+[[phases]]
+name = "populate"
+timing = "setup"
+
+[[phases.operations]]
+kind = "create"
+keys = "products"
+count = 1
+
+[[phases]]
+name = "hot-updates"
+timing = "benchmark"
+
+[[phases.operations]]
+kind = "increment"
+keys = "products"
+count = 1000

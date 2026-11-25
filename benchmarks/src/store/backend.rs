@@ -80,7 +80,8 @@ impl Stores {
         };
 
         if roles.contains(&Role::Source) {
-            let db = open_role(config.layout, &shared, dir, "source.sqlite", read_pool_size).await?;
+            let db =
+                open_role(config.layout, &shared, dir, "source.sqlite", read_pool_size).await?;
             let inner = Arc::new(Metered {
                 inner: db.source_builder().build().await?,
                 calls: stores.source_calls.clone(),

@@ -272,23 +272,14 @@ impl SqliteEntityStore {
         self.reader
             .run(move |conn| {
                 let mut results = Vec::with_capacity(keys.len());
-                for chunk in keys.chunks_mut(READ_CHUNK_SIZE) {
-                    let sql = table.bulk_read_sql(chunk.len());
-                    let mut stmt = conn.prepare_cached(&sql).map_err(StoreError::new)?;
-                    let params = chunk
-                        .iter()
-                        .flat_map(|key| (table.key_parts)(key.as_ref().expect("unread key")));
-                    let mut rows = stmt
-                        .query(params_from_iter(params))
+                if keys.len() > READ_CHUNK_SIZE {
+                    let tx = conn
+                        .transaction_with_behavior(TransactionBehavior::Deferred)
                         .map_err(StoreError::new)?;
-                    while let Some(row) = rows.next().map_err(StoreError::new)? {
-                        let slot: u16 = row.get(0).map_err(StoreError::new)?;
-                        let record = decode_record(row, 1)?;
-                        let key = chunk[usize::from(slot)]
-                            .take()
-                            .expect("one result per request slot");
-                        results.push((key, record));
-                    }
+                    read_many_chunks(&tx, table, &mut keys, &mut results)?;
+                    tx.finish().map_err(StoreError::new)?;
+                } else {
+                    read_many_chunks(conn, table, &mut keys, &mut results)?;
                 }
                 Ok(results)
             })
@@ -381,6 +372,33 @@ async fn run<T: Send + 'static>(
     .await
 }
 
+fn read_many_chunks<K, E: DeserializeOwned>(
+    conn: &Connection,
+    table: &EntityTableSpec<K, E>,
+    keys: &mut [Option<K>],
+    results: &mut ReadManyOutcome<K, E>,
+) -> Result<(), StoreError> {
+    for chunk in keys.chunks_mut(READ_CHUNK_SIZE) {
+        let sql = table.bulk_read_sql(chunk.len());
+        let mut stmt = conn.prepare_cached(&sql).map_err(StoreError::new)?;
+        let params = chunk
+            .iter()
+            .flat_map(|key| (table.key_parts)(key.as_ref().expect("unread key")));
+        let mut rows = stmt
+            .query(params_from_iter(params))
+            .map_err(StoreError::new)?;
+        while let Some(row) = rows.next().map_err(StoreError::new)? {
+            let slot: u16 = row.get(0).map_err(StoreError::new)?;
+            let record = decode_record(row, 1)?;
+            let key = chunk[usize::from(slot)]
+                .take()
+                .expect("one result per request slot");
+            results.push((key, record));
+        }
+    }
+    Ok(())
+}
+
 fn decode_record<E: DeserializeOwned>(
     row: &Row<'_>,
     revision_column: usize,
@@ -391,7 +409,7 @@ fn decode_record<E: DeserializeOwned>(
             let payload: String = row.get(revision_column + 1).map_err(StoreError::new)?;
             Ok(Versioned {
                 revision: StoreRevision::new(bytes),
-                state: serde_json::from_str(&payload).map_err(StoreError::new)?,
+                state: serde_json::from_str(&payload).map_err(StoreError::corrupt_record)?,
             })
         })
         .transpose()

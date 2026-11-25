@@ -5,10 +5,20 @@ use ripple_views::{
         WallTime,
     },
     sqlite::SqliteEntityStore,
-    store::{ConditionalWrite, EntityStateStore, SourceEntityStore, ViewEntityStore, WriteOutcome},
+    store::{
+        ConditionalWrite, EntityStateStore, SourceEntityStore, StoreErrorKind, ViewEntityStore,
+        WriteOutcome,
+    },
 };
 use rusqlite::{Connection, TransactionBehavior};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 fn source(id: &str) -> SourceEntityState {
     SourceEntityState {
@@ -564,4 +574,114 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
         )
         .unwrap();
     assert_eq!(pending_since, Some(25u64.to_be_bytes().to_vec()));
+}
+
+#[tokio::test]
+async fn multi_chunk_read_many_observes_atomic_wal_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.sqlite");
+    let db = SqliteEntityStore::open(&path).await.unwrap();
+    let sources = db.source_builder().build().await.unwrap();
+
+    let count = 300;
+    let initial: Vec<_> = (0..count)
+        .map(|i| {
+            let mut s = source(&format!("item-{i:04}"));
+            s.generation = "v0".into();
+            put(s)
+        })
+        .collect();
+    assert!(sources.write_many(&initial).await.unwrap().is_success());
+
+    let keys: Vec<_> = (0..count)
+        .map(|i| source(&format!("item-{i:04}")).entity)
+        .collect();
+    let done = Arc::new(AtomicBool::new(false));
+
+    let writer_sources = sources.clone();
+    let writer_keys = keys.clone();
+    let writer_done = done.clone();
+    let writer = tokio::spawn(async move {
+        for round in 1..=40 {
+            let current = writer_sources.read_many(&writer_keys).await.unwrap();
+            let updates: Vec<_> = current
+                .into_iter()
+                .map(|(_, record)| {
+                    let mut versioned = record.expect("all keys present");
+                    versioned.state.generation = format!("v{round}");
+                    ConditionalWrite::Put {
+                        expected: Some(versioned.revision),
+                        state: versioned.state,
+                    }
+                })
+                .collect();
+            assert!(
+                writer_sources
+                    .write_many(&updates)
+                    .await
+                    .unwrap()
+                    .is_success()
+            );
+        }
+        writer_done.store(true, Ordering::Release);
+    });
+
+    let mut readers = Vec::new();
+    for _ in 0..2 {
+        let reader_sources = sources.clone();
+        let reader_keys = keys.clone();
+        let reader_done = done.clone();
+        readers.push(tokio::spawn(async move {
+            while !reader_done.load(Ordering::Acquire) {
+                let batch = reader_sources.read_many(&reader_keys).await.unwrap();
+                assert_eq!(batch.len(), count);
+                let first_gen = batch[0]
+                    .1
+                    .as_ref()
+                    .expect("present")
+                    .state
+                    .generation
+                    .clone();
+                for (_, record) in &batch {
+                    let state = &record.as_ref().expect("present").state;
+                    assert_eq!(
+                        state.generation, first_gen,
+                        "torn read across read_many chunks"
+                    );
+                }
+            }
+        }));
+    }
+
+    writer.await.unwrap();
+    for r in readers {
+        r.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn corrupt_json_payload_returns_corrupt_record_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corrupt.sqlite");
+    let db = SqliteEntityStore::open(&path).await.unwrap();
+    let sources = db.source_builder().build().await.unwrap();
+
+    let s = source("corrupt-me");
+    assert_eq!(sources.write(&put(s.clone())).await.unwrap(), WriteOutcome::Success);
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute(
+        "UPDATE source_entities SET payload = 'not-json' WHERE entity_id = 'corrupt-me'",
+        [],
+    )
+    .unwrap();
+
+    let point_err = sources.read(&s.entity).await.unwrap_err();
+    assert_eq!(point_err.kind(), StoreErrorKind::CorruptRecord);
+
+    let bulk_err = sources
+        .read_many(std::slice::from_ref(&s.entity))
+        .await
+        .unwrap_err();
+    assert_eq!(bulk_err.kind(), StoreErrorKind::CorruptRecord);
 }

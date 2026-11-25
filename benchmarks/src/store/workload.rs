@@ -1,4 +1,4 @@
-use super::{Result, invalid};
+use super::{ConfigOverrides, MatrixSpec, Result, invalid};
 use rand::{Rng, RngCore, SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -77,6 +77,10 @@ struct KeySetSpec {
 pub struct Workload {
     version: u32,
     seed: u64,
+    #[serde(default)]
+    config: Option<ConfigOverrides>,
+    #[serde(default)]
+    matrix: Option<MatrixSpec>,
     key_sets: BTreeMap<String, KeySetSpec>,
     phases: Vec<PhaseSpec>,
 }
@@ -86,7 +90,15 @@ impl Workload {
         Ok(toml::from_str(&fs::read_to_string(path)?)?)
     }
 
-    pub(super) fn compile(self) -> Result<Plan> {
+    pub fn config(&self) -> Option<&ConfigOverrides> {
+        self.config.as_ref()
+    }
+
+    pub fn matrix(&self) -> Option<&MatrixSpec> {
+        self.matrix.as_ref()
+    }
+
+    pub(super) fn compile(&self) -> Result<Plan> {
         if self.version != 1 {
             return Err(invalid("workload version must be 1"));
         }
@@ -96,13 +108,13 @@ impl Workload {
 
         let mut ids = BTreeMap::new();
         let mut sets = Vec::new();
-        for (name, spec) in self.key_sets {
+        for (name, spec) in &self.key_sets {
             if name.is_empty() || spec.size == 0 {
                 return Err(invalid("key sets require a name and nonzero size"));
             }
             ids.insert(name.clone(), sets.len());
             sets.push(KeySet {
-                name,
+                name: name.clone(),
                 role: spec.role,
                 size: spec.size,
             });
@@ -111,7 +123,7 @@ impl Workload {
         let mut rng = StdRng::seed_from_u64(self.seed);
         let mut created = vec![0usize; sets.len()];
         let mut phases = Vec::new();
-        for phase in self.phases {
+        for phase in &self.phases {
             if phase.name.is_empty() || phase.operations.is_empty() {
                 return Err(invalid("each phase requires a name and operations"));
             }
@@ -131,7 +143,7 @@ impl Workload {
 
             let mut next_create = created.clone();
             let mut operations = Vec::new();
-            for op in phase.operations {
+            for op in &phase.operations {
                 let set = ids[&op.keys];
                 op.generate(
                     set,
@@ -145,7 +157,7 @@ impl Workload {
             }
             operations.shuffle(&mut rng);
             phases.push(Phase {
-                name: phase.name,
+                name: phase.name.clone(),
                 timing: phase.timing,
                 operations,
             });

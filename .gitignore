@@ -6,3 +6,4 @@
 *.sqlite-wal
 *.sqlite-shm
 /prototype/docs/benchmarks/sustained-mixed/**/backend/
+/benchmarks/scripts/__pycache__

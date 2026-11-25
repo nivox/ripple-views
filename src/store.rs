@@ -54,14 +54,45 @@ pub enum WriteOutcome {
     Conflict,
 }
 
-/// An error reported by a store, retaining the backend error.
+/// Broad classification of a store error for retry and batch-isolation policies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreErrorKind {
+    /// Transport, lock, I/O, or general backend failure.
+    Backend,
+    /// A persisted record could not be decoded for a specific key.
+    CorruptRecord,
+}
+
+/// An error reported by a store, retaining the backend error and classification.
 #[derive(Debug, thiserror::Error)]
-#[error(transparent)]
-pub struct StoreError(Box<dyn std::error::Error + Send + Sync>);
+#[error("{source}")]
+pub struct StoreError {
+    kind: StoreErrorKind,
+    #[source]
+    source: Box<dyn std::error::Error + Send + Sync>,
+}
 
 impl StoreError {
     pub fn new(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
-        Self(error.into())
+        Self::with_kind(StoreErrorKind::Backend, error)
+    }
+
+    pub fn corrupt_record(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
+        Self::with_kind(StoreErrorKind::CorruptRecord, error)
+    }
+
+    pub fn with_kind(
+        kind: StoreErrorKind,
+        error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        Self {
+            kind,
+            source: error.into(),
+        }
+    }
+
+    pub fn kind(&self) -> StoreErrorKind {
+        self.kind
     }
 }
 

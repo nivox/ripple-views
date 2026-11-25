@@ -53,8 +53,10 @@ separate files can overlap. Each in-memory target (`SqliteEntityStore::memory`)
 uses one private connection for reads and writes, and its data lasts for the
 lifetime of its handles.
 
-The adapter reads keys in chunks (`256` keys per query) and executes a nonempty
-bulk write in one transaction. Persistent per-table revision counters fence
+The adapter reads keys in chunks (`256` keys per query)—wrapping multi-chunk
+`read_many` calls in a `DEFERRED` read transaction so all chunks share one WAL
+snapshot—and executes a nonempty bulk write in one transaction. Persistent
+per-table revision counters fence
 stale writes across deletion, recreation, and reopen. Each put updates the
 indexed `pending_since` timestamp in the same conditional statement as the state
 and revision. The timestamp is the earliest outstanding demand and is encoded as
@@ -98,8 +100,11 @@ Both lanes run as a 3-phase concurrent pipeline:
 2. **Execute:** Up to `max_in_flight` concurrent executor tasks pull prepared
    batches on demand, invoke `read`/`read_many` or `write`/`write_many` on the
    underlying store, drop the request payloads, and forward outcomes to
-   dispatch. If a combined `read_many` fails, the executor splits the batch at
-   caller boundaries and retries smaller read groups to isolate failing callers.
+   dispatch. If a combined `read_many` fails with a record-level decode error
+   (`StoreErrorKind::CorruptRecord`), the executor splits the batch at caller
+   boundaries and retries smaller read groups to isolate failing callers;
+   backend/transport errors (`StoreErrorKind::Backend`) fail the combined batch
+   in a single call.
 3. **Dispatch:** For reads, validates and fans out cloned results per requested
    key to each caller. For writes, routes each backend outcome using the
    key-to-caller map built during preparation, sends each caller its own result,

@@ -1,6 +1,7 @@
 //! Workload-driven benchmarks for the public entity store interfaces.
 
 mod backend;
+mod config;
 mod execute;
 #[cfg(test)]
 mod tests;
@@ -8,22 +9,24 @@ mod workload;
 mod write_trace;
 
 pub use backend::{NativeCalls, RoleCalls};
+pub use config::{ConfigOverrides, MatrixSpec, ModeKind, ResolvedRun, resolve_runs};
 pub use workload::{Timing, Workload};
 pub use write_trace::{Durations, WriteLaneTrace, WriteTraceReport};
 
 use crate::trace::TraceRecorder;
 use backend::Stores;
 use execute::{Batch, Fixtures, Observation};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     path::PathBuf,
+    str::FromStr,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{sync::Barrier, task::JoinSet};
-use workload::{Key, KeySet, Kind, Operation, Phase, Role, Visibility};
+use workload::{Key, KeySet, Kind, Operation, Phase, Plan, Role, Visibility};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -31,13 +34,30 @@ fn invalid(message: impl Into<String>) -> Box<dyn std::error::Error + Send + Syn
     io::Error::new(io::ErrorKind::InvalidInput, message.into()).into()
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Layout {
+    #[serde(alias = "shared-file")]
     SharedFile,
+    #[serde(alias = "split-file")]
     SplitFile,
     Memory,
+    #[serde(alias = "split-memory")]
     SplitMemory,
+}
+
+impl FromStr for Layout {
+    type Err = Box<dyn std::error::Error + Send + Sync>;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "shared-file" => Ok(Self::SharedFile),
+            "split-file" => Ok(Self::SplitFile),
+            "memory" => Ok(Self::Memory),
+            "split-memory" => Ok(Self::SplitMemory),
+            _ => Err(invalid(format!("unknown layout {value}"))),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -87,6 +107,31 @@ impl Default for RunConfig {
 }
 
 impl RunConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.callers == 0
+            || self.read_concurrency == Some(0)
+            || self.max_attempts == 0
+            || matches!(self.mode, Mode::Bulk { size: 0 })
+            || matches!(
+                self.mode,
+                Mode::Batched {
+                    queue_capacity: 0,
+                    ..
+                } | Mode::Batched { max_items: 0, .. }
+            )
+            || self.write_many_size == Some(0)
+            || self.read_many_size == Some(0)
+        {
+            return Err(invalid(
+                "callers, batch size, queue_capacity, batch_items, and max_attempts must be positive",
+            ));
+        }
+        if self.trace_writes && !matches!(self.mode, Mode::Batched { writes: true, .. }) {
+            return Err(invalid("write tracing requires an enabled write batcher"));
+        }
+        Ok(())
+    }
+
     fn request_size(&self, kind: Kind) -> Option<usize> {
         let override_size = match kind {
             Kind::Read => self.read_many_size,
@@ -138,34 +183,42 @@ pub struct OperationReport {
     pub p99_ms: f64,
 }
 
+pub struct CompiledWorkload(Plan);
+
+impl Workload {
+    pub fn compile_plan(&self) -> Result<CompiledWorkload> {
+        Ok(CompiledWorkload(self.compile()?))
+    }
+}
+
+impl CompiledWorkload {
+    pub fn validate_config(&self, config: &RunConfig) -> Result<()> {
+        config.validate()?;
+        if config.force_conflicts
+            && (config.callers < 2
+                || config.max_attempts < 2
+                || config.request_size(Kind::Increment).is_some()
+                || !self.0.phases.iter().any(is_single_key_increment_phase))
+        {
+            return Err(invalid(
+                "forced conflicts need at least two callers and attempts, point or batched mode, and a phase containing only increments of one key",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Run one workload against a fresh store and verify its final state.
 pub async fn run(workload: Workload, config: RunConfig) -> Result<RunReport> {
-    if config.callers == 0
-        || config.read_concurrency == Some(0)
-        || config.max_attempts == 0
-        || matches!(config.mode, Mode::Bulk { size: 0 })
-        || config.write_many_size == Some(0)
-        || config.read_many_size == Some(0)
-    {
-        return Err(invalid(
-            "callers, batch size, and max_attempts must be positive",
-        ));
-    }
-    if config.trace_writes && !matches!(config.mode, Mode::Batched { writes: true, .. }) {
-        return Err(invalid("write tracing requires an enabled write batcher"));
-    }
-    let plan = workload.compile()?;
-    if config.force_conflicts
-        && (config.callers < 2
-            || config.max_attempts < 2
-            || config.request_size(Kind::Increment).is_some()
-            || !plan.phases.iter().any(is_single_key_increment_phase))
-    {
-        return Err(invalid(
-            "forced conflicts need at least two callers and attempts, point or batched mode, and a phase containing only increments of one key",
-        ));
-    }
-    let fixtures = Arc::new(Fixtures::prepare(&plan));
+    let compiled = workload.compile_plan()?;
+    run_compiled(&compiled, config).await
+}
+
+/// Run one compiled workload against a fresh store and verify its final state.
+pub async fn run_compiled(compiled: &CompiledWorkload, config: RunConfig) -> Result<RunReport> {
+    compiled.validate_config(&config)?;
+    let plan = &compiled.0;
+    let fixtures = Arc::new(Fixtures::prepare(plan));
     let roles = plan
         .sets
         .iter()
@@ -184,8 +237,8 @@ pub async fn run(workload: Workload, config: RunConfig) -> Result<RunReport> {
         let mut acknowledged = vec![Vec::new(); plan.sets.len()];
         let mut counters = BTreeMap::new();
         let mut reports = Vec::with_capacity(plan.phases.len());
-        for phase in plan.phases {
-            let force = config.force_conflicts && is_single_key_increment_phase(&phase);
+        for phase in &plan.phases {
+            let force = config.force_conflicts && is_single_key_increment_phase(phase);
             let mut next_counters = counters.clone();
             for op in &phase.operations {
                 match op.kind {
@@ -200,7 +253,7 @@ pub async fn run(workload: Workload, config: RunConfig) -> Result<RunReport> {
                     Kind::Read => {}
                 }
             }
-            let batches = make_batches(phase.operations, &plan.sets, &config);
+            let batches = make_batches(&phase.operations, &plan.sets, &config);
             let planned_write_requests = batches
                 .iter()
                 .filter(|batch| batch.kind() != Kind::Read)
@@ -222,7 +275,7 @@ pub async fn run(workload: Workload, config: RunConfig) -> Result<RunReport> {
 
             verify_reads(&result.observations, &counters, &next_counters)?;
             reports.push(PhaseReport {
-                name: phase.name,
+                name: phase.name.clone(),
                 timing: phase.timing,
                 elapsed_ms: millis(elapsed),
                 operations_per_second: result.observations.len() as f64 / elapsed.as_secs_f64(),
@@ -269,14 +322,10 @@ fn is_single_key_increment_phase(phase: &Phase) -> bool {
         })
 }
 
-fn make_batches(
-    operations: Vec<Operation>,
-    sets: &[KeySet],
-    config: &RunConfig,
-) -> VecDeque<Batch> {
+fn make_batches(operations: &[Operation], sets: &[KeySet], config: &RunConfig) -> VecDeque<Batch> {
     let mut batches: VecDeque<Batch> = VecDeque::new();
     let mut keys = BTreeSet::new();
-    for op in operations {
+    for &op in operations {
         let limit = config.request_size(op.kind).unwrap_or(1);
         if let Some(batch) = batches.back_mut() {
             let first = batch.operations[0];
