@@ -1,0 +1,4679 @@
+{
+  "runs": [
+    {
+      "config": {
+        "call_batch_size": 1,
+        "callers": 1,
+        "db_dir": null,
+        "ingestor": "default",
+        "layout": "shared_file",
+        "max_cas_retries": 1024,
+        "read_concurrency": null,
+        "store_mode": {
+          "kind": "direct"
+        },
+        "trace_writes": false
+      },
+      "matrix": {
+        "callers": 1,
+        "store_mode": "direct"
+      },
+      "trials": [
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 1,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "direct"
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 23.485365,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 239.33312251292304,
+              "changes_completed": 1000,
+              "changes_per_second": 239.33312251292304,
+              "elapsed_ms": 4178.276661,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 4.059802,
+                  "p95_ms": 4.465229,
+                  "p99_ms": 6.039739
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 4.019133999999999,
+                  "p95_ms": 4.578046,
+                  "p99_ms": 7.382247
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.0327519999999994,
+                  "p95_ms": 4.447532,
+                  "p99_ms": 7.534294
+                }
+              ],
+              "max_ms": 12.458429,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 4.03743,
+              "p95_ms": 4.465229,
+              "p99_ms": 6.059759,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 238.08535233791312,
+              "changes_completed": 500,
+              "changes_per_second": 238.08535233791312,
+              "elapsed_ms": 2100.087196,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 3.993188,
+                  "p95_ms": 4.662809,
+                  "p99_ms": 5.162435
+                }
+              ],
+              "max_ms": 36.02512,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 500,
+                  "read_many": 500,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 500,
+                  "write_many": 500,
+                  "write_successes": 500
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 500,
+              "p50_ms": 3.993188,
+              "p95_ms": 4.662809,
+              "p99_ms": 5.162435,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 242.6102007611348,
+              "changes_completed": 500,
+              "changes_per_second": 242.6102007611348,
+              "elapsed_ms": 2060.919114,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 4.002518,
+                  "p95_ms": 4.3221609999999995,
+                  "p99_ms": 5.671463
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 3.9926249999999994,
+                  "p95_ms": 4.284173,
+                  "p99_ms": 5.311047
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.013426,
+                  "p95_ms": 4.342772,
+                  "p99_ms": 6.469339
+                }
+              ],
+              "max_ms": 8.987501,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 341,
+                  "read_many": 341,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 341,
+                  "write_many": 341,
+                  "write_successes": 341
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 159,
+                  "read_many": 159,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 159,
+                  "write_many": 159,
+                  "write_successes": 159
+                }
+              },
+              "observer_source_updates": 341,
+              "observer_view_updates": 159,
+              "p50_ms": 4.002015999999999,
+              "p95_ms": 4.288383,
+              "p99_ms": 5.9903129999999996,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 242.2316610308152,
+              "changes_completed": 1000,
+              "changes_per_second": 242.2316610308152,
+              "elapsed_ms": 4128.279498000001,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 3.993257,
+                  "p95_ms": 4.883665,
+                  "p99_ms": 10.246875000000001
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 3.9906280000000005,
+                  "p95_ms": 4.6455530000000005,
+                  "p99_ms": 4.97933
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 3.9969869999999994,
+                  "p95_ms": 4.706129,
+                  "p99_ms": 5.9659070000000005
+                }
+              ],
+              "max_ms": 11.385494,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 646,
+                  "read_many": 646,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 646,
+                  "write_many": 646,
+                  "write_successes": 646
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 354,
+                  "read_many": 354,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 354,
+                  "write_many": 354,
+                  "write_successes": 354
+                }
+              },
+              "observer_source_updates": 646,
+              "observer_view_updates": 354,
+              "p50_ms": 3.994605,
+              "p95_ms": 4.748931,
+              "p99_ms": 6.17894,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 20.20085
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 1,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "direct"
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 23.658565,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 238.80000804727374,
+              "changes_completed": 1000,
+              "changes_per_second": 238.80000804727374,
+              "elapsed_ms": 4187.604549,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 3.9843800000000003,
+                  "p95_ms": 4.519381,
+                  "p99_ms": 5.954062
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 4.0124949999999995,
+                  "p95_ms": 4.515116,
+                  "p99_ms": 7.56579
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.005637999999999,
+                  "p95_ms": 4.802614,
+                  "p99_ms": 9.835108
+                }
+              ],
+              "max_ms": 25.455562,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 3.9961909999999996,
+              "p95_ms": 4.695762,
+              "p99_ms": 7.117863000000001,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 248.32634105293047,
+              "changes_completed": 500,
+              "changes_per_second": 248.32634105293047,
+              "elapsed_ms": 2013.4795119999999,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 3.9336539999999998,
+                  "p95_ms": 4.204404,
+                  "p99_ms": 6.316545
+                }
+              ],
+              "max_ms": 9.975835,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 500,
+                  "read_many": 500,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 500,
+                  "write_many": 500,
+                  "write_successes": 500
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 500,
+              "p50_ms": 3.9336539999999998,
+              "p95_ms": 4.204404,
+              "p99_ms": 6.316545,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 234.6386688248531,
+              "changes_completed": 500,
+              "changes_per_second": 234.6386688248531,
+              "elapsed_ms": 2130.9360580000002,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 4.042014,
+                  "p95_ms": 4.99462,
+                  "p99_ms": 7.505858
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 4.053056,
+                  "p95_ms": 4.649306,
+                  "p99_ms": 5.140704
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.041703,
+                  "p95_ms": 4.892714000000001,
+                  "p99_ms": 5.108921
+                }
+              ],
+              "max_ms": 23.453431000000002,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 341,
+                  "read_many": 341,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 341,
+                  "write_many": 341,
+                  "write_successes": 341
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 159,
+                  "read_many": 159,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 159,
+                  "write_many": 159,
+                  "write_successes": 159
+                }
+              },
+              "observer_source_updates": 341,
+              "observer_view_updates": 159,
+              "p50_ms": 4.046178,
+              "p95_ms": 4.845916,
+              "p99_ms": 5.1879170000000006,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 237.3066515372159,
+              "changes_completed": 1000,
+              "changes_per_second": 237.3066515372159,
+              "elapsed_ms": 4213.956893,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 4.040751,
+                  "p95_ms": 4.950266,
+                  "p99_ms": 10.396183
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 4.0356510000000005,
+                  "p95_ms": 4.499204,
+                  "p99_ms": 5.166562000000001
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.032535,
+                  "p95_ms": 4.766889,
+                  "p99_ms": 5.125908
+                }
+              ],
+              "max_ms": 11.638622,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 646,
+                  "read_many": 646,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 646,
+                  "write_many": 646,
+                  "write_successes": 646
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 354,
+                  "read_many": 354,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 354,
+                  "write_many": 354,
+                  "write_successes": 354
+                }
+              },
+              "observer_source_updates": 646,
+              "observer_view_updates": 354,
+              "p50_ms": 4.036749,
+              "p95_ms": 4.726593,
+              "p99_ms": 6.602831,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 20.091342
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 1,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "direct"
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 26.555630999999998,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 234.10862900714727,
+              "changes_completed": 1000,
+              "changes_per_second": 234.10862900714727,
+              "elapsed_ms": 4271.52132,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 4.042473,
+                  "p95_ms": 4.844239999999999,
+                  "p99_ms": 7.025897
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 4.067444,
+                  "p95_ms": 4.899399,
+                  "p99_ms": 6.448709
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.050477,
+                  "p95_ms": 4.798707,
+                  "p99_ms": 9.781538
+                }
+              ],
+              "max_ms": 30.496896,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 4.050323,
+              "p95_ms": 4.82097,
+              "p99_ms": 7.025897,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 246.13353736517126,
+              "changes_completed": 500,
+              "changes_per_second": 246.13353736517126,
+              "elapsed_ms": 2031.4176009999999,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 3.9531039999999997,
+                  "p95_ms": 4.21974,
+                  "p99_ms": 5.8757269999999995
+                }
+              ],
+              "max_ms": 10.100889,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 500,
+                  "read_many": 500,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 500,
+                  "write_many": 500,
+                  "write_successes": 500
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 500,
+              "p50_ms": 3.9531039999999997,
+              "p95_ms": 4.21974,
+              "p99_ms": 5.8757269999999995,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 239.31829280628259,
+              "changes_completed": 500,
+              "changes_per_second": 239.31829280628259,
+              "elapsed_ms": 2089.2677869999998,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 4.050423,
+                  "p95_ms": 4.758606,
+                  "p99_ms": 5.147131
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 4.017799,
+                  "p95_ms": 4.8958580000000005,
+                  "p99_ms": 5.349459
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.03119,
+                  "p95_ms": 4.351451,
+                  "p99_ms": 5.07276
+                }
+              ],
+              "max_ms": 8.626849,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 341,
+                  "read_many": 341,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 341,
+                  "write_many": 341,
+                  "write_successes": 341
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 159,
+                  "read_many": 159,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 159,
+                  "write_many": 159,
+                  "write_successes": 159
+                }
+              },
+              "observer_source_updates": 341,
+              "observer_view_updates": 159,
+              "p50_ms": 4.030758,
+              "p95_ms": 4.67678,
+              "p99_ms": 5.143133000000001,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 237.26306512308017,
+              "changes_completed": 1000,
+              "changes_per_second": 237.26306512308017,
+              "elapsed_ms": 4214.731018,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 4.048417000000001,
+                  "p95_ms": 4.802013,
+                  "p99_ms": 10.288637999999999
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 4.036668000000001,
+                  "p95_ms": 4.84277,
+                  "p99_ms": 5.6772089999999995
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.028582,
+                  "p95_ms": 4.63572,
+                  "p99_ms": 5.369065999999999
+                }
+              ],
+              "max_ms": 11.430126000000001,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 646,
+                  "read_many": 646,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 646,
+                  "write_many": 646,
+                  "write_successes": 646
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 354,
+                  "read_many": 354,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 354,
+                  "write_many": 354,
+                  "write_successes": 354
+                }
+              },
+              "observer_source_updates": 646,
+              "observer_view_updates": 354,
+              "p50_ms": 4.038009000000001,
+              "p95_ms": 4.786515,
+              "p99_ms": 5.89248,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 16.842136
+        }
+      ]
+    },
+    {
+      "config": {
+        "call_batch_size": 1,
+        "callers": 16,
+        "db_dir": null,
+        "ingestor": "default",
+        "layout": "shared_file",
+        "max_cas_retries": 1024,
+        "read_concurrency": null,
+        "store_mode": {
+          "kind": "direct"
+        },
+        "trace_writes": false
+      },
+      "matrix": {
+        "callers": 16,
+        "store_mode": "direct"
+      },
+      "trials": [
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 16,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "direct"
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 25.289158,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 251.90947717478545,
+              "changes_completed": 1000,
+              "changes_per_second": 251.90947717478545,
+              "elapsed_ms": 3969.679947,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 61.844801999999994,
+                  "p95_ms": 71.619061,
+                  "p99_ms": 88.68577699999999
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 61.91476,
+                  "p95_ms": 70.834089,
+                  "p99_ms": 71.306538
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 61.759571,
+                  "p95_ms": 71.440538,
+                  "p99_ms": 88.86110799999999
+                }
+              ],
+              "max_ms": 89.258382,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 61.829364,
+              "p95_ms": 71.306538,
+              "p99_ms": 88.389605,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 1437.5061246745324,
+              "changes_completed": 500,
+              "changes_per_second": 1437.5061246745324,
+              "elapsed_ms": 347.824605,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 9.547377,
+                  "p95_ms": 14.4178,
+                  "p99_ms": 33.341462
+                }
+              ],
+              "max_ms": 109.873521,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1514,
+                  "read_many": 1514,
+                  "write": 0,
+                  "write_conflicts": 1014,
+                  "write_items": 1088,
+                  "write_many": 1088,
+                  "write_successes": 74
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 74,
+              "p50_ms": 9.547377,
+              "p95_ms": 14.4178,
+              "p99_ms": 33.341462,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 607.9601011252137,
+              "changes_completed": 500,
+              "changes_per_second": 607.9601011252137,
+              "elapsed_ms": 822.4223910000001,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 24.70768,
+                  "p95_ms": 42.523929,
+                  "p99_ms": 56.158761
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 24.306810000000002,
+                  "p95_ms": 46.462615,
+                  "p99_ms": 58.567068
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 21.99987,
+                  "p95_ms": 46.952365,
+                  "p99_ms": 58.864894
+                }
+              ],
+              "max_ms": 59.287633,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 981,
+                  "read_many": 981,
+                  "write": 0,
+                  "write_conflicts": 640,
+                  "write_items": 771,
+                  "write_many": 771,
+                  "write_successes": 131
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 454,
+                  "read_many": 454,
+                  "write": 0,
+                  "write_conflicts": 295,
+                  "write_items": 357,
+                  "write_many": 357,
+                  "write_successes": 62
+                }
+              },
+              "observer_source_updates": 131,
+              "observer_view_updates": 62,
+              "p50_ms": 24.465944999999998,
+              "p95_ms": 46.411494999999995,
+              "p99_ms": 58.33206,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 266.23931834010375,
+              "changes_completed": 1000,
+              "changes_per_second": 266.23931834010375,
+              "elapsed_ms": 3756.0192319999996,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 51.822175,
+                  "p95_ms": 106.504709,
+                  "p99_ms": 157.34752699999999
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 53.13562,
+                  "p95_ms": 139.56518300000002,
+                  "p99_ms": 171.056895
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 52.824978,
+                  "p95_ms": 107.359794,
+                  "p99_ms": 153.001312
+                }
+              ],
+              "max_ms": 253.42242,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 793,
+                  "read_many": 793,
+                  "write": 0,
+                  "write_conflicts": 147,
+                  "write_items": 759,
+                  "write_many": 759,
+                  "write_successes": 612
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 441,
+                  "read_many": 441,
+                  "write": 0,
+                  "write_conflicts": 87,
+                  "write_items": 427,
+                  "write_many": 427,
+                  "write_successes": 340
+                }
+              },
+              "observer_source_updates": 612,
+              "observer_view_updates": 340,
+              "p50_ms": 52.824978,
+              "p95_ms": 114.914355,
+              "p99_ms": 161.718639,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 20.019209
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 16,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "direct"
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 27.760984,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 253.82658418163322,
+              "changes_completed": 1000,
+              "changes_per_second": 253.82658418163322,
+              "elapsed_ms": 3939.6976609999997,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 61.596322,
+                  "p95_ms": 72.547977,
+                  "p99_ms": 90.07859499999999
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 61.649811,
+                  "p95_ms": 73.233738,
+                  "p99_ms": 90.08714900000001
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 61.564243,
+                  "p95_ms": 72.875729,
+                  "p99_ms": 89.88798100000001
+                }
+              ],
+              "max_ms": 90.84894200000001,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 61.596939000000006,
+              "p95_ms": 72.826644,
+              "p99_ms": 89.88798100000001,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 1511.7730459785362,
+              "changes_completed": 500,
+              "changes_per_second": 1511.7730459785362,
+              "elapsed_ms": 330.737475,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 9.669205,
+                  "p95_ms": 15.336982,
+                  "p99_ms": 20.784484
+                }
+              ],
+              "max_ms": 20.925356999999998,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1505,
+                  "read_many": 1505,
+                  "write": 0,
+                  "write_conflicts": 1005,
+                  "write_items": 1072,
+                  "write_many": 1072,
+                  "write_successes": 67
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 67,
+              "p50_ms": 9.669205,
+              "p95_ms": 15.336982,
+              "p99_ms": 20.784484,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 639.7480117540237,
+              "changes_completed": 500,
+              "changes_per_second": 639.7480117540237,
+              "elapsed_ms": 781.557724,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 21.452775,
+                  "p95_ms": 45.6328,
+                  "p99_ms": 54.849108
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 24.302265,
+                  "p95_ms": 42.380851,
+                  "p99_ms": 49.030806000000005
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 23.998296999999997,
+                  "p95_ms": 46.103835000000004,
+                  "p99_ms": 61.192185
+                }
+              ],
+              "max_ms": 115.34946599999999,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 949,
+                  "read_many": 949,
+                  "write": 0,
+                  "write_conflicts": 608,
+                  "write_items": 732,
+                  "write_many": 732,
+                  "write_successes": 124
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 446,
+                  "read_many": 446,
+                  "write": 0,
+                  "write_conflicts": 287,
+                  "write_items": 348,
+                  "write_many": 348,
+                  "write_successes": 61
+                }
+              },
+              "observer_source_updates": 124,
+              "observer_view_updates": 61,
+              "p50_ms": 23.76593,
+              "p95_ms": 45.199092,
+              "p99_ms": 55.081865,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 266.67629858788956,
+              "changes_completed": 1000,
+              "changes_per_second": 266.67629858788956,
+              "elapsed_ms": 3749.864556,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 51.907348,
+                  "p95_ms": 115.15462099999999,
+                  "p99_ms": 158.87514099999999
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 51.827622,
+                  "p95_ms": 127.72434799999999,
+                  "p99_ms": 168.540951
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 53.052296,
+                  "p95_ms": 117.349267,
+                  "p99_ms": 160.019014
+                }
+              ],
+              "max_ms": 218.693923,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 808,
+                  "read_many": 808,
+                  "write": 0,
+                  "write_conflicts": 162,
+                  "write_items": 774,
+                  "write_many": 774,
+                  "write_successes": 612
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 435,
+                  "read_many": 435,
+                  "write": 0,
+                  "write_conflicts": 81,
+                  "write_items": 421,
+                  "write_many": 421,
+                  "write_successes": 340
+                }
+              },
+              "observer_source_updates": 612,
+              "observer_view_updates": 340,
+              "p50_ms": 52.505077,
+              "p95_ms": 118.371404,
+              "p99_ms": 162.47205200000002,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 19.943934
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 16,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "direct"
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 23.542711,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 254.30527876389763,
+              "changes_completed": 1000,
+              "changes_per_second": 254.30527876389763,
+              "elapsed_ms": 3932.281724,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 62.006963,
+                  "p95_ms": 71.48072499999999,
+                  "p99_ms": 73.31102100000001
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 62.080489,
+                  "p95_ms": 71.969964,
+                  "p99_ms": 73.862224
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 61.996204,
+                  "p95_ms": 71.80293,
+                  "p99_ms": 74.077212
+                }
+              ],
+              "max_ms": 74.762579,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 62.03001,
+              "p95_ms": 71.482511,
+              "p99_ms": 73.862224,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 1363.8836729430957,
+              "changes_completed": 500,
+              "changes_per_second": 1363.8836729430957,
+              "elapsed_ms": 366.60018,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 9.556939,
+                  "p95_ms": 14.83643,
+                  "p99_ms": 29.829073
+                }
+              ],
+              "max_ms": 49.293622,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1563,
+                  "read_many": 1563,
+                  "write": 0,
+                  "write_conflicts": 1063,
+                  "write_items": 1141,
+                  "write_many": 1141,
+                  "write_successes": 78
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 78,
+              "p50_ms": 9.556939,
+              "p95_ms": 14.83643,
+              "p99_ms": 29.829073,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 591.8172681330223,
+              "changes_completed": 500,
+              "changes_per_second": 591.8172681330223,
+              "elapsed_ms": 844.855375,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 24.390473,
+                  "p95_ms": 50.326561,
+                  "p99_ms": 66.316238
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 24.650816,
+                  "p95_ms": 45.983720999999996,
+                  "p99_ms": 61.834948
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 25.030909,
+                  "p95_ms": 45.99658,
+                  "p99_ms": 61.699698999999995
+                }
+              ],
+              "max_ms": 66.73407900000001,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 1000,
+                  "read_many": 1000,
+                  "write": 0,
+                  "write_conflicts": 659,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 129
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 440,
+                  "read_many": 440,
+                  "write": 0,
+                  "write_conflicts": 281,
+                  "write_items": 345,
+                  "write_many": 345,
+                  "write_successes": 64
+                }
+              },
+              "observer_source_updates": 129,
+              "observer_view_updates": 64,
+              "p50_ms": 24.621938,
+              "p95_ms": 47.142851,
+              "p99_ms": 61.699698999999995,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 268.60228889467345,
+              "changes_completed": 1000,
+              "changes_per_second": 268.60228889467345,
+              "elapsed_ms": 3722.9764649999997,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 51.539869,
+                  "p95_ms": 106.321607,
+                  "p99_ms": 150.406646
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 52.850141,
+                  "p95_ms": 121.52491599999999,
+                  "p99_ms": 173.114792
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 52.952282000000004,
+                  "p95_ms": 112.476973,
+                  "p99_ms": 155.274743
+                }
+              ],
+              "max_ms": 210.65602,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 794,
+                  "read_many": 794,
+                  "write": 0,
+                  "write_conflicts": 148,
+                  "write_items": 758,
+                  "write_many": 758,
+                  "write_successes": 610
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 431,
+                  "read_many": 431,
+                  "write": 0,
+                  "write_conflicts": 77,
+                  "write_items": 416,
+                  "write_many": 416,
+                  "write_successes": 339
+                }
+              },
+              "observer_source_updates": 610,
+              "observer_view_updates": 339,
+              "p50_ms": 52.691230999999995,
+              "p95_ms": 112.815564,
+              "p99_ms": 158.28423999999998,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 19.514151000000002
+        }
+      ]
+    },
+    {
+      "config": {
+        "call_batch_size": 1,
+        "callers": 32,
+        "db_dir": null,
+        "ingestor": "default",
+        "layout": "shared_file",
+        "max_cas_retries": 1024,
+        "read_concurrency": null,
+        "store_mode": {
+          "kind": "direct"
+        },
+        "trace_writes": false
+      },
+      "matrix": {
+        "callers": 32,
+        "store_mode": "direct"
+      },
+      "trials": [
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 32,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "direct"
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 24.051364,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 253.40282066419908,
+              "changes_completed": 1000,
+              "changes_per_second": 253.40282066419908,
+              "elapsed_ms": 3946.285986,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 124.007282,
+                  "p95_ms": 136.08289100000002,
+                  "p99_ms": 153.486263
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 125.85569699999999,
+                  "p95_ms": 142.118518,
+                  "p99_ms": 153.425576
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 123.382891,
+                  "p95_ms": 141.384063,
+                  "p99_ms": 153.34687399999999
+                }
+              ],
+              "max_ms": 153.709542,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 124.386694,
+              "p95_ms": 138.382071,
+              "p99_ms": 153.425576,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 2056.5467519071294,
+              "changes_completed": 500,
+              "changes_per_second": 2056.5467519071294,
+              "elapsed_ms": 243.12600700000002,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 11.384585,
+                  "p95_ms": 17.145176000000003,
+                  "p99_ms": 47.464429
+                }
+              ],
+              "max_ms": 66.44458,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1586,
+                  "read_many": 1586,
+                  "write": 0,
+                  "write_conflicts": 1086,
+                  "write_items": 1133,
+                  "write_many": 1133,
+                  "write_successes": 47
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 47,
+              "p50_ms": 11.384585,
+              "p95_ms": 17.145176000000003,
+              "p99_ms": 47.464429,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 898.3113154025951,
+              "changes_completed": 500,
+              "changes_per_second": 898.3113154025951,
+              "elapsed_ms": 556.599913,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 29.579473,
+                  "p95_ms": 55.71624,
+                  "p99_ms": 63.59381
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 27.376776,
+                  "p95_ms": 49.596219,
+                  "p99_ms": 108.413358
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 28.800214,
+                  "p95_ms": 64.352956,
+                  "p99_ms": 134.208781
+                }
+              ],
+              "max_ms": 134.85884000000001,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 1163,
+                  "read_many": 1163,
+                  "write": 0,
+                  "write_conflicts": 822,
+                  "write_items": 904,
+                  "write_many": 904,
+                  "write_successes": 82
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 501,
+                  "read_many": 501,
+                  "write": 0,
+                  "write_conflicts": 342,
+                  "write_items": 381,
+                  "write_many": 381,
+                  "write_successes": 39
+                }
+              },
+              "observer_source_updates": 82,
+              "observer_view_updates": 39,
+              "p50_ms": 28.433726999999998,
+              "p95_ms": 56.035969,
+              "p99_ms": 103.93691100000001,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 279.1178659932132,
+              "changes_completed": 1000,
+              "changes_per_second": 279.1178659932132,
+              "elapsed_ms": 3582.7158409999997,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 90.39671100000001,
+                  "p95_ms": 268.543295,
+                  "p99_ms": 414.871206
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 92.59270599999999,
+                  "p95_ms": 259.41445400000003,
+                  "p99_ms": 336.530025
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 94.015639,
+                  "p95_ms": 244.854044,
+                  "p99_ms": 344.145376
+                }
+              ],
+              "max_ms": 502.37527299999994,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 902,
+                  "read_many": 902,
+                  "write": 0,
+                  "write_conflicts": 256,
+                  "write_items": 834,
+                  "write_many": 834,
+                  "write_successes": 578
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 472,
+                  "read_many": 472,
+                  "write": 0,
+                  "write_conflicts": 118,
+                  "write_items": 443,
+                  "write_many": 443,
+                  "write_successes": 325
+                }
+              },
+              "observer_source_updates": 578,
+              "observer_view_updates": 325,
+              "p50_ms": 92.012637,
+              "p95_ms": 257.279127,
+              "p99_ms": 349.393344,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 20.662875
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 32,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "direct"
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 24.870496999999997,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 253.35190485895373,
+              "changes_completed": 1000,
+              "changes_per_second": 253.35190485895373,
+              "elapsed_ms": 3947.0790660000002,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 123.629145,
+                  "p95_ms": 136.242352,
+                  "p99_ms": 153.649114
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 124.74336,
+                  "p95_ms": 134.91706100000002,
+                  "p99_ms": 136.357015
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 123.709085,
+                  "p95_ms": 135.604568,
+                  "p99_ms": 153.852601
+                }
+              ],
+              "max_ms": 154.340493,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 123.810209,
+              "p95_ms": 135.64977,
+              "p99_ms": 153.54825499999998,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 2596.754312629837,
+              "changes_completed": 500,
+              "changes_per_second": 2596.754312629837,
+              "elapsed_ms": 192.548058,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 11.406967,
+                  "p95_ms": 16.711638,
+                  "p99_ms": 16.902426000000002
+                }
+              ],
+              "max_ms": 16.958917,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1554,
+                  "read_many": 1554,
+                  "write": 0,
+                  "write_conflicts": 1054,
+                  "write_items": 1088,
+                  "write_many": 1088,
+                  "write_successes": 34
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 34,
+              "p50_ms": 11.406967,
+              "p95_ms": 16.711638,
+              "p99_ms": 16.902426000000002,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 911.3243945156622,
+              "changes_completed": 500,
+              "changes_per_second": 911.3243945156622,
+              "elapsed_ms": 548.652053,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 36.950410000000005,
+                  "p95_ms": 67.781248,
+                  "p99_ms": 76.985748
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 27.146804,
+                  "p95_ms": 60.276517,
+                  "p99_ms": 76.362239
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 26.634715,
+                  "p95_ms": 52.82672,
+                  "p99_ms": 54.095927
+                }
+              ],
+              "max_ms": 79.63509400000001,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 1166,
+                  "read_many": 1166,
+                  "write": 0,
+                  "write_conflicts": 825,
+                  "write_items": 906,
+                  "write_many": 906,
+                  "write_successes": 81
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 522,
+                  "read_many": 522,
+                  "write": 0,
+                  "write_conflicts": 363,
+                  "write_items": 402,
+                  "write_many": 402,
+                  "write_successes": 39
+                }
+              },
+              "observer_source_updates": 81,
+              "observer_view_updates": 39,
+              "p50_ms": 27.146804,
+              "p95_ms": 60.276517,
+              "p99_ms": 76.472607,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 279.3007418805857,
+              "changes_completed": 1000,
+              "changes_per_second": 279.3007418805857,
+              "elapsed_ms": 3580.37001,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 91.64733799999999,
+                  "p95_ms": 227.297387,
+                  "p99_ms": 301.941503
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 95.829291,
+                  "p95_ms": 301.46369,
+                  "p99_ms": 355.457536
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 93.56573399999999,
+                  "p95_ms": 236.99885400000002,
+                  "p99_ms": 294.229872
+                }
+              ],
+              "max_ms": 384.677996,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 883,
+                  "read_many": 883,
+                  "write": 0,
+                  "write_conflicts": 237,
+                  "write_items": 814,
+                  "write_many": 814,
+                  "write_successes": 577
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 491,
+                  "read_many": 491,
+                  "write": 0,
+                  "write_conflicts": 137,
+                  "write_items": 463,
+                  "write_many": 463,
+                  "write_successes": 326
+                }
+              },
+              "observer_source_updates": 577,
+              "observer_view_updates": 326,
+              "p50_ms": 93.869518,
+              "p95_ms": 250.39568699999998,
+              "p99_ms": 340.82721799999996,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 18.442898999999997
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 32,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "direct"
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 27.905486,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 251.83056931466498,
+              "changes_completed": 1000,
+              "changes_per_second": 251.83056931466498,
+              "elapsed_ms": 3970.923795,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 124.616819,
+                  "p95_ms": 137.51327,
+                  "p99_ms": 141.631752
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 125.725271,
+                  "p95_ms": 136.940934,
+                  "p99_ms": 141.226126
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 124.604854,
+                  "p95_ms": 137.038038,
+                  "p99_ms": 141.02126900000002
+                }
+              ],
+              "max_ms": 142.151846,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 124.769344,
+              "p95_ms": 137.038038,
+              "p99_ms": 141.376776,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 1530.7416128700027,
+              "changes_completed": 500,
+              "changes_per_second": 1530.7416128700027,
+              "elapsed_ms": 326.63905900000003,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 11.576041,
+                  "p95_ms": 30.635918,
+                  "p99_ms": 116.38087
+                }
+              ],
+              "max_ms": 131.826303,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1995,
+                  "read_many": 1995,
+                  "write": 0,
+                  "write_conflicts": 1495,
+                  "write_items": 1558,
+                  "write_many": 1558,
+                  "write_successes": 63
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 63,
+              "p50_ms": 11.576041,
+              "p95_ms": 30.635918,
+              "p99_ms": 116.38087,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 912.0346019215394,
+              "changes_completed": 500,
+              "changes_per_second": 912.0346019215394,
+              "elapsed_ms": 548.224814,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 27.158686000000003,
+                  "p95_ms": 53.359421999999995,
+                  "p99_ms": 54.225010999999995
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 27.914354999999997,
+                  "p95_ms": 52.446549000000005,
+                  "p99_ms": 66.224048
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 33.309225999999995,
+                  "p95_ms": 74.111885,
+                  "p99_ms": 79.818336
+                }
+              ],
+              "max_ms": 247.859896,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 1133,
+                  "read_many": 1133,
+                  "write": 0,
+                  "write_conflicts": 792,
+                  "write_items": 872,
+                  "write_many": 872,
+                  "write_successes": 80
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 524,
+                  "read_many": 524,
+                  "write": 0,
+                  "write_conflicts": 365,
+                  "write_items": 404,
+                  "write_many": 404,
+                  "write_successes": 39
+                }
+              },
+              "observer_source_updates": 80,
+              "observer_view_updates": 39,
+              "p50_ms": 27.64076,
+              "p95_ms": 56.953849,
+              "p99_ms": 74.723165,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 278.7612841369145,
+              "changes_completed": 1000,
+              "changes_per_second": 278.7612841369145,
+              "elapsed_ms": 3587.2987279999998,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 90.569823,
+                  "p95_ms": 268.516641,
+                  "p99_ms": 463.094075
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 93.916492,
+                  "p95_ms": 265.49754399999995,
+                  "p99_ms": 356.39975000000004
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 94.906257,
+                  "p95_ms": 255.337851,
+                  "p99_ms": 314.021702
+                }
+              ],
+              "max_ms": 588.639869,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 906,
+                  "read_many": 906,
+                  "write": 0,
+                  "write_conflicts": 260,
+                  "write_items": 836,
+                  "write_many": 836,
+                  "write_successes": 576
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 473,
+                  "read_many": 473,
+                  "write": 0,
+                  "write_conflicts": 119,
+                  "write_items": 443,
+                  "write_many": 443,
+                  "write_successes": 324
+                }
+              },
+              "observer_source_updates": 576,
+              "observer_view_updates": 324,
+              "p50_ms": 92.501936,
+              "p95_ms": 259.14916,
+              "p99_ms": 366.094374,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 17.568988
+        }
+      ]
+    },
+    {
+      "config": {
+        "call_batch_size": 1,
+        "callers": 1,
+        "db_dir": null,
+        "ingestor": "default",
+        "layout": "shared_file",
+        "max_cas_retries": 1024,
+        "read_concurrency": null,
+        "store_mode": {
+          "kind": "batched",
+          "max_items": 256,
+          "queue_capacity": 64,
+          "reads": true,
+          "writes": true
+        },
+        "trace_writes": false
+      },
+      "matrix": {
+        "callers": 1,
+        "store_mode": "batched"
+      },
+      "trials": [
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 1,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 25.322732000000002,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 236.0708033099991,
+              "changes_completed": 1000,
+              "changes_per_second": 236.0708033099991,
+              "elapsed_ms": 4236.017271,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 4.131136,
+                  "p95_ms": 4.411090000000001,
+                  "p99_ms": 4.6768540000000005
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 4.1415820000000005,
+                  "p95_ms": 4.506224,
+                  "p99_ms": 5.493281
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.11349,
+                  "p95_ms": 4.425026,
+                  "p99_ms": 7.461778
+                }
+              ],
+              "max_ms": 10.421021000000001,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 4.1268080000000005,
+              "p95_ms": 4.44637,
+              "p99_ms": 5.342708,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 238.5669069092357,
+              "changes_completed": 500,
+              "changes_per_second": 238.5669069092357,
+              "elapsed_ms": 2095.848106,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 4.086836,
+                  "p95_ms": 4.3644620000000005,
+                  "p99_ms": 5.947829
+                }
+              ],
+              "max_ms": 10.348104000000001,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 500,
+                  "read_many": 500,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 500,
+                  "write_many": 500,
+                  "write_successes": 500
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 500,
+              "p50_ms": 4.086836,
+              "p95_ms": 4.3644620000000005,
+              "p99_ms": 5.947829,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 236.76312094893598,
+              "changes_completed": 500,
+              "changes_per_second": 236.76312094893598,
+              "elapsed_ms": 2111.8153789999997,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 4.094792,
+                  "p95_ms": 4.346415,
+                  "p99_ms": 8.15405
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 4.108086,
+                  "p95_ms": 4.3627650000000004,
+                  "p99_ms": 4.503514
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.091665000000001,
+                  "p95_ms": 4.392653,
+                  "p99_ms": 8.748524
+                }
+              ],
+              "max_ms": 11.633534,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 341,
+                  "read_many": 341,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 341,
+                  "write_many": 341,
+                  "write_successes": 341
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 159,
+                  "read_many": 159,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 159,
+                  "write_many": 159,
+                  "write_successes": 159
+                }
+              },
+              "observer_source_updates": 341,
+              "observer_view_updates": 159,
+              "p50_ms": 4.094887,
+              "p95_ms": 4.3627650000000004,
+              "p99_ms": 5.6378829999999995,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 236.54970696095745,
+              "changes_completed": 1000,
+              "changes_per_second": 236.54970696095745,
+              "elapsed_ms": 4227.441297,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 4.083443,
+                  "p95_ms": 4.421712,
+                  "p99_ms": 10.522532
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 4.11188,
+                  "p95_ms": 4.439169,
+                  "p99_ms": 5.61112
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.081419,
+                  "p95_ms": 4.354464,
+                  "p99_ms": 4.874853
+                }
+              ],
+              "max_ms": 29.145001,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 646,
+                  "read_many": 646,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 646,
+                  "write_many": 646,
+                  "write_successes": 646
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 354,
+                  "read_many": 354,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 354,
+                  "write_many": 354,
+                  "write_successes": 354
+                }
+              },
+              "observer_source_updates": 646,
+              "observer_view_updates": 354,
+              "p50_ms": 4.094493,
+              "p95_ms": 4.421712,
+              "p99_ms": 6.5291500000000005,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 25.120784
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 1,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 28.442755000000002,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 235.03184550006208,
+              "changes_completed": 1000,
+              "changes_per_second": 235.03184550006208,
+              "elapsed_ms": 4254.742577,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 4.122667,
+                  "p95_ms": 4.429426,
+                  "p99_ms": 5.418547
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 4.129906,
+                  "p95_ms": 4.504842,
+                  "p99_ms": 5.168148
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.122546000000001,
+                  "p95_ms": 4.4818169999999995,
+                  "p99_ms": 8.380144000000001
+                }
+              ],
+              "max_ms": 11.477148,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 4.1233249999999995,
+              "p95_ms": 4.455524,
+              "p99_ms": 5.487743,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 233.9610787646246,
+              "changes_completed": 500,
+              "changes_per_second": 233.9610787646246,
+              "elapsed_ms": 2137.107602,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 4.116588,
+                  "p95_ms": 4.561202000000001,
+                  "p99_ms": 7.4427520000000005
+                }
+              ],
+              "max_ms": 23.277442,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 500,
+                  "read_many": 500,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 500,
+                  "write_many": 500,
+                  "write_successes": 500
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 500,
+              "p50_ms": 4.116588,
+              "p95_ms": 4.561202000000001,
+              "p99_ms": 7.4427520000000005,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 241.35542196722815,
+              "changes_completed": 500,
+              "changes_per_second": 241.35542196722815,
+              "elapsed_ms": 2071.633593,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 4.036376000000001,
+                  "p95_ms": 4.359529,
+                  "p99_ms": 5.032872
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 4.071301,
+                  "p95_ms": 4.337196,
+                  "p99_ms": 4.778626999999999
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.082726,
+                  "p95_ms": 4.3994539999999995,
+                  "p99_ms": 6.585539
+                }
+              ],
+              "max_ms": 8.927973,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 341,
+                  "read_many": 341,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 341,
+                  "write_many": 341,
+                  "write_successes": 341
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 159,
+                  "read_many": 159,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 159,
+                  "write_many": 159,
+                  "write_successes": 159
+                }
+              },
+              "observer_source_updates": 341,
+              "observer_view_updates": 159,
+              "p50_ms": 4.065453,
+              "p95_ms": 4.354354000000001,
+              "p99_ms": 5.052747,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 238.4442072103681,
+              "changes_completed": 1000,
+              "changes_per_second": 238.4442072103681,
+              "elapsed_ms": 4193.853194,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 4.054814,
+                  "p95_ms": 4.661788,
+                  "p99_ms": 10.312658
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 4.060731,
+                  "p95_ms": 4.4391680000000004,
+                  "p99_ms": 6.598675
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.025453,
+                  "p95_ms": 4.385859,
+                  "p99_ms": 4.59476
+                }
+              ],
+              "max_ms": 27.119871,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 646,
+                  "read_many": 646,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 646,
+                  "write_many": 646,
+                  "write_successes": 646
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 354,
+                  "read_many": 354,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 354,
+                  "write_many": 354,
+                  "write_successes": 354
+                }
+              },
+              "observer_source_updates": 646,
+              "observer_view_updates": 354,
+              "p50_ms": 4.052163999999999,
+              "p95_ms": 4.44941,
+              "p99_ms": 7.605182999999999,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 24.440275
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 1,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 28.707219,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 236.28442559288746,
+              "changes_completed": 1000,
+              "changes_per_second": 236.28442559288746,
+              "elapsed_ms": 4232.187532,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 4.103390999999999,
+                  "p95_ms": 4.484045,
+                  "p99_ms": 6.694596
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 4.1358760000000006,
+                  "p95_ms": 4.755835,
+                  "p99_ms": 6.714094
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.095029,
+                  "p95_ms": 4.548941,
+                  "p99_ms": 7.663315000000001
+                }
+              ],
+              "max_ms": 10.039477999999999,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 788,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 788,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 212,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 212,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 4.105714,
+              "p95_ms": 4.529637,
+              "p99_ms": 6.694596,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 236.62703539902967,
+              "changes_completed": 500,
+              "changes_per_second": 236.62703539902967,
+              "elapsed_ms": 2113.029896,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 4.141565,
+                  "p95_ms": 4.376131,
+                  "p99_ms": 4.7697
+                }
+              ],
+              "max_ms": 10.615286,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 500,
+                  "read_many": 500,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 500,
+                  "write_many": 500,
+                  "write_successes": 500
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 500,
+              "p50_ms": 4.141565,
+              "p95_ms": 4.376131,
+              "p99_ms": 4.7697,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 235.53583860136163,
+              "changes_completed": 500,
+              "changes_per_second": 235.53583860136163,
+              "elapsed_ms": 2122.819198,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 4.098453,
+                  "p95_ms": 4.4005529999999995,
+                  "p99_ms": 4.774605
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 4.08731,
+                  "p95_ms": 4.457201,
+                  "p99_ms": 6.385209000000001
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.138691,
+                  "p95_ms": 4.372423,
+                  "p99_ms": 9.138278999999999
+                }
+              ],
+              "max_ms": 28.449493,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 341,
+                  "read_many": 341,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 341,
+                  "write_many": 341,
+                  "write_successes": 341
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 159,
+                  "read_many": 159,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 159,
+                  "write_many": 159,
+                  "write_successes": 159
+                }
+              },
+              "observer_source_updates": 341,
+              "observer_view_updates": 159,
+              "p50_ms": 4.110098000000001,
+              "p95_ms": 4.402206,
+              "p99_ms": 4.795073,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 234.47099920475176,
+              "changes_completed": 1000,
+              "changes_per_second": 234.47099920475176,
+              "elapsed_ms": 4264.9197699999995,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 4.121779,
+                  "p95_ms": 4.475071,
+                  "p99_ms": 10.766512
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 4.108469,
+                  "p95_ms": 4.423224,
+                  "p99_ms": 5.481076
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 4.0962000000000005,
+                  "p95_ms": 4.417954,
+                  "p99_ms": 5.454424
+                }
+              ],
+              "max_ms": 12.194151,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 646,
+                  "read_many": 646,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 646,
+                  "write_many": 646,
+                  "write_successes": 646
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 354,
+                  "read_many": 354,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 354,
+                  "write_many": 354,
+                  "write_successes": 354
+                }
+              },
+              "observer_source_updates": 646,
+              "observer_view_updates": 354,
+              "p50_ms": 4.112749,
+              "p95_ms": 4.437066,
+              "p99_ms": 6.399290000000001,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 24.896966
+        }
+      ]
+    },
+    {
+      "config": {
+        "call_batch_size": 1,
+        "callers": 16,
+        "db_dir": null,
+        "ingestor": "default",
+        "layout": "shared_file",
+        "max_cas_retries": 1024,
+        "read_concurrency": null,
+        "store_mode": {
+          "kind": "batched",
+          "max_items": 256,
+          "queue_capacity": 64,
+          "reads": true,
+          "writes": true
+        },
+        "trace_writes": false
+      },
+      "matrix": {
+        "callers": 16,
+        "store_mode": "batched"
+      },
+      "trials": [
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 16,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 23.798066,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 1070.1056987379986,
+              "changes_completed": 1000,
+              "changes_per_second": 1070.1056987379986,
+              "elapsed_ms": 934.487127,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 16.162914,
+                  "p95_ms": 18.763944000000002,
+                  "p99_ms": 21.135080000000002
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 12.404564,
+                  "p95_ms": 17.032680000000003,
+                  "p99_ms": 19.527072999999998
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 16.052212,
+                  "p95_ms": 17.837339,
+                  "p99_ms": 21.069105
+                }
+              ],
+              "max_ms": 28.167887999999998,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 654,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 116,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 208,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 104,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 15.842498,
+              "p95_ms": 17.754808,
+              "p99_ms": 21.081554,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 1272.3052833013803,
+              "changes_completed": 500,
+              "changes_per_second": 1272.3052833013803,
+              "elapsed_ms": 392.987443,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 10.121966,
+                  "p95_ms": 15.787275999999999,
+                  "p99_ms": 87.81262
+                }
+              ],
+              "max_ms": 168.112013,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1652,
+                  "read_many": 1652,
+                  "write": 0,
+                  "write_conflicts": 1178,
+                  "write_items": 1262,
+                  "write_many": 1262,
+                  "write_successes": 84
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 84,
+              "p50_ms": 10.121966,
+              "p95_ms": 15.787275999999999,
+              "p99_ms": 87.81262,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 532.5038048701492,
+              "changes_completed": 500,
+              "changes_per_second": 532.5038048701492,
+              "elapsed_ms": 938.9604270000001,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 14.180627,
+                  "p95_ms": 31.835894000000003,
+                  "p99_ms": 37.207063
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 13.864307,
+                  "p95_ms": 69.32451300000001,
+                  "p99_ms": 103.57040400000001
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 44.501117,
+                  "p95_ms": 101.472375,
+                  "p99_ms": 113.14231099999999
+                }
+              ],
+              "max_ms": 116.59400000000001,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 858,
+                  "read_many": 838,
+                  "write": 0,
+                  "write_conflicts": 531,
+                  "write_items": 680,
+                  "write_many": 433,
+                  "write_successes": 149
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 364,
+                  "read_many": 364,
+                  "write": 0,
+                  "write_conflicts": 210,
+                  "write_items": 303,
+                  "write_many": 303,
+                  "write_successes": 93
+                }
+              },
+              "observer_source_updates": 149,
+              "observer_view_updates": 93,
+              "p50_ms": 20.302094999999998,
+              "p95_ms": 85.429658,
+              "p99_ms": 109.1711,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 747.9627935601942,
+              "changes_completed": 1000,
+              "changes_per_second": 747.9627935601942,
+              "elapsed_ms": 1336.964898,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 15.557914,
+                  "p95_ms": 32.405882,
+                  "p99_ms": 60.829865
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 15.558641999999999,
+                  "p95_ms": 97.665019,
+                  "p99_ms": 198.07414300000002
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 15.689366,
+                  "p95_ms": 72.963852,
+                  "p99_ms": 118.631443
+                }
+              ],
+              "max_ms": 214.692876,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 768,
+                  "read_many": 714,
+                  "write": 0,
+                  "write_conflicts": 125,
+                  "write_items": 735,
+                  "write_many": 186,
+                  "write_successes": 610
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 447,
+                  "read_many": 435,
+                  "write": 0,
+                  "write_conflicts": 93,
+                  "write_items": 423,
+                  "write_many": 169,
+                  "write_successes": 330
+                }
+              },
+              "observer_source_updates": 610,
+              "observer_view_updates": 330,
+              "p50_ms": 15.622323,
+              "p95_ms": 65.03729299999999,
+              "p99_ms": 140.46418,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 23.086783
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 16,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 27.307866999999998,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 1078.649727631883,
+              "changes_completed": 1000,
+              "changes_per_second": 1078.649727631883,
+              "elapsed_ms": 927.085016,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 15.927198,
+                  "p95_ms": 17.395391,
+                  "p99_ms": 19.23636
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 12.281056,
+                  "p95_ms": 16.99822,
+                  "p99_ms": 17.562227
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 16.052193,
+                  "p95_ms": 17.067836999999997,
+                  "p99_ms": 19.064246999999998
+                }
+              ],
+              "max_ms": 26.455578,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 638,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 116,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 206,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 104,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 15.732735000000002,
+              "p95_ms": 17.166448000000003,
+              "p99_ms": 19.070199,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 1197.2135295673897,
+              "changes_completed": 500,
+              "changes_per_second": 1197.2135295673897,
+              "elapsed_ms": 417.63644300000004,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 10.329968000000001,
+                  "p95_ms": 38.821154,
+                  "p99_ms": 48.573817999999996
+                }
+              ],
+              "max_ms": 69.198593,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1489,
+                  "read_many": 1489,
+                  "write": 0,
+                  "write_conflicts": 1021,
+                  "write_items": 1097,
+                  "write_many": 1097,
+                  "write_successes": 76
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 76,
+              "p50_ms": 10.329968000000001,
+              "p95_ms": 38.821154,
+              "p99_ms": 48.573817999999996,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 531.0409792502716,
+              "changes_completed": 500,
+              "changes_per_second": 531.0409792502716,
+              "elapsed_ms": 941.546923,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 15.709292,
+                  "p95_ms": 78.89025600000001,
+                  "p99_ms": 116.686828
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 16.690663,
+                  "p95_ms": 55.939545,
+                  "p99_ms": 69.06111800000001
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 45.252691999999996,
+                  "p95_ms": 75.317148,
+                  "p99_ms": 89.392605
+                }
+              ],
+              "max_ms": 241.76280599999998,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 895,
+                  "read_many": 863,
+                  "write": 0,
+                  "write_conflicts": 561,
+                  "write_items": 706,
+                  "write_many": 420,
+                  "write_successes": 145
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 371,
+                  "read_many": 371,
+                  "write": 0,
+                  "write_conflicts": 216,
+                  "write_items": 304,
+                  "write_many": 304,
+                  "write_successes": 88
+                }
+              },
+              "observer_source_updates": 145,
+              "observer_view_updates": 88,
+              "p50_ms": 23.740115999999997,
+              "p95_ms": 69.06111800000001,
+              "p99_ms": 91.388011,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 798.5869170608686,
+              "changes_completed": 1000,
+              "changes_per_second": 798.5869170608686,
+              "elapsed_ms": 1252.211849,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 15.655529000000001,
+                  "p95_ms": 36.593656,
+                  "p99_ms": 52.489861
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 12.649113999999999,
+                  "p95_ms": 69.73564999999999,
+                  "p99_ms": 120.18004
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 15.689815,
+                  "p95_ms": 72.41777400000001,
+                  "p99_ms": 117.821825
+                }
+              ],
+              "max_ms": 201.749817,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 773,
+                  "read_many": 723,
+                  "write": 0,
+                  "write_conflicts": 129,
+                  "write_items": 732,
+                  "write_many": 167,
+                  "write_successes": 603
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 434,
+                  "read_many": 421,
+                  "write": 0,
+                  "write_conflicts": 80,
+                  "write_items": 412,
+                  "write_many": 158,
+                  "write_successes": 332
+                }
+              },
+              "observer_source_updates": 603,
+              "observer_view_updates": 332,
+              "p50_ms": 15.552737,
+              "p95_ms": 53.660675,
+              "p99_ms": 110.840715,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 23.541296
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 16,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 24.642549,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 1079.8522652388165,
+              "changes_completed": 1000,
+              "changes_per_second": 1079.8522652388165,
+              "elapsed_ms": 926.052602,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 16.030451,
+                  "p95_ms": 17.311505,
+                  "p99_ms": 19.762729999999998
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 12.269136999999999,
+                  "p95_ms": 16.859005,
+                  "p99_ms": 17.603779
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 16.083986000000003,
+                  "p95_ms": 17.195423,
+                  "p99_ms": 19.640625
+                }
+              ],
+              "max_ms": 26.586570000000002,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 643,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 116,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 204,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 104,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 15.739169,
+              "p95_ms": 17.197771,
+              "p99_ms": 19.640625,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 1524.010964966283,
+              "changes_completed": 500,
+              "changes_per_second": 1524.010964966283,
+              "elapsed_ms": 328.08162899999996,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 10.163231999999999,
+                  "p95_ms": 14.652353999999999,
+                  "p99_ms": 15.143072
+                }
+              ],
+              "max_ms": 19.671228999999997,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1371,
+                  "read_many": 1371,
+                  "write": 0,
+                  "write_conflicts": 911,
+                  "write_items": 976,
+                  "write_many": 976,
+                  "write_successes": 65
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 65,
+              "p50_ms": 10.163231999999999,
+              "p95_ms": 14.652353999999999,
+              "p99_ms": 15.143072,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 510.0834859252332,
+              "changes_completed": 500,
+              "changes_per_second": 510.0834859252332,
+              "elapsed_ms": 980.231695,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 15.977508000000002,
+                  "p95_ms": 31.997310000000002,
+                  "p99_ms": 34.452121000000005
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 14.951858,
+                  "p95_ms": 46.478335,
+                  "p99_ms": 60.595542
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 50.757741,
+                  "p95_ms": 87.432908,
+                  "p99_ms": 97.84231799999999
+                }
+              ],
+              "max_ms": 106.403426,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 918,
+                  "read_many": 891,
+                  "write": 0,
+                  "write_conflicts": 583,
+                  "write_items": 730,
+                  "write_many": 442,
+                  "write_successes": 147
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 363,
+                  "read_many": 363,
+                  "write": 0,
+                  "write_conflicts": 209,
+                  "write_items": 303,
+                  "write_many": 303,
+                  "write_successes": 94
+                }
+              },
+              "observer_source_updates": 147,
+              "observer_view_updates": 94,
+              "p50_ms": 21.668876,
+              "p95_ms": 76.352515,
+              "p99_ms": 94.739839,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 846.0705317662773,
+              "changes_completed": 1000,
+              "changes_per_second": 846.0705317662773,
+              "elapsed_ms": 1181.934558,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 15.854071000000001,
+                  "p95_ms": 32.721891,
+                  "p99_ms": 61.980199
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 13.650139000000001,
+                  "p95_ms": 60.478355,
+                  "p99_ms": 84.267917
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 15.910691000000002,
+                  "p95_ms": 53.05305,
+                  "p99_ms": 92.406029
+                }
+              ],
+              "max_ms": 113.671898,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 762,
+                  "read_many": 706,
+                  "write": 0,
+                  "write_conflicts": 118,
+                  "write_items": 719,
+                  "write_many": 157,
+                  "write_successes": 601
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 428,
+                  "read_many": 420,
+                  "write": 0,
+                  "write_conflicts": 74,
+                  "write_items": 404,
+                  "write_many": 146,
+                  "write_successes": 330
+                }
+              },
+              "observer_source_updates": 601,
+              "observer_view_updates": 330,
+              "p50_ms": 15.763903999999998,
+              "p95_ms": 47.182444,
+              "p99_ms": 79.31383100000001,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 22.954068
+        }
+      ]
+    },
+    {
+      "config": {
+        "call_batch_size": 1,
+        "callers": 32,
+        "db_dir": null,
+        "ingestor": "default",
+        "layout": "shared_file",
+        "max_cas_retries": 1024,
+        "read_concurrency": null,
+        "store_mode": {
+          "kind": "batched",
+          "max_items": 256,
+          "queue_capacity": 64,
+          "reads": true,
+          "writes": true
+        },
+        "trace_writes": false
+      },
+      "matrix": {
+        "callers": 32,
+        "store_mode": "batched"
+      },
+      "trials": [
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 32,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 25.036588,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 1981.5104232025549,
+              "changes_completed": 1000,
+              "changes_per_second": 1981.5104232025549,
+              "elapsed_ms": 504.66552600000006,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 16.921243999999998,
+                  "p95_ms": 19.842554,
+                  "p99_ms": 27.600763
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 12.695187,
+                  "p95_ms": 17.853301,
+                  "p99_ms": 23.617514
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 16.848117,
+                  "p95_ms": 18.048502000000003,
+                  "p99_ms": 24.764382
+                }
+              ],
+              "max_ms": 28.121686,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 440,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 58,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 196,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 56,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 16.671730999999998,
+              "p95_ms": 18.048502000000003,
+              "p99_ms": 27.475811999999998,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 2247.937053554362,
+              "changes_completed": 500,
+              "changes_per_second": 2247.937053554362,
+              "elapsed_ms": 222.42615700000002,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 12.589400000000001,
+                  "p95_ms": 19.344002,
+                  "p99_ms": 30.464063
+                }
+              ],
+              "max_ms": 31.888146,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1464,
+                  "read_many": 1464,
+                  "write": 0,
+                  "write_conflicts": 1000,
+                  "write_items": 1037,
+                  "write_many": 1037,
+                  "write_successes": 37
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 37,
+              "p50_ms": 12.589400000000001,
+              "p95_ms": 19.344002,
+              "p99_ms": 30.464063,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 638.7937293130403,
+              "changes_completed": 500,
+              "changes_per_second": 638.7937293130403,
+              "elapsed_ms": 782.725279,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 12.296955,
+                  "p95_ms": 35.836937,
+                  "p99_ms": 41.606559000000004
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 26.923657,
+                  "p95_ms": 57.844298,
+                  "p99_ms": 83.60633100000001
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 85.476984,
+                  "p95_ms": 164.75706000000002,
+                  "p99_ms": 169.971235
+                }
+              ],
+              "max_ms": 170.060188,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 972,
+                  "read_many": 954,
+                  "write": 0,
+                  "write_conflicts": 654,
+                  "write_items": 773,
+                  "write_many": 491,
+                  "write_successes": 119
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 413,
+                  "read_many": 413,
+                  "write": 0,
+                  "write_conflicts": 267,
+                  "write_items": 338,
+                  "write_many": 338,
+                  "write_successes": 71
+                }
+              },
+              "observer_source_updates": 119,
+              "observer_view_updates": 71,
+              "p50_ms": 31.198699,
+              "p95_ms": 154.400817,
+              "p99_ms": 165.732378,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 915.19728006297,
+              "changes_completed": 1000,
+              "changes_per_second": 915.19728006297,
+              "elapsed_ms": 1092.66059,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 15.957804,
+                  "p95_ms": 105.715718,
+                  "p99_ms": 134.2431
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 13.125474,
+                  "p95_ms": 92.824971,
+                  "p99_ms": 137.230785
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 16.007141999999998,
+                  "p95_ms": 215.750989,
+                  "p99_ms": 297.717423
+                }
+              ],
+              "max_ms": 580.635529,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 918,
+                  "read_many": 836,
+                  "write": 0,
+                  "write_conflicts": 274,
+                  "write_items": 831,
+                  "write_many": 192,
+                  "write_successes": 557
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 441,
+                  "read_many": 412,
+                  "write": 0,
+                  "write_conflicts": 87,
+                  "write_items": 408,
+                  "write_many": 133,
+                  "write_successes": 321
+                }
+              },
+              "observer_source_updates": 557,
+              "observer_view_updates": 321,
+              "p50_ms": 15.898784,
+              "p95_ms": 154.88068199999998,
+              "p99_ms": 236.60435199999998,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 23.988077999999998
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 32,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 24.060018999999997,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 1860.7322897412564,
+              "changes_completed": 1000,
+              "changes_per_second": 1860.7322897412564,
+              "elapsed_ms": 537.422823,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 17.199563,
+                  "p95_ms": 24.388544000000003,
+                  "p99_ms": 37.230529999999995
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 12.948724,
+                  "p95_ms": 23.420235,
+                  "p99_ms": 33.608434
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 17.137021999999998,
+                  "p95_ms": 28.865737,
+                  "p99_ms": 38.492261
+                }
+              ],
+              "max_ms": 38.592115,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 439,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 58,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 198,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 56,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 17.000231,
+              "p95_ms": 28.089123,
+              "p99_ms": 38.069156,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 2257.6709166945398,
+              "changes_completed": 500,
+              "changes_per_second": 2257.6709166945398,
+              "elapsed_ms": 221.467175,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 12.794728,
+                  "p95_ms": 19.482191999999998,
+                  "p99_ms": 19.838739
+                }
+              ],
+              "max_ms": 24.270943,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1461,
+                  "read_many": 1461,
+                  "write": 0,
+                  "write_conflicts": 998,
+                  "write_items": 1034,
+                  "write_many": 1034,
+                  "write_successes": 36
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 36,
+              "p50_ms": 12.794728,
+              "p95_ms": 19.482191999999998,
+              "p99_ms": 19.838739,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 785.3158920453635,
+              "changes_completed": 500,
+              "changes_per_second": 785.3158920453635,
+              "elapsed_ms": 636.686466,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 15.780776,
+                  "p95_ms": 53.160458,
+                  "p99_ms": 59.212591
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 70.455819,
+                  "p95_ms": 130.780041,
+                  "p99_ms": 136.18977299999997
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 26.922272,
+                  "p95_ms": 65.79955,
+                  "p99_ms": 76.216948
+                }
+              ],
+              "max_ms": 145.195824,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 924,
+                  "read_many": 904,
+                  "write": 0,
+                  "write_conflicts": 608,
+                  "write_items": 734,
+                  "write_many": 426,
+                  "write_successes": 126
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 551,
+                  "read_many": 551,
+                  "write": 0,
+                  "write_conflicts": 402,
+                  "write_items": 426,
+                  "write_many": 426,
+                  "write_successes": 24
+                }
+              },
+              "observer_source_updates": 126,
+              "observer_view_updates": 24,
+              "p50_ms": 30.365675000000003,
+              "p95_ms": 106.34552599999999,
+              "p99_ms": 130.956129,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 968.597898257049,
+              "changes_completed": 1000,
+              "changes_per_second": 968.597898257049,
+              "elapsed_ms": 1032.420163,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 16.052261,
+                  "p95_ms": 183.45287299999998,
+                  "p99_ms": 256.542687
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 13.010617,
+                  "p95_ms": 90.718091,
+                  "p99_ms": 147.39118000000002
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 16.044490000000003,
+                  "p95_ms": 129.018994,
+                  "p99_ms": 222.69202299999998
+                }
+              ],
+              "max_ms": 543.106193,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 881,
+                  "read_many": 799,
+                  "write": 0,
+                  "write_conflicts": 242,
+                  "write_items": 786,
+                  "write_many": 143,
+                  "write_successes": 544
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 442,
+                  "read_many": 420,
+                  "write": 0,
+                  "write_conflicts": 88,
+                  "write_items": 411,
+                  "write_many": 128,
+                  "write_successes": 323
+                }
+              },
+              "observer_source_updates": 544,
+              "observer_view_updates": 323,
+              "p50_ms": 15.853772,
+              "p95_ms": 132.886513,
+              "p99_ms": 206.697699,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 23.070058
+        },
+        {
+          "config": {
+            "call_batch_size": 1,
+            "callers": 32,
+            "db_dir": null,
+            "ingestor": "default",
+            "layout": "shared_file",
+            "max_cas_retries": 1024,
+            "read_concurrency": null,
+            "store_mode": {
+              "kind": "batched",
+              "max_items": 256,
+              "queue_capacity": 64,
+              "reads": true,
+              "writes": true
+            },
+            "trace_writes": false
+          },
+          "initialization_ms": 24.004269,
+          "phases": [
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 1941.7838219605133,
+              "changes_completed": 1000,
+              "changes_per_second": 1941.7838219605133,
+              "elapsed_ms": 514.9903860000001,
+              "entity_types": [
+                {
+                  "completed": 391,
+                  "entity_type": "Price",
+                  "p50_ms": 17.040104,
+                  "p95_ms": 20.306504,
+                  "p99_ms": 28.46088
+                },
+                {
+                  "completed": 212,
+                  "entity_type": "Product",
+                  "p50_ms": 12.883944,
+                  "p95_ms": 18.201779000000002,
+                  "p99_ms": 23.835609
+                },
+                {
+                  "completed": 397,
+                  "entity_type": "Variant",
+                  "p50_ms": 17.167628,
+                  "p95_ms": 19.263144999999998,
+                  "p99_ms": 28.232944
+                }
+              ],
+              "max_ms": 28.860831,
+              "name": "distinct",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 788,
+                  "read_many": 443,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 788,
+                  "write_many": 58,
+                  "write_successes": 788
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 212,
+                  "read_many": 199,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 212,
+                  "write_many": 56,
+                  "write_successes": 212
+                }
+              },
+              "observer_source_updates": 788,
+              "observer_view_updates": 212,
+              "p50_ms": 16.893038,
+              "p95_ms": 19.263144999999998,
+              "p99_ms": 28.185039,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 2255.739065994006,
+              "changes_completed": 500,
+              "changes_per_second": 2255.739065994006,
+              "elapsed_ms": 221.65684299999998,
+              "entity_types": [
+                {
+                  "completed": 500,
+                  "entity_type": "Product",
+                  "p50_ms": 12.744031,
+                  "p95_ms": 13.422633,
+                  "p99_ms": 17.6053
+                }
+              ],
+              "max_ms": 29.71458,
+              "name": "hot-single-entity",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 0,
+                  "read_many": 0,
+                  "write": 0,
+                  "write_conflicts": 0,
+                  "write_items": 0,
+                  "write_many": 0,
+                  "write_successes": 0
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 1415,
+                  "read_many": 1415,
+                  "write": 0,
+                  "write_conflicts": 953,
+                  "write_items": 990,
+                  "write_many": 990,
+                  "write_successes": 37
+                }
+              },
+              "observer_source_updates": 0,
+              "observer_view_updates": 37,
+              "p50_ms": 12.744031,
+              "p95_ms": 13.422633,
+              "p99_ms": 17.6053,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 500,
+              "calls_per_second": 786.5588915283532,
+              "changes_completed": 500,
+              "changes_per_second": 786.5588915283532,
+              "elapsed_ms": 635.6803100000001,
+              "entity_types": [
+                {
+                  "completed": 154,
+                  "entity_type": "Price",
+                  "p50_ms": 22.658477,
+                  "p95_ms": 68.101797,
+                  "p99_ms": 86.53312000000001
+                },
+                {
+                  "completed": 159,
+                  "entity_type": "Product",
+                  "p50_ms": 29.549200000000003,
+                  "p95_ms": 54.384439,
+                  "p99_ms": 58.942496
+                },
+                {
+                  "completed": 187,
+                  "entity_type": "Variant",
+                  "p50_ms": 46.537238,
+                  "p95_ms": 94.085348,
+                  "p99_ms": 98.58942
+                }
+              ],
+              "max_ms": 98.830816,
+              "name": "hot-per-type",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 971,
+                  "read_many": 943,
+                  "write": 0,
+                  "write_conflicts": 658,
+                  "write_items": 759,
+                  "write_many": 409,
+                  "write_successes": 101
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 459,
+                  "read_many": 459,
+                  "write": 0,
+                  "write_conflicts": 313,
+                  "write_items": 360,
+                  "write_many": 360,
+                  "write_successes": 47
+                }
+              },
+              "observer_source_updates": 101,
+              "observer_view_updates": 47,
+              "p50_ms": 35.555631999999996,
+              "p95_ms": 90.446557,
+              "p99_ms": 97.75368800000001,
+              "project_store_calls": 500,
+              "timing": "benchmark"
+            },
+            {
+              "calls_completed": 1000,
+              "calls_per_second": 793.8047672054839,
+              "changes_completed": 1000,
+              "changes_per_second": 793.8047672054839,
+              "elapsed_ms": 1259.755599,
+              "entity_types": [
+                {
+                  "completed": 320,
+                  "entity_type": "Price",
+                  "p50_ms": 15.738624999999999,
+                  "p95_ms": 57.465734,
+                  "p99_ms": 113.182647
+                },
+                {
+                  "completed": 354,
+                  "entity_type": "Product",
+                  "p50_ms": 15.700364000000002,
+                  "p95_ms": 120.000712,
+                  "p99_ms": 154.681117
+                },
+                {
+                  "completed": 326,
+                  "entity_type": "Variant",
+                  "p50_ms": 15.933623,
+                  "p95_ms": 391.90227100000004,
+                  "p99_ms": 512.557749
+                }
+              ],
+              "max_ms": 1234.2276809999998,
+              "name": "mixed-80-20",
+              "native_calls": {
+                "source": {
+                  "read": 0,
+                  "read_items": 918,
+                  "read_many": 842,
+                  "write": 0,
+                  "write_conflicts": 275,
+                  "write_items": 844,
+                  "write_many": 236,
+                  "write_successes": 569
+                },
+                "view": {
+                  "read": 0,
+                  "read_items": 452,
+                  "read_many": 433,
+                  "write": 0,
+                  "write_conflicts": 102,
+                  "write_items": 422,
+                  "write_many": 157,
+                  "write_successes": 320
+                }
+              },
+              "observer_source_updates": 569,
+              "observer_view_updates": 320,
+              "p50_ms": 15.811437000000002,
+              "p95_ms": 170.706835,
+              "p99_ms": 419.892262,
+              "project_store_calls": 1000,
+              "timing": "benchmark"
+            }
+          ],
+          "seed": 42,
+          "verification_ms": 22.421350999999998
+        }
+      ]
+    }
+  ],
+  "workload": "/home/nivox/dev/ripple-views/benchmarks/workloads/ingestion/single-project-multi-entity.toml"
+}

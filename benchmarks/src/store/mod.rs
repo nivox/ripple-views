@@ -12,6 +12,7 @@ pub use backend::{NativeCalls, RoleCalls};
 pub use config::{ConfigOverrides, MatrixSpec, ModeKind, ResolvedRun, resolve_runs};
 pub use workload::{Timing, Workload};
 pub use write_trace::{Durations, WriteLaneTrace, WriteTraceReport};
+pub(crate) use write_trace::{WriteTraceSlot, attach_to_slots};
 
 use crate::trace::TraceRecorder;
 use backend::Stores;

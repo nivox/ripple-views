@@ -1,0 +1,52 @@
+version = 1
+seed = 42
+
+[config]
+layout = "shared-file"
+store_mode = "batched"
+ingestor = "default"
+callers = 16
+max_cas_retries = 1024
+repetitions = 3
+
+[matrix]
+store_mode = ["direct", "batched"]
+callers = [1, 16, 32]
+
+[projects]
+count = 1
+
+[entities.Product]
+count = 5000
+
+[[phases]]
+name = "distinct"
+timing = "benchmark"
+
+[[phases.operations]]
+count = 1000
+pattern = "distinct"
+
+[[phases]]
+name = "hot-entity"
+timing = "benchmark"
+
+[[phases.operations]]
+count = 500
+pattern = "hot_set"
+hot_projects = 1
+hot_entities = 1
+
+[[phases]]
+name = "mixed-80-20"
+timing = "benchmark"
+
+[[phases.operations]]
+count = 800
+pattern = "uniform"
+
+[[phases.operations]]
+count = 200
+pattern = "hot_set"
+hot_projects = 1
+hot_entities = 1

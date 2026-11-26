@@ -18,6 +18,8 @@ Coordination state is divided into independent concerns so entity records never 
 
 Source entities (`EntityRef: (project_id, entity_type, entity_id)`) and materialized view outputs (`ViewEntityRef: (project_id, view_id, instance_id, incarnation, entity_id)`) occupy separate identity domains. Unrelated records never share a multi-record transaction; cross-entity propagation relies on ordered single-record durability barriers and idempotent retries.
 
+Ingestion maintains a two-signal boundary: external change callers receive acknowledgment (`Ok(())`) once all valid active routes are durably persisted (or safely ignored when no active routes apply), and receive an error only when durability cannot be established for valid configuration. Strictly after confirmed durable writes, internal observers receive batched demand updates (for scheduling) and per-view configuration diagnostics (`ProjectViewError`), keeping view-level misconfigurations isolated from upstream change producers.
+
 ---
 
 ## 2. Domain and Routing Model

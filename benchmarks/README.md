@@ -159,3 +159,20 @@ includes any request carried to the next batch.
 Spans are recorded during the trial. Aggregation and JSON output happen after the
 write workers drain. Repeat without `--trace-writes` to measure the recording
 overhead. The existing benchmark clocks still measure phase and caller latency.
+
+## Ingestion benchmarks
+
+The `ingestion` binary drives `Engine::ingest_change` / `Engine::ingest_changes`
+end-to-end (catalog lookup, project resolution, `DemandWriter` CAS RMW, and
+`DemandObserver` notifications) without resolution workers or view materializers.
+
+```sh
+nix develop --command benchmarks/scripts/run_ingestion.py
+```
+
+Workloads in `benchmarks/workloads/ingestion/` define `[projects]`, `[entities.*]`
+(root types without `parent`, or 1-hop child types with `parent = "<Root>"`),
+and `[[phases]]` using `distinct`, `uniform`, or `hot_set` patterns. Pass
+`--save <dir>` and `--baseline <dir>` to `run_ingestion.py` to compare
+throughput, latency percentiles, CAS conflicts, and write amplification across
+phases (e.g., Phase 4 `default` vs. Phase 6 coalescing ingestor).

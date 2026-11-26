@@ -1,4 +1,4 @@
-use super::{NativeCalls, PhaseReport, Result, invalid, millis};
+use super::{PhaseReport, Result, invalid, millis};
 use opentelemetry::Value;
 use opentelemetry_sdk::trace::SpanData;
 use serde::Serialize;
@@ -57,7 +57,16 @@ impl Durations {
     }
 }
 
-pub(super) fn attach(phases: &mut [PhaseReport], spans: Vec<SpanData>) -> Result<()> {
+pub(crate) type WriteTraceSlot<'a> = (
+    (u64, u64, u64),
+    (u64, u64, u64),
+    &'a mut Option<WriteTraceReport>,
+);
+
+pub(crate) fn attach_to_slots(
+    slots: &mut [WriteTraceSlot<'_>],
+    spans: Vec<SpanData>,
+) -> Result<()> {
     let mut source = VecDeque::new();
     let mut view = VecDeque::new();
     for span in spans {
@@ -74,10 +83,10 @@ pub(super) fn attach(phases: &mut [PhaseReport], spans: Vec<SpanData>) -> Result
     // Each role has one serial write lane. Match spans to phases by native
     // call counts after the lanes have drained, including the last span whose
     // caller may have resumed before Span::end.
-    for phase in phases {
-        phase.write_trace = Some(WriteTraceReport {
-            source: summarize(&mut source, phase.native_calls.source)?,
-            view: summarize(&mut view, phase.native_calls.view)?,
+    for (source_calls, view_calls, slot) in slots {
+        **slot = Some(WriteTraceReport {
+            source: summarize_counts(&mut source, *source_calls)?,
+            view: summarize_counts(&mut view, *view_calls)?,
         });
     }
     if !source.is_empty() || !view.is_empty() {
@@ -87,7 +96,32 @@ pub(super) fn attach(phases: &mut [PhaseReport], spans: Vec<SpanData>) -> Result
     Ok(())
 }
 
-fn summarize(spans: &mut VecDeque<SpanData>, calls: NativeCalls) -> Result<WriteLaneTrace> {
+pub(super) fn attach(phases: &mut [PhaseReport], spans: Vec<SpanData>) -> Result<()> {
+    let mut slots: Vec<WriteTraceSlot<'_>> = phases
+        .iter_mut()
+        .map(|phase| {
+            (
+                (
+                    phase.native_calls.source.write,
+                    phase.native_calls.source.write_many,
+                    phase.native_calls.source.write_items,
+                ),
+                (
+                    phase.native_calls.view.write,
+                    phase.native_calls.view.write_many,
+                    phase.native_calls.view.write_items,
+                ),
+                &mut phase.write_trace,
+            )
+        })
+        .collect();
+    attach_to_slots(&mut slots, spans)
+}
+
+fn summarize_counts(
+    spans: &mut VecDeque<SpanData>,
+    calls: (u64, u64, u64),
+) -> Result<WriteLaneTrace> {
     let mut trace = WriteLaneTrace {
         point_calls: 0,
         bulk_calls: 0,
@@ -115,7 +149,7 @@ fn summarize(spans: &mut VecDeque<SpanData>, calls: NativeCalls) -> Result<Write
     let mut by_size: BTreeMap<usize, Vec<Duration>> = BTreeMap::new();
     let mut items = 0;
     let mut previous = None;
-    for _ in 0..(calls.write + calls.write_many) {
+    for _ in 0..(calls.0 + calls.1) {
         let span = spans
             .pop_front()
             .ok_or_else(|| invalid("missing native write span"))?;
@@ -158,10 +192,7 @@ fn summarize(spans: &mut VecDeque<SpanData>, calls: NativeCalls) -> Result<Write
         previous = Some((started, finished, span.end_time));
     }
 
-    if trace.point_calls != calls.write
-        || trace.bulk_calls != calls.write_many
-        || items != calls.write_items
-    {
+    if trace.point_calls != calls.0 || trace.bulk_calls != calls.1 || items != calls.2 {
         return Err(invalid("write spans disagree with native call counts"));
     }
     trace.dispatch_ms = Durations::summarize(dispatch);
