@@ -9,7 +9,7 @@ use crate::{
 use async_trait::async_trait;
 use std::sync::OnceLock;
 
-static TABLE: EntityTableSpec<EntityRef, SourceEntityState> = EntityTableSpec {
+static TABLE: EntityTableSpec<EntityRef, SourceEntityState, 3> = EntityTableSpec {
     name: "source_entities",
     key_columns: ["project_id", "entity_type", "entity_id"],
     revision_column: "revision",

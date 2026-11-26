@@ -671,6 +671,8 @@ async fn batched_view_store_preserves_sqlite_cas_across_both_lanes() {
         entity: ViewEntityRef {
             project_id: "test".into(),
             view_id: "products".into(),
+            instance_id: "main".into(),
+            incarnation: "c1".into(),
             entity_id: "one".into(),
         },
         generation: "view".into(),

@@ -109,6 +109,8 @@ fn view(id: String) -> ViewEntityState {
         entity: ViewEntityRef {
             project_id: "benchmark".into(),
             view_id: "products".into(),
+            instance_id: "main".into(),
+            incarnation: "incarnation-1".into(),
             entity_id: id,
         },
         generation: "initial".into(),

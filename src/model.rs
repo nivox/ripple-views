@@ -1,6 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Logical source time, expressed in a consistent caller-selected unit.
 pub type Timestamp = u64;
@@ -269,10 +270,10 @@ fn cmp_json_value(a: &serde_json::Value, b: &serde_json::Value) -> Ordering {
 
 /// Identifies an upstream entity by the composite key
 /// `(project_id, entity_type, entity_id)`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct EntityRef {
-    pub project_id: String,
-    pub entity_type: String,
+    pub project_id: Arc<str>,
+    pub entity_type: Arc<str>,
     pub entity_id: String,
 }
 
@@ -300,14 +301,20 @@ impl Bounds {
     }
 }
 
+/// Registered upstream source entity type.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct SourceEntityType {
+    pub id: Arc<str>,
+}
+
 /// Source dependency from an owner to related entities. Impact resolution runs
 /// from a changed related entity to affected owners.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRelationship {
     /// Identifies the resolver behavior; a behavior change requires a new ID.
-    pub id: String,
-    pub owner_type: String,
-    pub related_type: String,
+    pub id: Arc<str>,
+    pub owner_type: Arc<str>,
+    pub related_type: Arc<str>,
     /// Repeat this lookup on each returned entity as well as advancing the path.
     /// The resolver returns immediate targets; recursive relationships must have
     /// matching owner and related types. Applies to every view using this relationship.
@@ -319,9 +326,9 @@ impl SourceRelationship {
     fn validate_recursion(&self) -> Result<(), DependencyError> {
         if self.recursive && self.owner_type != self.related_type {
             return Err(DependencyError::RecursiveTypeMismatch {
-                relationship_id: self.id.clone(),
-                owner_type: self.owner_type.clone(),
-                related_type: self.related_type.clone(),
+                relationship_id: self.id.to_string(),
+                owner_type: self.owner_type.to_string(),
+                related_type: self.related_type.to_string(),
             });
         }
         Ok(())
@@ -332,29 +339,23 @@ impl SourceRelationship {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewDependency {
     /// Configuration-defined identity of this entire path, unique within a view.
-    pub id: String,
-    pub input_type: String,
+    pub id: Arc<str>,
+    pub input_type: Arc<str>,
     /// Relationship IDs from the contributing input toward the view root.
     /// Each relationship may appear at most once so its position is unambiguous.
-    pub path: Vec<String>,
-}
-
-fn default_view_version() -> u32 {
-    1
+    pub path: Vec<Arc<str>>,
 }
 
 /// Static view definition shared by projects. The root contributes implicitly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewDefinition {
     /// Identifies the view and its materializer behavior.
-    pub id: String,
+    pub id: Arc<str>,
     /// One output per root source entity, using that source entity's ID.
-    pub root_entity_type: String,
+    pub root_entity_type: Arc<str>,
     pub dependencies: Vec<ViewDependency>,
     pub stability_period: LogicalDuration,
     pub max_latency: LogicalDuration,
-    #[serde(default = "default_view_version")]
-    pub version: u32,
 }
 
 impl ViewDefinition {
@@ -370,7 +371,7 @@ impl ViewDefinition {
     pub fn dependency(&self, id: &str) -> Option<&ViewDependency> {
         self.dependencies
             .iter()
-            .find(|dependency| dependency.id == id)
+            .find(|dependency| dependency.id.as_ref() == id)
     }
 }
 
@@ -397,14 +398,14 @@ impl ViewDependency {
         let index = self
             .path
             .iter()
-            .position(|id| id == relationship_id)
+            .position(|id| id.as_ref() == relationship_id)
             .ok_or_else(|| DependencyError::RelationshipNotInPath {
-                dependency_id: self.id.clone(),
+                dependency_id: self.id.to_string(),
                 relationship_id: relationship_id.into(),
             })?;
         Ok(match self.path.get(index + 1) {
             Some(next) => ImpactProgress::Resolve {
-                relationship_id: next,
+                relationship_id: next.as_ref(),
             },
             None => ImpactProgress::Refresh,
         })
@@ -419,23 +420,60 @@ impl ViewDependency {
     ) -> Result<ImpactExpansion<'a>, DependencyError> {
         relationship.validate_recursion()?;
         Ok(ImpactExpansion {
-            repeat_relationship: relationship.recursive.then_some(relationship.id.as_str()),
+            repeat_relationship: relationship.recursive.then_some(relationship.id.as_ref()),
             next: self.advance(&relationship.id)?,
         })
     }
 }
 
+/// Lifecycle state of a single view instance within a project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ViewInstanceState {
+    Initializing { incarnation: Arc<str> },
+    Refreshing { incarnation: Arc<str> },
+    Active { incarnation: Arc<str> },
+    MigrationInitializing { current: Arc<str>, target: Arc<str> },
+    MigrationRefreshing { current: Arc<str>, target: Arc<str> },
+    MigrationReady { current: Arc<str>, target: Arc<str> },
+    Disabled,
+}
+
+impl ViewInstanceState {
+    /// Incarnation keys that should receive live change tracking and refresh demand.
+    pub fn tracked_incarnations(&self) -> Vec<&Arc<str>> {
+        match self {
+            Self::Initializing { .. } | Self::Disabled => Vec::new(),
+            Self::Refreshing { incarnation } | Self::Active { incarnation } => {
+                vec![incarnation]
+            }
+            Self::MigrationInitializing { current, .. } => vec![current],
+            Self::MigrationRefreshing { current, target }
+            | Self::MigrationReady { current, target } => vec![current, target],
+        }
+    }
+}
+
+/// Per-view instance configuration owned by a project.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectViewConfig {
+    #[serde(default)]
+    pub instances: BTreeMap<Arc<str>, ViewInstanceState>,
+}
+
 /// Project scope and the views relevant to incoming changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
-    pub id: String,
-    /// IDs of globally defined views enabled for this project.
-    pub views: BTreeSet<String>,
+    pub id: Arc<str>,
+    /// Per-view instance configurations enabled or tracked by this project.
+    pub views: BTreeMap<Arc<str>, ProjectViewConfig>,
 }
 
-/// Static relationships and views, plus project selections of those views.
+/// Static source types, relationships, and views, plus project selections of those views.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Configuration {
+    #[serde(default)]
+    pub source_types: Vec<SourceEntityType>,
     pub relationships: Vec<SourceRelationship>,
     pub views: Vec<ViewDefinition>,
     pub projects: Vec<Project>,
@@ -443,11 +481,11 @@ pub struct Configuration {
 
 /// Reference to a whole configured dependency path. Together with the enclosing
 /// relationship ID, identifies the current traversal position without copying a path.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ImpactContinuation {
-    pub view_id: String,
+    pub view_id: Arc<str>,
     /// `ViewDependency.id` within this view. It remains unchanged across hops.
-    pub view_dependency_id: String,
+    pub view_dependency_id: Arc<str>,
 }
 
 /// Pending shared lookup and retained coverage, keyed by relationship ID in `SourceEntityState`.
@@ -476,10 +514,9 @@ impl ImpactDemand {
     }
 }
 
-/// Proven freshness coverage for a view entity at a specific view version.
+/// Proven freshness coverage for a view entity, scoped by `ViewEntityRef`'s incarnation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewCoverage {
-    pub view_version: u32,
     pub covered_through: Timestamp,
 }
 
@@ -516,7 +553,7 @@ pub struct SourceEntityState {
     #[serde(default, skip_serializing_if = "Metadata::is_empty")]
     pub metadata: Metadata,
     /// Impact demand and retained coverage keyed by `SourceRelationship.id`.
-    pub impacts: BTreeMap<String, ImpactDemand>,
+    pub impacts: BTreeMap<Arc<str>, ImpactDemand>,
     /// Wall-clock time when all impact continuations became settled.
     /// Invariant: `Some(_)` iff `!self.has_pending()` (and `self.metadata.is_empty()`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -542,12 +579,13 @@ impl SourceEntityState {
     /// Returns `true` if pending demand was installed or widened.
     pub fn apply_demand(
         &mut self,
-        relationship_id: String,
+        relationship_id: impl Into<Arc<str>>,
         continuation: ImpactContinuation,
         mut bounds: Bounds,
         metadata: Metadata,
         limits: &MetadataLimits,
     ) -> bool {
+        let relationship_id: Arc<str> = relationship_id.into();
         if let Some(&covered_through) = self
             .impacts
             .get(&relationship_id)
@@ -637,8 +675,8 @@ impl SourceEntityState {
         settled_at: WallTime,
     ) {
         for (rel_id, impact) in &mut self.impacts {
-            impact.pending.retain(|c, _| keep(rel_id, c));
-            impact.covered.retain(|c, _| keep(rel_id, c));
+            impact.pending.retain(|c, _| keep(rel_id.as_ref(), c));
+            impact.covered.retain(|c, _| keep(rel_id.as_ref(), c));
         }
         self.impacts.retain(|_, impact| !impact.is_empty());
 
@@ -655,10 +693,12 @@ impl SourceEntityState {
 }
 
 /// Composite identity of a materialized record, separate from source identity.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ViewEntityRef {
-    pub project_id: String,
-    pub view_id: String,
+    pub project_id: Arc<str>,
+    pub view_id: Arc<str>,
+    pub instance_id: Arc<str>,
+    pub incarnation: Arc<str>,
     pub entity_id: String,
 }
 
@@ -726,21 +766,16 @@ impl ViewEntityState {
         }
     }
 
-    /// Merge incoming refresh demand for `view_version`, suppressing or clamping
-    /// against same-version `covered_through`. Returns `true` if pending demand
-    /// was installed or widened.
+    /// Merge incoming refresh demand, suppressing or clamping against retained
+    /// `covered_through`. Returns `true` if pending demand was installed or widened.
     pub fn apply_demand(
         &mut self,
         mut bounds: Bounds,
         metadata: Metadata,
-        view_version: u32,
         timing: &RefreshTiming,
         limits: &MetadataLimits,
     ) -> bool {
-        let existing_coverage = self.coverage();
-        if let Some(cov) = existing_coverage
-            && cov.view_version == view_version
-        {
+        if let Some(cov) = self.coverage() {
             if cov.covered_through > bounds.latest {
                 return false;
             }
@@ -748,20 +783,14 @@ impl ViewEntityState {
         }
 
         match &mut self.status {
-            ViewStatus::Pending { demand, coverage } => {
+            ViewStatus::Pending { demand, .. } => {
                 demand.bounds = demand.bounds.merge(bounds);
                 demand.eligible_at = timing.eligible_at(demand.bounds);
                 demand.metadata.merge(metadata, limits);
                 demand.metadata.prune_before(demand.bounds.earliest);
-                if let Some(cov) = coverage
-                    && cov.view_version != view_version
-                    && view_version > cov.view_version
-                {
-                    *coverage = None;
-                }
             }
             ViewStatus::Settled { coverage, .. } => {
-                let next_coverage = (coverage.view_version == view_version).then_some(*coverage);
+                let next_coverage = Some(*coverage);
                 let mut new_metadata = Metadata::new();
                 new_metadata.merge(metadata, limits);
                 new_metadata.prune_before(bounds.earliest);
@@ -774,26 +803,19 @@ impl ViewEntityState {
         true
     }
 
-    /// Record proven `covered_through` for `view_version`, settling `Pending` demand
-    /// when `covered_through > demand.bounds.latest` or narrowing `demand.bounds.earliest`.
-    /// Rejects stale results from an older `view_version`.
+    /// Record proven `covered_through`, settling `Pending` demand when
+    /// `covered_through > demand.bounds.latest` or narrowing `demand.bounds.earliest`.
     pub fn apply_refresh_coverage(
         &mut self,
-        view_version: u32,
         covered_through: Timestamp,
         timing: &RefreshTiming,
         settled_at: WallTime,
     ) -> bool {
         let next_coverage = match self.coverage() {
-            Some(existing) if existing.view_version > view_version => return false,
-            Some(existing) if existing.view_version == view_version => ViewCoverage {
-                view_version,
+            Some(existing) => ViewCoverage {
                 covered_through: existing.covered_through.max(covered_through),
             },
-            _ => ViewCoverage {
-                view_version,
-                covered_through,
-            },
+            None => ViewCoverage { covered_through },
         };
 
         match &mut self.status {
@@ -929,12 +951,15 @@ pub enum DependencyError {
 /// let dependencies = ViewDependencyBuilder::new("Product", &relationships)?
 ///     .depends_on("Price", "product-prices", vec!["variant-prices", "product-variants"])?
 ///     .build();
-/// assert_eq!(dependencies[0].id, "product-prices");
-/// assert_eq!(dependencies[0].path, ["variant-prices", "product-variants"]);
+/// assert_eq!(dependencies[0].id.as_ref(), "product-prices");
+/// assert_eq!(
+///     dependencies[0].path.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+///     ["variant-prices", "product-variants"]
+/// );
 /// # Ok::<(), ripple_views::model::DependencyError>(())
 /// ```
 pub struct ViewDependencyBuilder<'a> {
-    root_entity_type: String,
+    root_entity_type: Arc<str>,
     relationships: BTreeMap<&'a str, &'a SourceRelationship>,
     dependencies: Vec<ViewDependency>,
 }
@@ -943,18 +968,18 @@ impl<'a> ViewDependencyBuilder<'a> {
     /// Relationship IDs must be unique and recursive relationships must connect
     /// the same source type so repetition remains type-correct.
     pub fn new(
-        root_entity_type: impl Into<String>,
+        root_entity_type: impl Into<Arc<str>>,
         relationships: &'a [SourceRelationship],
     ) -> Result<Self, DependencyError> {
         let mut registry = BTreeMap::new();
         for relationship in relationships {
             relationship.validate_recursion()?;
             if registry
-                .insert(relationship.id.as_str(), relationship)
+                .insert(relationship.id.as_ref(), relationship)
                 .is_some()
             {
                 return Err(DependencyError::DuplicateRelationship(
-                    relationship.id.clone(),
+                    relationship.id.to_string(),
                 ));
             }
         }
@@ -969,55 +994,57 @@ impl<'a> ViewDependencyBuilder<'a> {
     /// The supplied input type and final root are checked before adding a path.
     pub fn depends_on<I, S>(
         mut self,
-        input_type: impl Into<String>,
-        dependency_id: impl Into<String>,
+        input_type: impl Into<Arc<str>>,
+        dependency_id: impl Into<Arc<str>>,
         path: I,
     ) -> Result<Self, DependencyError>
     where
         I: IntoIterator<Item = S>,
-        S: Into<String>,
+        S: Into<Arc<str>>,
     {
-        let input_type = input_type.into();
-        let dependency_id = dependency_id.into();
+        let input_type: Arc<str> = input_type.into();
+        let dependency_id: Arc<str> = dependency_id.into();
         if self
             .dependencies
             .iter()
             .any(|dependency| dependency.id == dependency_id)
         {
-            return Err(DependencyError::DuplicateDependency(dependency_id));
+            return Err(DependencyError::DuplicateDependency(
+                dependency_id.to_string(),
+            ));
         }
         let mut current_type = input_type.clone();
-        let path: Vec<String> = path.into_iter().map(Into::into).collect();
+        let path: Vec<Arc<str>> = path.into_iter().map(Into::into).collect();
         if path.is_empty() {
             return Err(DependencyError::EmptyPath {
-                input_type: current_type,
+                input_type: current_type.to_string(),
             });
         }
         let mut seen = BTreeSet::new();
         for id in &path {
             if !seen.insert(id) {
                 return Err(DependencyError::RepeatedPathRelationship {
-                    dependency_id,
-                    relationship_id: id.clone(),
+                    dependency_id: dependency_id.to_string(),
+                    relationship_id: id.to_string(),
                 });
             }
             let relationship = self
                 .relationships
-                .get(id.as_str())
-                .ok_or_else(|| DependencyError::UnknownRelationship(id.clone()))?;
+                .get(id.as_ref())
+                .ok_or_else(|| DependencyError::UnknownRelationship(id.to_string()))?;
             if relationship.related_type != current_type {
                 return Err(DependencyError::InputMismatch {
-                    relationship_id: id.clone(),
-                    expected: current_type,
-                    actual: relationship.related_type.clone(),
+                    relationship_id: id.to_string(),
+                    expected: current_type.to_string(),
+                    actual: relationship.related_type.to_string(),
                 });
             }
             current_type = relationship.owner_type.clone();
         }
         if current_type != self.root_entity_type {
             return Err(DependencyError::RootMismatch {
-                expected: self.root_entity_type.clone(),
-                actual: current_type,
+                expected: self.root_entity_type.to_string(),
+                actual: current_type.to_string(),
             });
         }
         self.dependencies.push(ViewDependency {

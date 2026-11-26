@@ -13,7 +13,7 @@ use crate::{
         WriteOutcome,
     },
 };
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params, params_from_iter};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params_from_iter, types::ValueRef};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeSet,
@@ -214,9 +214,9 @@ impl SqliteEntityStore {
         SqliteViewStoreBuilder { db: self.clone() }
     }
 
-    async fn initialize<K: 'static, E: 'static>(
+    async fn initialize<K: 'static, E: 'static, const N: usize>(
         &self,
-        table: &'static EntityTableSpec<K, E>,
+        table: &'static EntityTableSpec<K, E, N>,
     ) -> Result<(), StoreError> {
         run(&self.writer, move |conn| {
             let tx = conn
@@ -229,9 +229,9 @@ impl SqliteEntityStore {
         .map_err(StoreError::new)?
     }
 
-    async fn read<K, E>(
+    async fn read<K, E, const N: usize>(
         &self,
-        table: &'static EntityTableSpec<K, E>,
+        table: &'static EntityTableSpec<K, E, N>,
         key: &K,
     ) -> Result<Option<Versioned<E>>, StoreError>
     where
@@ -246,7 +246,7 @@ impl SqliteEntityStore {
                     .prepare_cached(&table.sql().point_read)
                     .map_err(StoreError::new)?;
                 let mut rows = stmt
-                    .query((table.key_parts)(&key))
+                    .query(params_from_iter((table.key_parts)(&key)))
                     .map_err(StoreError::new)?;
                 match rows.next().map_err(StoreError::new)? {
                     Some(row) => {
@@ -263,9 +263,9 @@ impl SqliteEntityStore {
         raw.map(decode_raw_record).transpose()
     }
 
-    async fn read_many<K, E>(
+    async fn read_many<K, E, const N: usize>(
         &self,
-        table: &'static EntityTableSpec<K, E>,
+        table: &'static EntityTableSpec<K, E, N>,
         keys: &[K],
     ) -> Result<ReadManyOutcome<K, E>, StoreError>
     where
@@ -302,9 +302,9 @@ impl SqliteEntityStore {
         Ok(decoded)
     }
 
-    async fn write<K, E>(
+    async fn write<K, E, const N: usize>(
         &self,
-        table: &'static EntityTableSpec<K, E>,
+        table: &'static EntityTableSpec<K, E, N>,
         request: &ConditionalWrite<K, E>,
     ) -> Result<WriteOutcome, StoreError>
     where
@@ -320,9 +320,9 @@ impl SqliteEntityStore {
             .map_err(StoreError::new)?
     }
 
-    async fn write_many<K, E>(
+    async fn write_many<K, E, const N: usize>(
         &self,
-        table: &'static EntityTableSpec<K, E>,
+        table: &'static EntityTableSpec<K, E, N>,
         requests: &[ConditionalWrite<K, E>],
     ) -> Result<BulkWriteOutcome<K>, StoreError>
     where
@@ -377,9 +377,9 @@ async fn run<T: Send + 'static>(
     .await
 }
 
-fn read_many_chunks<K, E>(
+fn read_many_chunks<K, E, const N: usize>(
     conn: &Connection,
-    table: &EntityTableSpec<K, E>,
+    table: &EntityTableSpec<K, E, N>,
     keys: &mut [Option<K>],
     results: &mut Vec<(K, Option<RawRecord>)>,
 ) -> Result<(), StoreError> {
@@ -389,7 +389,7 @@ fn read_many_chunks<K, E>(
         let mut stmt = conn
             .prepare_cached(&table.sql().padded_bulk_reads[shape_idx])
             .map_err(StoreError::new)?;
-        let pad_params = (padded - chunk.len()) * 3;
+        let pad_params = (padded - chunk.len()) * N;
         let params = chunk
             .iter()
             .flat_map(|key| {
@@ -445,22 +445,22 @@ struct TableSql {
     padded_bulk_reads: [String; PADDED_READ_SHAPES],
 }
 
-struct EntityTableSpec<K, E> {
+struct EntityTableSpec<K, E, const N: usize> {
     name: &'static str,
-    key_columns: [&'static str; 3],
+    key_columns: [&'static str; N],
     revision_column: &'static str,
     payload_column: &'static str,
     pending_since_column: &'static str,
     eligible_at_column: Option<&'static str>,
     init_sql: &'static str,
-    key_parts: fn(&K) -> [&str; 3],
+    key_parts: fn(&K) -> [&str; N],
     state_key: fn(&E) -> &K,
     pending_since: fn(&E) -> Option<Timestamp>,
     eligible_at: Option<fn(&E) -> Option<Timestamp>>,
     sql: OnceLock<TableSql>,
 }
 
-impl<K, E> EntityTableSpec<K, E> {
+impl<K, E, const N: usize> EntityTableSpec<K, E, N> {
     fn request_key<'a>(&self, request: &'a ConditionalWrite<K, E>) -> &'a K {
         match request {
             ConditionalWrite::Put { state, .. } => (self.state_key)(state),
@@ -469,8 +469,11 @@ impl<K, E> EntityTableSpec<K, E> {
     }
 
     fn key_predicate(&self) -> String {
-        let [key0, key1, key2] = self.key_columns;
-        format!("{key0} = ? AND {key1} = ? AND {key2} = ?")
+        self.key_columns
+            .iter()
+            .map(|col| format!("{col} = ?"))
+            .collect::<Vec<_>>()
+            .join(" AND ")
     }
 
     fn sql(&self) -> &TableSql {
@@ -483,26 +486,32 @@ impl<K, E> EntityTableSpec<K, E> {
             let pending_since = self.pending_since_column;
 
             let (insert, update) = match self.eligible_at_column {
-                Some(eligible_at) => (
-                    format!(
-                        "INSERT INTO {name} ({columns}, {revision}, {payload}, {pending_since}, {eligible_at})
-                         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT ({columns}) DO NOTHING"
-                    ),
-                    format!(
-                        "UPDATE {name} SET {revision} = ?, {payload} = ?, {pending_since} = ?, {eligible_at} = ?
-                         WHERE {predicate} AND {revision} = ?"
-                    ),
-                ),
-                None => (
-                    format!(
-                        "INSERT INTO {name} ({columns}, {revision}, {payload}, {pending_since})
-                         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT ({columns}) DO NOTHING"
-                    ),
-                    format!(
-                        "UPDATE {name} SET {revision} = ?, {payload} = ?, {pending_since} = ?
-                         WHERE {predicate} AND {revision} = ?"
-                    ),
-                ),
+                Some(eligible_at) => {
+                    let placeholders = vec!["?"; N + 4].join(", ");
+                    (
+                        format!(
+                            "INSERT INTO {name} ({columns}, {revision}, {payload}, {pending_since}, {eligible_at})
+                             VALUES ({placeholders}) ON CONFLICT ({columns}) DO NOTHING"
+                        ),
+                        format!(
+                            "UPDATE {name} SET {revision} = ?, {payload} = ?, {pending_since} = ?, {eligible_at} = ?
+                             WHERE {predicate} AND {revision} = ?"
+                        ),
+                    )
+                }
+                None => {
+                    let placeholders = vec!["?"; N + 3].join(", ");
+                    (
+                        format!(
+                            "INSERT INTO {name} ({columns}, {revision}, {payload}, {pending_since})
+                             VALUES ({placeholders}) ON CONFLICT ({columns}) DO NOTHING"
+                        ),
+                        format!(
+                            "UPDATE {name} SET {revision} = ?, {payload} = ?, {pending_since} = ?
+                             WHERE {predicate} AND {revision} = ?"
+                        ),
+                    )
+                }
             };
 
             let padded_bulk_reads = std::array::from_fn(|idx| {
@@ -523,16 +532,27 @@ impl<K, E> EntityTableSpec<K, E> {
     }
 
     fn padded_bulk_read_sql(&self, count: usize) -> String {
+        let qmarks = vec!["?"; N].join(", ");
         let values = (0..count)
-            .map(|slot| format!("({slot}, ?, ?, ?)"))
+            .map(|slot| format!("({slot}, {qmarks})"))
             .collect::<Vec<_>>()
             .join(", ");
-        let [key0, key1, key2] = self.key_columns;
+        let req_cols = (0..N)
+            .map(|i| format!("k{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let join_cond = self
+            .key_columns
+            .iter()
+            .enumerate()
+            .map(|(i, col)| format!("e.{col} = r.k{i}"))
+            .collect::<Vec<_>>()
+            .join(" AND ");
         format!(
-            "WITH requested(slot, k0, k1, k2) AS (VALUES {values})
+            "WITH requested(slot, {req_cols}) AS (VALUES {values})
              SELECT r.slot, e.{revision}, e.{payload}
              FROM requested AS r LEFT JOIN {name} AS e
-               ON e.{key0} = r.k0 AND e.{key1} = r.k1 AND e.{key2} = r.k2
+               ON {join_cond}
              WHERE r.k0 IS NOT NULL",
             revision = self.revision_column,
             payload = self.payload_column,
@@ -566,8 +586,8 @@ enum PreparedWriteKind {
     Conflict,
 }
 
-fn prepare_write<K: Clone, E: Serialize>(
-    table: &EntityTableSpec<K, E>,
+fn prepare_write<K: Clone, E: Serialize, const N: usize>(
+    table: &EntityTableSpec<K, E, N>,
     request: &ConditionalWrite<K, E>,
 ) -> Result<PreparedWrite<K>, StoreError> {
     let key = table.request_key(request).clone();
@@ -603,12 +623,12 @@ fn prepare_write<K: Clone, E: Serialize>(
 }
 
 impl<K> PreparedWrite<K> {
-    fn execute<E>(
+    fn execute<E, const N: usize>(
         &self,
         conn: &Connection,
-        table: &EntityTableSpec<K, E>,
+        table: &EntityTableSpec<K, E, N>,
     ) -> Result<WriteOutcome, StoreError> {
-        let [key0, key1, key2] = (table.key_parts)(&self.key);
+        let key_parts = (table.key_parts)(&self.key);
         let sql = table.sql();
         let has_eligible_at = table.eligible_at_column.is_some();
         let changed = match &self.kind {
@@ -618,26 +638,17 @@ impl<K> PreparedWrite<K> {
                 pending_since,
                 eligible_at,
             } => conn.prepare_cached(&sql.insert).and_then(|mut stmt| {
+                let mut params: Vec<SqlValue<'_>> = key_parts
+                    .iter()
+                    .map(|s| SqlValue(ValueRef::from(*s)))
+                    .collect();
+                params.push(SqlValue(ValueRef::from(&revision[..])));
+                params.push(SqlValue(ValueRef::from(payload.as_str())));
+                params.push(SqlValue(opt_i64_value(*pending_since)));
                 if has_eligible_at {
-                    stmt.execute(params![
-                        key0,
-                        key1,
-                        key2,
-                        &revision[..],
-                        payload,
-                        pending_since,
-                        eligible_at
-                    ])
-                } else {
-                    stmt.execute(params![
-                        key0,
-                        key1,
-                        key2,
-                        &revision[..],
-                        payload,
-                        pending_since
-                    ])
+                    params.push(SqlValue(opt_i64_value(*eligible_at)));
                 }
+                stmt.execute(params_from_iter(params))
             }),
             PreparedWriteKind::Update {
                 expected,
@@ -646,32 +657,27 @@ impl<K> PreparedWrite<K> {
                 pending_since,
                 eligible_at,
             } => conn.prepare_cached(&sql.update).and_then(|mut stmt| {
+                let mut params = Vec::with_capacity(N + 5);
+                params.push(SqlValue(ValueRef::from(&revision[..])));
+                params.push(SqlValue(ValueRef::from(payload.as_str())));
+                params.push(SqlValue(opt_i64_value(*pending_since)));
                 if has_eligible_at {
-                    stmt.execute(params![
-                        &revision[..],
-                        payload,
-                        pending_since,
-                        eligible_at,
-                        key0,
-                        key1,
-                        key2,
-                        expected.as_bytes(),
-                    ])
-                } else {
-                    stmt.execute(params![
-                        &revision[..],
-                        payload,
-                        pending_since,
-                        key0,
-                        key1,
-                        key2,
-                        expected.as_bytes(),
-                    ])
+                    params.push(SqlValue(opt_i64_value(*eligible_at)));
                 }
+                params.extend(key_parts.iter().map(|s| SqlValue(ValueRef::from(*s))));
+                params.push(SqlValue(ValueRef::from(expected.as_bytes())));
+                stmt.execute(params_from_iter(params))
             }),
-            PreparedWriteKind::Delete { expected } => conn
-                .prepare_cached(&sql.delete)
-                .and_then(|mut stmt| stmt.execute(params![key0, key1, key2, expected.as_bytes()])),
+            PreparedWriteKind::Delete { expected } => {
+                conn.prepare_cached(&sql.delete).and_then(|mut stmt| {
+                    let mut params: Vec<SqlValue<'_>> = key_parts
+                        .iter()
+                        .map(|s| SqlValue(ValueRef::from(*s)))
+                        .collect();
+                    params.push(SqlValue(ValueRef::from(expected.as_bytes())));
+                    stmt.execute(params_from_iter(params))
+                })
+            }
             PreparedWriteKind::Conflict => return Ok(WriteOutcome::Conflict),
         }
         .map_err(StoreError::new)?;
@@ -680,6 +686,21 @@ impl<K> PreparedWrite<K> {
         } else {
             WriteOutcome::Success
         })
+    }
+}
+
+struct SqlValue<'a>(ValueRef<'a>);
+
+impl rusqlite::ToSql for SqlValue<'_> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::Borrowed(self.0))
+    }
+}
+
+fn opt_i64_value(value: Option<i64>) -> ValueRef<'static> {
+    match value {
+        Some(v) => ValueRef::Integer(v),
+        None => ValueRef::Null,
     }
 }
 
@@ -706,9 +727,9 @@ fn record_unresolved<K>(
     );
 }
 
-fn write_batch<K: Clone, E>(
+fn write_batch<K: Clone, E, const N: usize>(
     conn: &mut Connection,
-    table: &EntityTableSpec<K, E>,
+    table: &EntityTableSpec<K, E, N>,
     prepared: Vec<PreparedWrite<K>>,
 ) -> Result<BulkWriteOutcome<K>, StoreError> {
     let tx = conn

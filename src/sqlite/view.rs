@@ -9,9 +9,15 @@ use crate::{
 use async_trait::async_trait;
 use std::sync::OnceLock;
 
-static TABLE: EntityTableSpec<ViewEntityRef, ViewEntityState> = EntityTableSpec {
+static TABLE: EntityTableSpec<ViewEntityRef, ViewEntityState, 5> = EntityTableSpec {
     name: "view_entities",
-    key_columns: ["project_id", "view_id", "entity_id"],
+    key_columns: [
+        "project_id",
+        "view_id",
+        "instance_id",
+        "incarnation",
+        "entity_id",
+    ],
     revision_column: "revision",
     payload_column: "payload",
     pending_since_column: "pending_since",
@@ -20,21 +26,31 @@ static TABLE: EntityTableSpec<ViewEntityRef, ViewEntityState> = EntityTableSpec 
         CREATE TABLE IF NOT EXISTS view_entities (
             project_id TEXT NOT NULL,
             view_id TEXT NOT NULL,
+            instance_id TEXT NOT NULL,
+            incarnation TEXT NOT NULL,
             entity_id TEXT NOT NULL,
             revision BLOB NOT NULL,
             payload TEXT NOT NULL,
             pending_since INTEGER,
             eligible_at INTEGER,
-            PRIMARY KEY (project_id, view_id, entity_id)
+            PRIMARY KEY (project_id, view_id, instance_id, incarnation, entity_id)
         );
         CREATE INDEX IF NOT EXISTS view_entities_by_eligibility
-        ON view_entities (eligible_at, pending_since, project_id, view_id, entity_id)
+        ON view_entities (eligible_at, pending_since, project_id, view_id, instance_id, incarnation, entity_id)
         WHERE eligible_at IS NOT NULL;
         CREATE INDEX IF NOT EXISTS view_entities_by_project_eligibility
-        ON view_entities (project_id, eligible_at, pending_since, view_id, entity_id)
+        ON view_entities (project_id, eligible_at, pending_since, view_id, instance_id, incarnation, entity_id)
         WHERE eligible_at IS NOT NULL;
     ",
-    key_parts: |key| [&key.project_id, &key.view_id, &key.entity_id],
+    key_parts: |key| {
+        [
+            &key.project_id,
+            &key.view_id,
+            &key.instance_id,
+            &key.incarnation,
+            &key.entity_id,
+        ]
+    },
     state_key: |state| &state.entity,
     pending_since: |state| state.pending_since(),
     eligible_at: Some(|state| state.eligible_at()),

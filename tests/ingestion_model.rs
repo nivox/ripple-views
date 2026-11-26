@@ -85,6 +85,8 @@ fn source_and_view_keys_include_their_complete_identity() {
     let view = ViewEntityRef {
         project_id: "shop".into(),
         view_id: "products-price".into(),
+        instance_id: "main".into(),
+        incarnation: "cluster-a".into(),
         entity_id: "p1".into(),
     };
     let mut keys = BTreeSet::from([view.clone()]);
@@ -121,7 +123,7 @@ fn builder_preserves_explicit_ids_and_overlapping_paths() {
         .build();
     assert_eq!(
         tree.iter()
-            .map(|dependency| dependency.id.as_str())
+            .map(|dependency| dependency.id.as_ref())
             .collect::<Vec<_>>(),
         ["fulfillment", "prices", "selling", "variants"]
     );
@@ -251,7 +253,6 @@ fn path_lookup_and_advancement_reject_unrelated_relationships() {
             .build(),
         stability_period: 2,
         max_latency: 30,
-        version: 1,
     };
     assert!(view.dependency("unknown").is_none());
     let path = view.dependency("prices").unwrap();
@@ -283,6 +284,7 @@ fn global_definitions_round_trip_with_project_selections() {
         .unwrap()
         .build();
     let configuration = Configuration {
+        source_types: vec![],
         relationships,
         views: vec![ViewDefinition {
             id: "products-price".into(),
@@ -290,13 +292,22 @@ fn global_definitions_round_trip_with_project_selections() {
             dependencies,
             stability_period: 2,
             max_latency: 30,
-            version: 1,
         }],
         projects: ["shop-a", "shop-b"]
             .into_iter()
             .map(|id| Project {
                 id: id.into(),
-                views: BTreeSet::from(["products-price".into()]),
+                views: BTreeMap::from([(
+                    "products-price".into(),
+                    ProjectViewConfig {
+                        instances: BTreeMap::from([(
+                            "main".into(),
+                            ViewInstanceState::Active {
+                                incarnation: "cluster-a".into(),
+                            },
+                        )]),
+                    },
+                )]),
             })
             .collect(),
     };
@@ -310,6 +321,7 @@ fn shared_price_variant_product_snapshots_preserve_scope_and_independent_bounds(
     // Model snapshots, not an ingestion executor.
     let relationships = relationships();
     let configuration = Configuration {
+        source_types: vec![],
         views: ["products-everything", "products-price"]
             .into_iter()
             .map(|id| ViewDefinition {
@@ -322,7 +334,6 @@ fn shared_price_variant_product_snapshots_preserve_scope_and_independent_bounds(
                     .build(),
                 stability_period: 2,
                 max_latency: 30,
-                version: 1,
             })
             .collect(),
         relationships,
@@ -418,6 +429,8 @@ fn shared_price_variant_product_snapshots_preserve_scope_and_independent_bounds(
                 entity: ViewEntityRef {
                     project_id: "shop".into(),
                     view_id: route.view_id.clone(),
+                    instance_id: "main".into(),
+                    incarnation: "cluster-a".into(),
                     entity_id: "product42".into(),
                 },
                 generation: format!("{}-generation-1", route.view_id),
@@ -436,7 +449,7 @@ fn shared_price_variant_product_snapshots_preserve_scope_and_independent_bounds(
         })
         .collect();
     assert_eq!(views.len(), 2);
-    assert_eq!(views[0].entity.view_id, "products-everything");
+    assert_eq!(views[0].entity.view_id.as_ref(), "products-everything");
     assert_eq!(
         views[0].pending_demand().unwrap().bounds,
         Bounds {
@@ -444,10 +457,10 @@ fn shared_price_variant_product_snapshots_preserve_scope_and_independent_bounds(
             latest: 12
         }
     );
-    assert_eq!(views[1].entity.view_id, "products-price");
+    assert_eq!(views[1].entity.view_id.as_ref(), "products-price");
     assert_eq!(views[1].pending_demand().unwrap().bounds, Bounds::at(10));
     for view in views {
-        assert_ne!(view.entity.view_id, "products-store");
+        assert_ne!(view.entity.view_id.as_ref(), "products-store");
         let decoded: ViewEntityState =
             serde_json::from_slice(&serde_json::to_vec(&view).unwrap()).unwrap();
         assert_eq!(decoded, view);
@@ -497,7 +510,6 @@ fn one_view_can_keep_distinct_continuation_paths_with_independent_bounds() {
             .build(),
         stability_period: 2,
         max_latency: 30,
-        version: 1,
     };
     let mut demand = ImpactDemand::default();
     for (dependency_id, time) in [("selling-address", 10), ("fulfillment-address", 20)] {
@@ -520,7 +532,7 @@ fn one_view_can_keep_distinct_continuation_paths_with_independent_bounds() {
     assert_eq!(state.impacts.len(), 1);
     for route in state.impacts["store-address"].pending.keys() {
         let dependency = view.dependency(&route.view_dependency_id).unwrap();
-        let expected = match route.view_dependency_id.as_str() {
+        let expected = match route.view_dependency_id.as_ref() {
             "selling-address" => "product-selling-store",
             "fulfillment-address" => "product-fulfillment-store",
             _ => unreachable!(),
@@ -602,7 +614,7 @@ fn recursive_relationship_repeats_and_advances_shared_continuations() {
     let mut refreshes = Vec::new();
     // Model snapshot after the shared lookup returns child B; no runtime executor.
     for (continuation, bounds) in &demand.pending {
-        let path = if continuation.view_id == "products" {
+        let path = if continuation.view_id.as_ref() == "products" {
             &products[0]
         } else {
             &categories[0]
@@ -628,6 +640,8 @@ fn recursive_relationship_repeats_and_advances_shared_continuations() {
                 entity: ViewEntityRef {
                     project_id: "shop".into(),
                     view_id: continuation.view_id.clone(),
+                    instance_id: "main".into(),
+                    incarnation: "cluster-a".into(),
                     entity_id: "B".into(),
                 },
                 generation: "category-view-B-g1".into(),
@@ -653,7 +667,7 @@ fn recursive_relationship_repeats_and_advances_shared_continuations() {
         Some(&Bounds::at(10))
     );
     assert_eq!(refreshes.len(), 1);
-    assert_eq!(refreshes[0].entity.view_id, "categories");
+    assert_eq!(refreshes[0].entity.view_id.as_ref(), "categories");
     assert_eq!(refreshes[0].entity.entity_id, "B");
     assert_eq!(
         refreshes[0].pending_demand().unwrap().bounds,
@@ -822,6 +836,8 @@ fn view_entity_state_exclusive_coverage_diamond_suppression_and_version_fencing(
         entity: ViewEntityRef {
             project_id: "shop".into(),
             view_id: "products".into(),
+            instance_id: "main".into(),
+            incarnation: "cluster-a".into(),
             entity_id: "p1".into(),
         },
         generation: "g1".into(),
@@ -833,13 +849,13 @@ fn view_entity_state_exclusive_coverage_diamond_suppression_and_version_fencing(
     assert_eq!(view.eligible_at(), Some(12));
 
     // Exclusive boundary: covered_through == 10 does NOT clear [10, 10]
-    assert!(view.apply_refresh_coverage(1, 10, &timing, WallTime(100)));
+    assert!(view.apply_refresh_coverage(10, &timing, WallTime(100)));
     assert!(view.has_pending());
     assert_eq!(view.pending_since(), Some(10));
     assert_eq!(view.eligible_at(), Some(12));
 
     // covered_through == 11 clears [10, 10] and transitions to Settled
-    assert!(view.apply_refresh_coverage(1, 11, &timing, WallTime(101)));
+    assert!(view.apply_refresh_coverage(11, &timing, WallTime(101)));
     assert!(!view.has_pending());
     assert_eq!(view.pending_since(), None);
     assert_eq!(view.eligible_at(), None);
@@ -847,28 +863,27 @@ fn view_entity_state_exclusive_coverage_diamond_suppression_and_version_fencing(
     assert_eq!(
         view.coverage(),
         Some(ViewCoverage {
-            view_version: 1,
             covered_through: 11
         })
     );
 
     // Diamond / late pre-deletion event at T = 10 is suppressed
-    assert!(!view.apply_demand(Bounds::at(10), Metadata::new(), 1, &timing, &limits));
+    assert!(!view.apply_demand(Bounds::at(10), Metadata::new(), &timing, &limits));
     assert!(!view.has_pending());
 
     // Newer / recreated entity event at T = 15 re-activates Pending
-    assert!(view.apply_demand(Bounds::at(15), Metadata::new(), 1, &timing, &limits));
+    assert!(view.apply_demand(Bounds::at(15), Metadata::new(), &timing, &limits));
     assert!(view.has_pending());
     assert_eq!(view.pending_since(), Some(15));
     assert_eq!(view.eligible_at(), Some(17));
 
     // Burst to T = 26 hits max_latency cap: min(26 + 2, 15 + 10) = 25
-    assert!(view.apply_demand(Bounds::at(26), Metadata::new(), 1, &timing, &limits));
+    assert!(view.apply_demand(Bounds::at(26), Metadata::new(), &timing, &limits));
     assert_eq!(view.eligible_at(), Some(25));
 
     // Partial coverage: [15, 26] with covered_through = 17 narrows earliest to 17,
     // advancing eligible_at to min(26 + 2, 17 + 10) = 27
-    assert!(view.apply_refresh_coverage(1, 17, &timing, WallTime(102)));
+    assert!(view.apply_refresh_coverage(17, &timing, WallTime(102)));
     assert_eq!(
         view.pending_demand().unwrap().bounds,
         Bounds {
@@ -877,18 +892,6 @@ fn view_entity_state_exclusive_coverage_diamond_suppression_and_version_fencing(
         }
     );
     assert_eq!(view.eligible_at(), Some(27));
-
-    // Stale lower-version worker completion is rejected
-    assert!(!view.apply_refresh_coverage(0, 100, &timing, WallTime(103)));
-    assert_eq!(view.pending_since(), Some(17));
-
-    // View version bump invalidates v1 coverage and allows [10, 10] to schedule
-    assert!(view.apply_refresh_coverage(1, 27, &timing, WallTime(104)));
-    assert!(!view.has_pending());
-    assert!(view.apply_demand(Bounds::at(10), Metadata::new(), 2, &timing, &limits));
-    assert!(view.has_pending());
-    assert_eq!(view.coverage(), None);
-    assert_eq!(view.eligible_at(), Some(12));
 
     // Saturating arithmetic near u64::MAX
     assert_eq!(timing.eligible_at(Bounds::at(u64::MAX - 1)), u64::MAX);
@@ -912,7 +915,7 @@ fn source_entity_state_recursive_cycle_termination_and_continuation_pruning() {
 
     // Change at T = 10 arrives on A
     assert!(cat_a.apply_demand(
-        "category-children".into(),
+        "category-children",
         cont.clone(),
         Bounds::at(10),
         Metadata::from_change(10, ChangeMetadata::from([("k".into(), json!(1))])),
@@ -934,7 +937,7 @@ fn source_entity_state_recursive_cycle_termination_and_continuation_pruning() {
 
     // Cyclic return hop A -> B -> A (or A -> B -> C -> A) with [10, 10] is suppressed
     assert!(!cat_a.apply_demand(
-        "category-children".into(),
+        "category-children",
         cont.clone(),
         Bounds::at(10),
         Metadata::new(),
@@ -944,7 +947,7 @@ fn source_entity_state_recursive_cycle_termination_and_continuation_pruning() {
 
     // Newer change at T = 15 propagates once
     assert!(cat_a.apply_demand(
-        "category-children".into(),
+        "category-children",
         cont.clone(),
         Bounds::at(15),
         Metadata::new(),

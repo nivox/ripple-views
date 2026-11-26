@@ -50,6 +50,8 @@ fn view_with_timing(id: &str, bounds: Bounds, timing: &RefreshTiming) -> ViewEnt
         entity: ViewEntityRef {
             project_id: "shop".into(),
             view_id: "Product".into(),
+            instance_id: "main".into(),
+            incarnation: "cluster-a".into(),
             entity_id: id.into(),
         },
         generation: "view-generation".into(),
@@ -353,7 +355,7 @@ async fn pending_age_indexes_track_conditional_updates_and_unsigned_times() {
     let mut stmt = conn
         .prepare(
             "SELECT entity_id FROM view_entities INDEXED BY view_entities_by_project_eligibility
-         WHERE project_id = 'shop' AND eligible_at IS NOT NULL ORDER BY eligible_at, pending_since, view_id, entity_id",
+         WHERE project_id = 'shop' AND eligible_at IS NOT NULL ORDER BY eligible_at, pending_since, view_id, instance_id, incarnation, entity_id",
         )
         .unwrap();
     let ordered = stmt
@@ -480,12 +482,13 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
         entity: ViewEntityRef {
             project_id: "shop".into(),
             view_id: "Product".into(),
+            instance_id: "main".into(),
+            incarnation: "cluster-a".into(),
             entity_id: "settled".into(),
         },
         generation: "vg1".into(),
         status: ViewStatus::Settled {
             coverage: ViewCoverage {
-                view_version: 1,
                 covered_through: 11,
             },
             settled_at: WallTime(100),
@@ -518,7 +521,6 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
     assert!(updated_view.apply_demand(
         Bounds::at(15),
         Metadata::new(),
-        1,
         &RefreshTiming {
             stability_period: 0,
             max_latency: 0,
@@ -580,7 +582,7 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
     // Adding a pending continuation alongside a covered one indexes the pending earliest
     let rev = sources.read(&src.entity).await.unwrap().unwrap().revision;
     assert!(src.apply_demand(
-        "rel".into(),
+        "rel",
         c2,
         Bounds::at(25),
         Metadata::new(),
