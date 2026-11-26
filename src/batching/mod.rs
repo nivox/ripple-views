@@ -12,10 +12,10 @@ use self::{
     writes::{WriteJob, WriteLane},
 };
 use crate::{
-    model::{EntityRef, SourceEntityState, ViewEntityRef, ViewEntityState},
+    model::{EntityRef, SourceEntityState, ViewEntityRef, ViewEntityState, WallTime},
     store::{
         BulkWriteOutcome, ConditionalWrite, EntityStateStore, ReadManyOutcome, SourceEntityStore,
-        StoreError, Versioned, ViewEntityStore, WriteOutcome,
+        StoreError, StoreRevision, Versioned, ViewEntityStore, WriteOutcome,
     },
 };
 use async_trait::async_trait;
@@ -371,6 +371,15 @@ where
                 Arc::new(StoreError::new(error)),
             )),
         }
+    }
+
+    async fn scan_settled(
+        &self,
+        cutoff: WallTime,
+        limit: usize,
+    ) -> Result<Vec<(K, StoreRevision)>, StoreError> {
+        let _guard = self.direct().await?;
+        self.inner.scan_settled(cutoff, limit).await
     }
 }
 

@@ -6,10 +6,11 @@ use ripple_views::{
         BatchLimits, BatchedSourceEntityStore, BatchedViewEntityStore, BatchingOptions,
         ReadBatchLimits,
     },
+    model::WallTime,
     sqlite::SqliteEntityStore,
     store::{
         BulkWriteOutcome, ConditionalWrite, EntityStateStore, ReadManyOutcome, SourceEntityStore,
-        StoreError, Versioned, ViewEntityStore, WriteOutcome,
+        StoreError, StoreRevision, Versioned, ViewEntityStore, WriteOutcome,
     },
 };
 use serde::Serialize;
@@ -281,6 +282,14 @@ where
             .write_items
             .fetch_add(requests.len() as u64, Relaxed);
         self.inner.write_many(requests).await
+    }
+
+    async fn scan_settled(
+        &self,
+        cutoff: WallTime,
+        limit: usize,
+    ) -> std::result::Result<Vec<(K, StoreRevision)>, StoreError> {
+        self.inner.scan_settled(cutoff, limit).await
     }
 }
 

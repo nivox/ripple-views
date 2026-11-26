@@ -2,7 +2,7 @@
 
 use super::{
     demand::{DemandWriteError, DemandWriter, SourceDemandDelta, ViewDemandDelta},
-    observer::ProjectErrorObserver,
+    observer::{EngineDiagnostic, EngineDiagnosticReporter},
 };
 use crate::{
     config::{
@@ -153,7 +153,7 @@ pub struct DefaultChangeIngestor {
     catalog: CompiledCatalogHandle,
     projects: Arc<dyn ProjectStore>,
     demand_writer: DemandWriter,
-    project_errors: Arc<dyn ProjectErrorObserver>,
+    diagnostics: Arc<dyn EngineDiagnosticReporter>,
     metadata_limits: MetadataLimits,
 }
 
@@ -162,14 +162,14 @@ impl DefaultChangeIngestor {
         catalog: CompiledCatalogHandle,
         projects: Arc<dyn ProjectStore>,
         demand_writer: DemandWriter,
-        project_errors: Arc<dyn ProjectErrorObserver>,
+        diagnostics: Arc<dyn EngineDiagnosticReporter>,
         metadata_limits: MetadataLimits,
     ) -> Self {
         Self {
             catalog,
             projects,
             demand_writer,
-            project_errors,
+            diagnostics,
             metadata_limits,
         }
     }
@@ -192,7 +192,12 @@ impl ChangeIngestor for DefaultChangeIngestor {
 
         let plan = plan_ingestion(changes, &catalog, &projects, &self.metadata_limits);
         if !plan.project_errors.is_empty() {
-            self.project_errors.on_project_errors(&plan.project_errors);
+            let diags: Vec<EngineDiagnostic> = plan
+                .project_errors
+                .into_iter()
+                .map(EngineDiagnostic::ProjectView)
+                .collect();
+            self.diagnostics.report(&diags);
         }
 
         if plan.source_deltas.is_empty() && plan.view_deltas.is_empty() {

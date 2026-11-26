@@ -1,25 +1,45 @@
 //! Runtime coordination engine: ingestion, resolution, refresh, and garbage collection.
 
 pub mod demand;
+pub mod gc;
 pub mod ingest;
+pub mod metrics;
 pub mod observer;
+pub mod refresh;
+pub mod resolve;
 
 pub use demand::{DEFAULT_MAX_CAS_RETRIES, DemandWriteError, DemandWriter};
+pub use gc::{
+    DefaultGarbageCollector, EvictionReport, GarbageCollector, GcConfig, GcCycleReport, GcError,
+    GcHandle, start_gc_background,
+};
 pub use ingest::{
     ChangeIngestor, DefaultChangeIngestor, IngestError, IngestionPlan, plan_ingestion,
 };
+pub use metrics::EngineMetrics;
 pub use observer::{
-    DemandObserver, GenerationGenerator, NoopDemandObserver, NoopProjectErrorObserver,
-    ProjectErrorObserver, RelationshipDemandUpdate, SourceDemandUpdate, UuidGenerationGenerator,
-    ViewDemandUpdate, ViewPendingSchedule,
+    DEFAULT_GC_CANDIDATE_CAPACITY, DemandObserver, EngineDiagnostic, EngineDiagnosticReporter,
+    GcCandidate, GcCandidateObserver, GcCandidateReceiver, GcCandidateSender, GenerationGenerator,
+    NoopDemandObserver, NoopEngineDiagnosticReporter, NoopGcCandidateObserver,
+    RelationshipDemandUpdate, SourceDemandUpdate, UuidGenerationGenerator, ViewDemandUpdate,
+    ViewPendingSchedule, gc_candidate_channel,
+};
+pub use refresh::{
+    DefaultRefreshCoordinator, RefreshCoordinator, RefreshError, ViewRefreshCompletion,
+    ViewRefreshSettleOutcome,
+};
+pub use resolve::{
+    DefaultResolutionCoordinator, ResolutionCompletion, ResolutionCoordinator,
+    ResolutionSettleOutcome, ResolutionTargetPage, ResolutionTargetPlan, ResolveError,
+    plan_resolution_targets,
 };
 
 use crate::{
     config::{CompiledCatalogHandle, ProjectStore},
-    model::{Change, MetadataLimits},
+    model::{Change, MetadataLimits, SystemWallClock, WallClock, WallTime},
     store::{SourceEntityStore, ViewEntityStore},
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 /// Shared dependencies used to construct `Engine` and its default components.
 #[derive(Clone)]
@@ -29,10 +49,15 @@ pub struct EngineDeps {
     pub sources: Arc<dyn SourceEntityStore>,
     pub views: Arc<dyn ViewEntityStore>,
     pub observer: Arc<dyn DemandObserver>,
-    pub project_errors: Arc<dyn ProjectErrorObserver>,
+    pub diagnostics: Arc<dyn EngineDiagnosticReporter>,
+    pub gc_candidates: Arc<GcCandidateReceiver>,
+    pub gc_observer: Arc<dyn GcCandidateObserver>,
     pub generations: Arc<dyn GenerationGenerator>,
+    pub clock: Arc<dyn WallClock>,
     pub metadata_limits: MetadataLimits,
     pub max_cas_retries: usize,
+    #[cfg(feature = "opentelemetry")]
+    pub meter: Option<opentelemetry::metrics::Meter>,
 }
 
 impl EngineDeps {
@@ -42,17 +67,29 @@ impl EngineDeps {
         sources: Arc<dyn SourceEntityStore>,
         views: Arc<dyn ViewEntityStore>,
     ) -> Self {
+        let (gc_tx, gc_rx) = gc_candidate_channel(DEFAULT_GC_CANDIDATE_CAPACITY);
         Self {
             catalog,
             projects,
             sources,
             views,
             observer: Arc::new(NoopDemandObserver),
-            project_errors: Arc::new(NoopProjectErrorObserver),
+            diagnostics: Arc::new(NoopEngineDiagnosticReporter),
+            gc_observer: Arc::new(gc_tx),
+            gc_candidates: gc_rx,
             generations: Arc::new(UuidGenerationGenerator),
+            clock: Arc::new(SystemWallClock),
             metadata_limits: MetadataLimits::default(),
             max_cas_retries: DEFAULT_MAX_CAS_RETRIES,
+            #[cfg(feature = "opentelemetry")]
+            meter: None,
         }
+    }
+
+    #[cfg(feature = "opentelemetry")]
+    pub fn with_meter(mut self, meter: opentelemetry::metrics::Meter) -> Self {
+        self.meter = Some(meter);
+        self
     }
 }
 
@@ -60,6 +97,9 @@ impl EngineDeps {
 pub struct EngineBuilder {
     deps: EngineDeps,
     ingestor: Option<Arc<dyn ChangeIngestor>>,
+    resolver: Option<Arc<dyn ResolutionCoordinator>>,
+    refresher: Option<Arc<dyn RefreshCoordinator>>,
+    gc: Option<Arc<dyn GarbageCollector>>,
 }
 
 impl EngineBuilder {
@@ -67,6 +107,9 @@ impl EngineBuilder {
         Self {
             deps,
             ingestor: None,
+            resolver: None,
+            refresher: None,
+            gc: None,
         }
     }
 
@@ -75,32 +118,101 @@ impl EngineBuilder {
         self
     }
 
+    pub fn with_resolver(mut self, resolver: Arc<dyn ResolutionCoordinator>) -> Self {
+        self.resolver = Some(resolver);
+        self
+    }
+
+    pub fn with_refresher(mut self, refresher: Arc<dyn RefreshCoordinator>) -> Self {
+        self.refresher = Some(refresher);
+        self
+    }
+
+    pub fn with_gc(mut self, gc: Arc<dyn GarbageCollector>) -> Self {
+        self.gc = Some(gc);
+        self
+    }
+
     pub fn build(self) -> Engine {
+        let demand_writer = DemandWriter::new(
+            self.deps.sources.clone(),
+            self.deps.views.clone(),
+            self.deps.observer.clone(),
+            self.deps.generations.clone(),
+            self.deps.metadata_limits,
+            self.deps.max_cas_retries,
+        );
+
         let ingestor = self.ingestor.unwrap_or_else(|| {
-            let demand_writer = DemandWriter::new(
-                self.deps.sources.clone(),
-                self.deps.views.clone(),
-                self.deps.observer.clone(),
-                self.deps.generations.clone(),
-                self.deps.metadata_limits,
-                self.deps.max_cas_retries,
-            );
             Arc::new(DefaultChangeIngestor::new(
                 self.deps.catalog.clone(),
                 self.deps.projects.clone(),
-                demand_writer,
-                self.deps.project_errors.clone(),
+                demand_writer.clone(),
+                self.deps.diagnostics.clone(),
                 self.deps.metadata_limits,
             ))
         });
 
-        Engine { ingestor }
+        let resolver = self.resolver.unwrap_or_else(|| {
+            Arc::new(DefaultResolutionCoordinator::new(
+                self.deps.catalog.clone(),
+                self.deps.projects.clone(),
+                self.deps.sources.clone(),
+                demand_writer,
+                self.deps.observer.clone(),
+                self.deps.diagnostics.clone(),
+                self.deps.gc_observer.clone(),
+                self.deps.clock.clone(),
+                self.deps.max_cas_retries,
+            ))
+        });
+
+        let refresher = self.refresher.unwrap_or_else(|| {
+            Arc::new(DefaultRefreshCoordinator::new(
+                self.deps.catalog.clone(),
+                self.deps.views.clone(),
+                self.deps.observer.clone(),
+                self.deps.diagnostics.clone(),
+                self.deps.gc_observer.clone(),
+                self.deps.clock.clone(),
+                self.deps.max_cas_retries,
+            ))
+        });
+
+        #[cfg(feature = "opentelemetry")]
+        let metrics = EngineMetrics::new(self.deps.meter.as_ref());
+        #[cfg(not(feature = "opentelemetry"))]
+        let metrics = EngineMetrics::disabled();
+
+        let gc = self.gc.unwrap_or_else(|| {
+            Arc::new(DefaultGarbageCollector::new(
+                self.deps.catalog.clone(),
+                self.deps.projects.clone(),
+                self.deps.sources.clone(),
+                self.deps.views.clone(),
+                self.deps.observer.clone(),
+                self.deps.gc_candidates.clone(),
+                self.deps.clock.clone(),
+                self.deps.max_cas_retries,
+                metrics,
+            ))
+        });
+
+        Engine {
+            ingestor,
+            resolver,
+            refresher,
+            gc,
+        }
     }
 }
 
 /// Orchestrator facade routing external calls to single-responsibility domain components.
 pub struct Engine {
     ingestor: Arc<dyn ChangeIngestor>,
+    resolver: Arc<dyn ResolutionCoordinator>,
+    refresher: Arc<dyn RefreshCoordinator>,
+    gc: Arc<dyn GarbageCollector>,
 }
 
 impl Engine {
@@ -124,8 +236,118 @@ impl Engine {
             .await
     }
 
-    /// Access the underlying `ChangeIngestor` component.
+    /// Durably apply target source and view demands for a batch of resolver pages.
+    pub async fn apply_resolution_targets(
+        &self,
+        pages: &[ResolutionTargetPage],
+    ) -> Result<(), ResolveError> {
+        self.resolver.apply_resolution_targets(pages).await
+    }
+
+    /// Convenience wrapper for applying a single resolver target page.
+    pub async fn apply_resolution_target_page(
+        &self,
+        page: &ResolutionTargetPage,
+    ) -> Result<(), ResolveError> {
+        self.resolver
+            .apply_resolution_targets(std::slice::from_ref(page))
+            .await
+    }
+
+    /// Settle a batch of source impact resolutions after all target pages are durable.
+    pub async fn settle_resolutions(
+        &self,
+        completions: &[ResolutionCompletion],
+    ) -> Result<Vec<ResolutionSettleOutcome>, ResolveError> {
+        self.resolver.settle_resolutions(completions).await
+    }
+
+    /// Convenience wrapper for settling a single source impact resolution.
+    pub async fn settle_resolution(
+        &self,
+        completion: &ResolutionCompletion,
+    ) -> Result<ResolutionSettleOutcome, ResolveError> {
+        let mut outcomes = self
+            .resolver
+            .settle_resolutions(std::slice::from_ref(completion))
+            .await?;
+        Ok(outcomes
+            .pop()
+            .expect("settle_resolutions returns one outcome per input"))
+    }
+
+    /// Settle a batch of view refresh completions.
+    pub async fn settle_view_refreshes(
+        &self,
+        completions: &[ViewRefreshCompletion],
+    ) -> Result<Vec<ViewRefreshSettleOutcome>, RefreshError> {
+        self.refresher.settle_view_refreshes(completions).await
+    }
+
+    /// Convenience wrapper for settling a single view refresh completion.
+    pub async fn settle_view_refresh(
+        &self,
+        completion: &ViewRefreshCompletion,
+    ) -> Result<ViewRefreshSettleOutcome, RefreshError> {
+        let mut outcomes = self
+            .refresher
+            .settle_view_refreshes(std::slice::from_ref(completion))
+            .await?;
+        Ok(outcomes
+            .pop()
+            .expect("settle_view_refreshes returns one outcome per input"))
+    }
+
+    pub async fn sweep_settled_sources(
+        &self,
+        cutoff: WallTime,
+        batch_limit: usize,
+    ) -> Result<EvictionReport, GcError> {
+        self.gc.sweep_settled_sources(cutoff, batch_limit).await
+    }
+
+    pub async fn sweep_settled_views(
+        &self,
+        cutoff: WallTime,
+        batch_limit: usize,
+    ) -> Result<EvictionReport, GcError> {
+        self.gc.sweep_settled_views(cutoff, batch_limit).await
+    }
+
+    pub async fn prune_candidates(
+        &self,
+        batch_limit: usize,
+    ) -> Result<(EvictionReport, EvictionReport), GcError> {
+        self.gc.prune_candidates(batch_limit).await
+    }
+
+    pub async fn run_gc_cycle(
+        &self,
+        retention_ttl: Duration,
+        batch_limit: usize,
+    ) -> Result<GcCycleReport, GcError> {
+        self.gc.run_cycle(retention_ttl, batch_limit).await
+    }
+
+    /// Start the background GC loop that drains reactive candidates on demand and
+    /// runs TTL sweeps on `config.interval`.
+    pub fn start_gc(&self, config: GcConfig) -> GcHandle {
+        start_gc_background(self.gc.clone(), config)
+    }
+
     pub fn ingestor(&self) -> Arc<dyn ChangeIngestor> {
         self.ingestor.clone()
+    }
+
+    pub fn resolver(&self) -> Arc<dyn ResolutionCoordinator> {
+        self.resolver.clone()
+    }
+
+    pub fn refresher(&self) -> Arc<dyn RefreshCoordinator> {
+        self.refresher.clone()
+    }
+
+    pub fn gc(&self) -> Arc<dyn GarbageCollector> {
+        self.gc.clone()
     }
 }

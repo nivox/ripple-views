@@ -7,12 +7,15 @@ use ripple_views::{
         ReadBatchLimits,
     },
     config::{ConfigStoreError, InMemoryProjectStore, ProjectStore, ProjectViewError},
-    engine::{DemandObserver, ProjectErrorObserver, SourceDemandUpdate, ViewDemandUpdate},
-    model::Project,
+    engine::{
+        DemandObserver, EngineDiagnostic, EngineDiagnosticReporter, SourceDemandUpdate,
+        ViewDemandUpdate,
+    },
+    model::{Project, WallTime},
     sqlite::SqliteEntityStore,
     store::{
         BulkWriteOutcome, ConditionalWrite, EntityStateStore, ReadManyOutcome, SourceEntityStore,
-        StoreError, Versioned, ViewEntityStore, WriteOutcome,
+        StoreError, StoreRevision, Versioned, ViewEntityStore, WriteOutcome,
     },
 };
 use serde::Serialize;
@@ -313,6 +316,14 @@ where
             .fetch_add(outcome.conflicts.len() as u64, Relaxed);
         Ok(outcome)
     }
+
+    async fn scan_settled(
+        &self,
+        cutoff: WallTime,
+        limit: usize,
+    ) -> std::result::Result<Vec<(K, StoreRevision)>, StoreError> {
+        self.inner.scan_settled(cutoff, limit).await
+    }
 }
 
 impl<S: SourceEntityStore> SourceEntityStore for Metered<S> {}
@@ -391,11 +402,13 @@ impl ErrorRecordingProjectObserver {
     }
 }
 
-impl ProjectErrorObserver for ErrorRecordingProjectObserver {
-    fn on_project_errors(&self, errors: &[ProjectViewError]) {
-        self.errors
-            .lock()
-            .expect("project error lock")
-            .extend(errors.iter().cloned());
+impl EngineDiagnosticReporter for ErrorRecordingProjectObserver {
+    fn report(&self, diagnostics: &[EngineDiagnostic]) {
+        let mut guard = self.errors.lock().expect("project error lock");
+        for diag in diagnostics {
+            if let EngineDiagnostic::ProjectView(err) = diag {
+                guard.push(err.clone());
+            }
+        }
     }
 }

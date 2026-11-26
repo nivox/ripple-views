@@ -349,6 +349,10 @@ impl CompiledCatalog {
         self.views.get(view_id)
     }
 
+    pub fn relationship(&self, relationship_id: &str) -> Option<&SourceRelationship> {
+        self.relationships.get(relationship_id)
+    }
+
     pub fn expand(
         &self,
         view_id: &str,

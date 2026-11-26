@@ -33,6 +33,25 @@ impl RefreshTiming {
 #[serde(transparent)]
 pub struct WallTime(pub u64);
 
+/// Provides wall-clock timestamps for `settled_at` and GC retention horizons.
+pub trait WallClock: Send + Sync {
+    fn now(&self) -> WallTime;
+}
+
+/// Default `WallClock` backed by `SystemTime::now()` in milliseconds since `UNIX_EPOCH`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemWallClock;
+
+impl WallClock for SystemWallClock {
+    fn now(&self) -> WallTime {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        WallTime(millis)
+    }
+}
+
 /// Flat per-change hints attached to a single `Change` (which carries `changed_at`).
 pub type ChangeMetadata = BTreeMap<String, serde_json::Value>;
 

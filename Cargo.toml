@@ -11,7 +11,7 @@ opentelemetry = ["dep:opentelemetry"]
 async-trait = "0.1"
 crc32fast = "1"
 fs2 = "0.4"
-opentelemetry = { version = "0.33", default-features = false, features = ["trace"], optional = true }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"], optional = true }
 rusqlite = { version = "0.38", features = ["bundled"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

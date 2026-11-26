@@ -150,6 +150,14 @@ impl EntityStateStore<EntityRef, SourceEntityState> for Probe {
         Ok(WriteOutcome::Success)
     }
 
+    async fn scan_settled(
+        &self,
+        _cutoff: ripple_views::model::WallTime,
+        _limit: usize,
+    ) -> Result<Vec<(EntityRef, ripple_views::store::StoreRevision)>, StoreError> {
+        Ok(Vec::new())
+    }
+
     async fn write_many(
         &self,
         requests: &[Write],

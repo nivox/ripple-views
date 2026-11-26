@@ -5,9 +5,9 @@ use ripple_views::{
         InMemorySourceTypeStore, InMemoryViewDefinitionStore, ProjectViewError,
     },
     engine::{
-        ChangeIngestor, DemandObserver, Engine, EngineDeps, GenerationGenerator, IngestError,
-        ProjectErrorObserver, RelationshipDemandUpdate, SourceDemandUpdate, ViewDemandUpdate,
-        ViewPendingSchedule,
+        ChangeIngestor, DemandObserver, Engine, EngineDeps, EngineDiagnostic,
+        EngineDiagnosticReporter, GenerationGenerator, IngestError, RelationshipDemandUpdate,
+        SourceDemandUpdate, ViewDemandUpdate, ViewPendingSchedule,
     },
     model::{
         Bounds, Change, ChangeMetadata, EntityRef, ImpactContinuation, MetadataLimits, Project,
@@ -67,9 +67,14 @@ impl RecordingProjectErrorObserver {
     }
 }
 
-impl ProjectErrorObserver for RecordingProjectErrorObserver {
-    fn on_project_errors(&self, errors: &[ProjectViewError]) {
-        self.errors.lock().unwrap().extend(errors.iter().cloned());
+impl EngineDiagnosticReporter for RecordingProjectErrorObserver {
+    fn report(&self, diagnostics: &[EngineDiagnostic]) {
+        let mut guard = self.errors.lock().unwrap();
+        for diag in diagnostics {
+            if let EngineDiagnostic::ProjectView(err) = diag {
+                guard.push(err.clone());
+            }
+        }
     }
 }
 
@@ -656,7 +661,7 @@ async fn project_view_errors_are_routed_to_diagnostic_observer_without_failing_c
         sources.clone(),
         views,
     );
-    deps.project_errors = err_observer.clone();
+    deps.diagnostics = err_observer.clone();
     let engine = Engine::new(deps);
 
     engine
@@ -733,6 +738,14 @@ impl EntityStateStore<EntityRef, SourceEntityState> for ConflictInjectingSourceS
             });
         }
         self.inner.write_many(requests).await
+    }
+
+    async fn scan_settled(
+        &self,
+        cutoff: WallTime,
+        limit: usize,
+    ) -> Result<Vec<(EntityRef, ripple_views::store::StoreRevision)>, StoreError> {
+        self.inner.scan_settled(cutoff, limit).await
     }
 }
 
@@ -825,6 +838,14 @@ impl EntityStateStore<ViewEntityRef, ViewEntityState> for FailingViewStore {
         &self,
         _requests: &[ConditionalWrite<ViewEntityRef, ViewEntityState>],
     ) -> Result<BulkWriteOutcome<ViewEntityRef>, StoreError> {
+        Err(StoreError::new("view store unavailable"))
+    }
+
+    async fn scan_settled(
+        &self,
+        _cutoff: WallTime,
+        _limit: usize,
+    ) -> Result<Vec<(ViewEntityRef, ripple_views::store::StoreRevision)>, StoreError> {
         Err(StoreError::new("view store unavailable"))
     }
 }

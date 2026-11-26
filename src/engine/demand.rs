@@ -145,20 +145,26 @@ impl DemandWriter {
                     }
                 };
 
+                let mut any_applied = false;
                 for (rel_id, continuations) in &delta.impacts {
                     for (continuation, bounds) in continuations {
-                        let md = if delta.metadata.is_empty() {
-                            Metadata::new()
-                        } else {
-                            delta.metadata.clone()
-                        };
-                        next_state.apply_demand(
+                        if next_state.apply_demand(
                             rel_id.clone(),
                             continuation.clone(),
                             *bounds,
-                            md,
+                            Metadata::new(),
                             &self.metadata_limits,
-                        );
+                        ) {
+                            any_applied = true;
+                        }
+                    }
+                }
+                if any_applied && !delta.metadata.is_empty() {
+                    next_state
+                        .metadata
+                        .merge(delta.metadata.clone(), &self.metadata_limits);
+                    if let Some(min_earliest) = next_state.pending_since() {
+                        next_state.metadata.prune_before(min_earliest);
                     }
                 }
 

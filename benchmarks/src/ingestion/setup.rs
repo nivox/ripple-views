@@ -142,7 +142,7 @@ pub(super) async fn build_harness(
         stores.view.clone(),
     );
     deps.observer = observer.clone();
-    deps.project_errors = project_errors.clone();
+    deps.diagnostics = project_errors.clone();
     deps.max_cas_retries = config.max_cas_retries;
 
     let engine = Arc::new(Engine::builder(deps).build());

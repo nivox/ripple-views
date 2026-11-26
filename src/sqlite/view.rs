@@ -1,13 +1,13 @@
 use super::{EntityTableSpec, SqliteEntityStore};
 use crate::{
-    model::{ViewEntityRef, ViewEntityState},
+    model::{ViewEntityRef, ViewEntityState, WallTime},
     store::{
         BulkWriteOutcome, ConditionalWrite, EntityStateStore, ReadManyOutcome, StoreError,
-        Versioned, ViewEntityStore, WriteOutcome,
+        StoreRevision, Versioned, ViewEntityStore, WriteOutcome,
     },
 };
 use async_trait::async_trait;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 static TABLE: EntityTableSpec<ViewEntityRef, ViewEntityState, 5> = EntityTableSpec {
     name: "view_entities",
@@ -22,6 +22,7 @@ static TABLE: EntityTableSpec<ViewEntityRef, ViewEntityState, 5> = EntityTableSp
     payload_column: "payload",
     pending_since_column: "pending_since",
     eligible_at_column: Some("eligible_at"),
+    settled_at_column: "settled_at",
     init_sql: "
         CREATE TABLE IF NOT EXISTS view_entities (
             project_id TEXT NOT NULL,
@@ -33,6 +34,7 @@ static TABLE: EntityTableSpec<ViewEntityRef, ViewEntityState, 5> = EntityTableSp
             payload TEXT NOT NULL,
             pending_since INTEGER,
             eligible_at INTEGER,
+            settled_at INTEGER,
             PRIMARY KEY (project_id, view_id, instance_id, incarnation, entity_id)
         );
         CREATE INDEX IF NOT EXISTS view_entities_by_eligibility
@@ -41,6 +43,9 @@ static TABLE: EntityTableSpec<ViewEntityRef, ViewEntityState, 5> = EntityTableSp
         CREATE INDEX IF NOT EXISTS view_entities_by_project_eligibility
         ON view_entities (project_id, eligible_at, pending_since, view_id, instance_id, incarnation, entity_id)
         WHERE eligible_at IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS view_entities_by_settled_at
+        ON view_entities (settled_at)
+        WHERE settled_at IS NOT NULL;
     ",
     key_parts: |key| {
         [
@@ -51,9 +56,24 @@ static TABLE: EntityTableSpec<ViewEntityRef, ViewEntityState, 5> = EntityTableSp
             &key.entity_id,
         ]
     },
+    decode_key: |row| {
+        let project_id: String = row.get(0)?;
+        let view_id: String = row.get(1)?;
+        let instance_id: String = row.get(2)?;
+        let incarnation: String = row.get(3)?;
+        let entity_id: String = row.get(4)?;
+        Ok(ViewEntityRef {
+            project_id: Arc::from(project_id),
+            view_id: Arc::from(view_id),
+            instance_id: Arc::from(instance_id),
+            incarnation: Arc::from(incarnation),
+            entity_id,
+        })
+    },
     state_key: |state| &state.entity,
     pending_since: |state| state.pending_since(),
     eligible_at: Some(|state| state.eligible_at()),
+    settled_at: |state| state.settled_at(),
     sql: OnceLock::new(),
 };
 
@@ -103,6 +123,14 @@ impl EntityStateStore<ViewEntityRef, ViewEntityState> for SqliteViewEntityStore 
         requests: &[ConditionalWrite<ViewEntityRef, ViewEntityState>],
     ) -> Result<BulkWriteOutcome<ViewEntityRef>, StoreError> {
         self.db.write_many(&TABLE, requests).await
+    }
+
+    async fn scan_settled(
+        &self,
+        cutoff: WallTime,
+        limit: usize,
+    ) -> Result<Vec<(ViewEntityRef, StoreRevision)>, StoreError> {
+        self.db.scan_settled(&TABLE, cutoff, limit).await
     }
 }
 

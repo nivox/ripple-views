@@ -1,6 +1,6 @@
 //! Storage contracts for source impact and view refresh demand.
 
-use crate::model::{EntityRef, SourceEntityState, ViewEntityRef, ViewEntityState};
+use crate::model::{EntityRef, SourceEntityState, ViewEntityRef, ViewEntityState, WallTime};
 use async_trait::async_trait;
 
 /// An opaque, backend-managed token scoped to a store and entity key.
@@ -149,6 +149,14 @@ pub trait EntityStateStore<K, E>: Send + Sync {
         &self,
         requests: &[ConditionalWrite<K, E>],
     ) -> Result<BulkWriteOutcome<K>, StoreError>;
+
+    /// Scan up to `limit` settled records whose `settled_at <= cutoff`, ordered by
+    /// `settled_at ASC`, returning `(key, revision)` pairs for CAS-guarded deletion.
+    async fn scan_settled(
+        &self,
+        cutoff: WallTime,
+        limit: usize,
+    ) -> Result<Vec<(K, StoreRevision)>, StoreError>;
 }
 
 pub trait SourceEntityStore: EntityStateStore<EntityRef, SourceEntityState> {}
