@@ -98,6 +98,7 @@ fn source(id: String) -> SourceEntityState {
                     Bounds::at(1),
                 )]),
                 covered: BTreeMap::new(),
+                failure: None,
             },
         )]),
         settled_at: None,

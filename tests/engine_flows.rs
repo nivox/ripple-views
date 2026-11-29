@@ -257,7 +257,13 @@ async fn price_variant_product_and_store_independent_bounds() {
 
     let src_updates = h.observer.take_sources();
     assert_eq!(src_updates.len(), 1);
-    assert_eq!(src_updates[0].pending_since, Some(10));
+    assert_eq!(
+        src_updates[0].pending,
+        Some(ripple_views::engine::PendingSchedule {
+            eligible_at: 10,
+            pending_since: 10,
+        })
+    );
 
     let price_state = h.sources.read(&price_key).await.unwrap().unwrap().state;
     let vp_continuations = price_state.impacts["variant-prices"].pending.clone();

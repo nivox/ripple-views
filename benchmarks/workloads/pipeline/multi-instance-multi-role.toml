@@ -1,0 +1,55 @@
+version = 1
+seed = 808
+
+[config]
+layout = "shared-file"
+store_mode = "batched"
+read_concurrency = 4
+batch_items = 256
+queue_capacity = 64
+callers = 8
+call_batch_size = 1
+max_cas_retries = 1024
+repetitions = 2
+periodic_reconcile_ms = 0
+resolver_workers = 6
+materializer_workers = 4
+resolver_batch_size = 32
+materializer_batch_size = 32
+
+[matrix]
+layout = ["shared-file", "split-file"]
+specialize_workers = [false, true]
+
+[projects]
+count = 4
+instances_per_view = 2
+
+[views.ProductView]
+root = "Product"
+stability_period_ms = 0
+max_latency_ms = 0
+
+[entities.Product]
+count = 500
+
+[entities.Variant]
+count = 1000
+parent = "Product"
+fanout = 1
+
+[entities.Store]
+count = 500
+parent = "Product"
+fanout = 2
+relationships = 2
+
+[[phases]]
+name = "dual-instance-multi-role"
+timing = "benchmark"
+drain = true
+
+[[phases.operations]]
+entities = ["Store", "Variant", "Product"]
+count = 1000
+pattern = "uniform"

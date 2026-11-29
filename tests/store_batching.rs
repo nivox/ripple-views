@@ -158,6 +158,14 @@ impl EntityStateStore<EntityRef, SourceEntityState> for Probe {
         Ok(Vec::new())
     }
 
+    async fn scan_pending(
+        &self,
+        _after: Option<&ripple_views::store::PendingEntry<EntityRef>>,
+        _limit: usize,
+    ) -> Result<Vec<ripple_views::store::PendingEntry<EntityRef>>, StoreError> {
+        Ok(Vec::new())
+    }
+
     async fn write_many(
         &self,
         requests: &[Write],

@@ -20,6 +20,9 @@ including one entry per input occurrence and `None` for confirmed absences.
 `scan_settled(cutoff: WallTime, limit: usize)` returns up to `limit` settled
 `(K, StoreRevision)` pairs whose `settled_at <= cutoff`, ordered by `settled_at ASC`,
 for CAS-guarded TTL eviction without extra point reads.
+`scan_pending(after: Option<&PendingEntry<K>>, limit: usize)` performs a stateless,
+index-only keyset scan of pending records ordered by `(eligible_at, pending_since, key)`
+without reading or decoding `payload` JSON.
 
 Conditional writes (`write` and `write_many` with `ConditionalWrite<K, E>`)
 create only on absence (`expected: None`) and replace or delete only on a
@@ -77,14 +80,14 @@ increments `rev + 1` while checking `WHERE <pk> AND revision = ?expected`. This
 removes any per-instance epoch state and assumes negligible wall-clock skew
 across delete/recreate cycles.
 
-Each put updates the indexed `pending_since` and `settled_at` timestamps (and `eligible_at` on
-`view_entities`) in the same conditional statement as the state and revision.
+Each put updates the indexed `pending_since`, `eligible_at`, `failed`, and `settled_at`
+columns in the same conditional statement as the state and revision.
 Timestamps are encoded as order-preserving signed 64-bit `INTEGER`s
-(`(ts ^ (1 << 63)) as i64`) to preserve full unsigned `u64` order. Source
-pending indexes order by `pending_since`; view pending indexes order by
-`(eligible_at, pending_since)` across all projects and within a project
-(`WHERE eligible_at IS NOT NULL`). Both tables also maintain a partial index on
-`settled_at` (`WHERE settled_at IS NOT NULL`) to power `scan_settled`.
+(`(ts ^ (1 << 63)) as i64`) to preserve full unsigned `u64` order. Both
+`source_entities` and `view_entities` index `(eligible_at, pending_since, <pk>)`
+globally and per-project (`WHERE eligible_at IS NOT NULL`) to power `scan_pending`,
+maintain partial indexes on `failed = 1` for failure analytics, and maintain a
+partial index on `settled_at` (`WHERE settled_at IS NOT NULL`) to power `scan_settled`.
 
 ## Opportunistic batching
 
@@ -136,8 +139,8 @@ Both lanes run as a 3-phase concurrent pipeline:
 Once a request enters the queue it still runs if its caller drops the reply.
 `shutdown` closes intake and waits for accepted queued work and direct calls to
 finish. The wrappers have independent lanes for each role and use the
-connection layout of the underlying stores. `scan_settled` bypasses the read/write
-lanes and delegates directly to the underlying store.
+connection layout of the underlying stores. `scan_settled` and `scan_pending` bypass the read/write
+lanes and delegate directly to the underlying store.
 
 The optional `opentelemetry` feature lets applications inject a tracer into
 either wrapper with `new_with_tracer`. Both read and write pipelines record a

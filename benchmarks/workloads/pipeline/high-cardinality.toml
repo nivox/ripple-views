@@ -1,0 +1,54 @@
+version = 1
+seed = 404
+
+[config]
+layout = "shared-file"
+store_mode = "batched"
+read_concurrency = 4
+batch_items = 256
+queue_capacity = 64
+callers = 8
+call_batch_size = 1
+max_cas_retries = 1024
+repetitions = 2
+periodic_reconcile_ms = 0
+resolver_workers = 4
+materializer_workers = 4
+resolver_batch_size = 32
+materializer_batch_size = 32
+
+[matrix]
+layout = ["shared-file", "split-file"]
+specialize_workers = [false, true]
+
+[projects]
+count = 200
+instances_per_view = 1
+
+[views.ProductView]
+root = "Product"
+stability_period_ms = 0
+max_latency_ms = 0
+
+[entities.Product]
+count = 50
+
+[entities.Variant]
+count = 50
+parent = "Product"
+fanout = 1
+
+[entities.Price]
+count = 50
+parent = "Variant"
+fanout = 1
+
+[[phases]]
+name = "high-cardinality-uniform"
+timing = "benchmark"
+drain = true
+
+[[phases.operations]]
+entities = ["Price", "Variant", "Product"]
+count = 1200
+pattern = "uniform"

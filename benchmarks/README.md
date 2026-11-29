@@ -176,3 +176,20 @@ and `[[phases]]` using `distinct`, `uniform`, or `hot_set` patterns. Pass
 `--save <dir>` and `--baseline <dir>` to `run_ingestion.py` to compare
 throughput, latency percentiles, CAS conflicts, and write amplification across
 phases (e.g., Phase 4 `default` vs. Phase 6 coalescing ingestor).
+
+## Pipeline benchmarks
+
+The `pipeline` binary exercises the full `ingestion -> resolution -> materialization`
+cycle using `BoundedHorizonCoordinator` (`DemandTaskCoordinator`) and in-process pull-first `ResolutionLease` /
+`RefreshLease` workers, verifying after drain that every affected materialized
+view in memory matches all emitted upstream events and that durable `ViewEntityState`
+records are `Settled` past `max_ts`.
+
+```sh
+nix develop --command benchmarks/scripts/run_pipeline.py
+```
+
+Workloads live in `benchmarks/workloads/pipeline/`. Pass `--save <dir>` and
+`--baseline <dir>` to compare throughput (`chg/s`, `res/s`, `ref/s`),
+end-to-end freshness lag (`e2e p50/p95 ms`), `scan_pending` counts, CAS conflicts,
+and coalescing ratio (`ref/chg`).

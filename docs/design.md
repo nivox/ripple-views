@@ -95,13 +95,16 @@ any cyclic edge propagating `[10, 10]` back to an already-resolved ancestor sati
 eligible_at = min(bounds.latest + stability_period, bounds.earliest + max_latency)
 ```
 
-### Single-owner partitions and bounded-horizon discovery
+### Single-owner partitions, task coordination, and bounded-horizon discovery
 - Deterministic partitioning maps entity identities to logical partitions, with at most one active scheduling owner per partition making admission and dispatch decisions. Cross-partition propagation writes directly to durable target entity state without requiring synchronous target-owner coordination.
-- Durable entity stores remain authoritative across restarts, while the partition owner drives normal scheduling from a compact, event-driven in-memory pending index populated once on startup and updated as durable writes complete.
+- Entity-level demand scheduling (`DemandTaskCoordinator`, with `BoundedHorizonCoordinator` as the event-driven bounded-horizon policy) and incarnation-level control-plane lifecycle tasks (`LifecycleTaskCoordinator`, e.g., `BackfillViewIncarnation` / `ReclaimViewIncarnation`) are cleanly separated surfaces that share lease/retry/circuit-breaker primitives without cross-coordinator coupling: `DemandTaskCoordinator` schedules whatever tracked incarnations exist in `ViewEntityStore`, while `LifecycleTaskCoordinator` drives coarse-grained onboarding and reclamation.
+- Durable entity stores remain authoritative across restarts, while the `BoundedHorizonCoordinator` drives normal scheduling from a compact, event-driven in-memory pending index populated once on startup and updated as durable writes complete via `Engine::attach_demand_observer`.
+- **Entity-level `InFlight` exclusivity:** Both `SourceEntityState` (`EntityRef`) and `ViewEntityState` (`ViewEntityRef`, already separate per `(instance_id, incarnation)`) allow at most one `InFlight` task per row. This keeps `scan_pending` refills 100% index-only (skipping `InFlight` keys in `O(1)` in memory without decoding JSON payloads) and prevents same-row CAS conflicts when a source entity has multiple pending relationships (remaining relationships re-queue immediately upon settlement).
+- **Durable `FailureState` & group circuit breakers:** Persistent per-relationship / per-view `FailureState` (`consecutive_failures`, `retry_after`, `last_error`) is updated via normal CAS writes, shifting `eligible_at = max(domain_eligible_at, retry_after)` (and `min` across pending relationships on source entities so one failing relationship never blocks healthy ones) and indexing `failed = 1` via partial indexes for fast failure analytics. In-memory per-group circuit breakers protect the store from failure-write storms during systemic outages.
 - **Bounded memory under backlog:** Because extreme load can accumulate millions of pending entities, the in-memory discovery index enforces a bounded capacity over the oldest/earliest-eligible horizon `H`:
-  - Pending entities beyond `H` when at capacity are left solely in durable storage and tracked via the minimum unindexed timestamp.
+  - Pending entities beyond `H` when at capacity are left solely in durable storage and tracked via an overflow flag.
   - Out-of-order arrivals older than `H` preempt the newest `Ready` (non-in-flight) entry in memory so older deadlines are never stranded behind the horizon cursor.
-  - Background store scans proactively refill the index as pending work drains below a low watermark.
+  - Stateless transient head-to-fill background store scans (`scan_pending(after, limit)` starting from the index head) proactively refill the index below a low watermark without persistent cursor drift.
 
 ### Single-record concurrency and delta coalescing
 - **Storage revisions (`StoreRevision`):** Every durable mutation uses single-record optimistic concurrency: creation requires absence, and replacement or deletion requires an exact match on the record's opaque `StoreRevision`. Tokens from deleted records never match subsequently recreated records at the same key, including across process restarts.

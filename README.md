@@ -1,12 +1,21 @@
 # Ripple Views
 
-Ripple Views is a Rust library for coordinating materialized views. The
-[ingestion data model](docs/ingestion-model.md) in [`src/model.rs`](src/model.rs)
-covers source relationships, validated view
-dependency paths, project view selections, and separate source impact and view
-refresh demand. The [entity state stores](docs/storage.md)
-use SQLite and support optional opportunistic batching. The dependency set and
-pinned development shell are retained from the previous implementation.
+Ripple Views is a Rust library for coordinating materialized views. See the
+[system design](docs/design.md) for the overall architecture and invariants:
+
+- [Ingestion data model](docs/ingestion-model.md) ([`src/model.rs`](src/model.rs)):
+  source relationships, validated view dependency paths, project view
+  selections, and separate source impact and view refresh demand.
+- [Entity state stores](docs/storage.md) ([`src/store.rs`](src/store.rs),
+  [`src/sqlite/`](src/sqlite/mod.rs), [`src/batching/`](src/batching/mod.rs)):
+  SQLite-backed durable state with CAS updates and optional opportunistic batching.
+- Configuration ([`src/config/`](src/config/mod.rs)), engine
+  ([`src/engine/`](src/engine/mod.rs)), and task coordination
+  ([`src/tasks/`](src/tasks/mod.rs), including `DemandTaskCoordinator` and
+  `LifecycleTaskCoordinator`): change ingestion, dependency resolution,
+  view refresh, garbage collection, and pull-first partition scheduling.
+- [Benchmarks](benchmarks/README.md): standalone crate for store, ingestion, and
+  end-to-end pipeline benchmarks.
 
 The previous code, tests, benchmarks and design are preserved in
 [`prototype/`](prototype/README.md) as reference. Its

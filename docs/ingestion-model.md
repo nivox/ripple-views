@@ -157,17 +157,17 @@ Runtime reconfiguration and disable/re-enable lifecycle fencing remain deferred.
 | Model | Identity / contents |
 | --- | --- |
 | `EntityRef` | Source composite key `(project_id, entity_type, entity_id)` |
-| `SourceEntityState` | Source identity, generation, bounded `Metadata`, `impacts` (`pending` + retained `covered`), `settled_at: Option<WallTime>` |
-| `ViewEntityRef` | View composite key `(project_id, view_id, entity_id)` |
-| `ViewEntityState` | View identity, generation, `ViewStatus` (`Pending { demand, coverage }` or `Settled { coverage, settled_at }`) |
+| `SourceEntityState` | Source identity, generation, bounded `Metadata`, `impacts` (`ImpactDemand` with `pending`, retained `covered`, and optional `failure: Option<FailureState>`), `settled_at: Option<WallTime>` |
+| `ViewEntityRef` | View composite key `(project_id, view_id, instance_id, incarnation, entity_id)` |
+| `ViewEntityState` | View identity, generation, `ViewStatus` (`Pending { demand, coverage }` where `RefreshDemand` carries optional `failure: Option<FailureState>`, or `Settled { coverage, settled_at }`) |
 
 Neither identity serializes itself into a storage key. Backends own key encoding;
 SQL adapters can use composite columns and memory stores can use the references
 directly as map keys. Sources and views have separate identity domains.
 
 `SourceEntityState.impacts` is keyed by `SourceRelationship.id`. One source entity
-and one relationship ID identify a shared lookup. Each `ImpactDemand` has a map
-from `ImpactContinuation` to pending `Bounds`. A continuation contains `view_id`
+and one relationship ID identify a shared lookup. Each `ImpactDemand` has `pending`
+and `covered` maps keyed by `ImpactContinuation`. A continuation contains `view_id`
 and `view_dependency_id`, referring to an explicitly named whole path. The
 enclosing relationship ID identifies the current step within that path. No
 remaining-path vector or generated node ID is stored in the demand record.
@@ -194,15 +194,18 @@ A direct root-source change creates refresh demand for
 the enabled views rooted there, as well as any relevant impact routes where that
 source appears in another dependency position.
 
-`ImpactDemand.continuations` uses structured Rust map keys. Its serialized form
-is a sequence of `[continuation, bounds]` pairs so it round-trips through JSON.
-Duplicate serialized keys are rejected rather than silently discarding demand.
+`ImpactDemand.pending` and `ImpactDemand.covered` use structured Rust map keys.
+Their serialized form is a sequence of `[continuation, ...]` pairs (via `pair_map`)
+so they round-trip through JSON. Duplicate serialized keys are rejected rather
+than silently discarding demand.
 
-All stored demand entries represent pending work. Remove completed continuations
-and then empty impact entries. `SourceEntityState::has_pending()` checks the
-impact map; empty lookup entries must not be retained. A view state has one
-required `RefreshDemand`, so its existence represents pending refresh work.
-Remove a fully satisfied view state instead of retaining historical coverage.
+All entries in `ImpactDemand.pending` represent pending work. Completing
+continuations clears their `pending` entries while retaining `covered`
+watermarks (`covered_through > latest`). When all demand on a record is
+satisfied, the record transitions to settled (`settled_at: WallTime`) and retains
+`covered` / `ViewCoverage` for exclusive coverage suppression and TTL-based GC.
+`SourceEntityState::has_pending()` and `ViewEntityState::has_pending()` check
+whether any pending demand remains.
 
 ## Price to Variant to Product example
 
@@ -340,12 +343,11 @@ Bounds are inclusive and must satisfy `earliest <= latest`; public fields and
 deserialization do not enforce this invariant.
 
 Work captures generation, bounds, and continuation scope. Both resolution and
-refresh completion require proven coverage of current demand, not merely the
-same captured bounds. Resolution must durably propagate all claimed target
-demand before source settlement. Unfinished pages do not prove completion.
-Only covered continuations can be removed; concurrent uncovered bounds or routes
-remain pending. Exact proof representation and partial-coverage handling belong
-to the future worker protocol. Lookup sharing does not promise exactly-once
+refresh completion require proven exclusive coverage (`covered_through > latest`),
+not merely the same captured bounds. Resolution must durably propagate all
+claimed target demand before source settlement. Unfinished pages do not prove
+completion. Only covered continuations can be settled; concurrent uncovered
+bounds or routes remain pending. Lookup sharing does not promise exactly-once
 execution across failures or retries.
 
 `generation` identifies a record instantiation, remains unchanged during updates,
@@ -357,18 +359,19 @@ read during reconciliation. No application-managed storage sequence is stored
 in these domain models. Conflicts require rereading and recomputation; errors
 never prove absence or rollback.
 
-There are no retained pending revisions or historical freshness fields. A delayed
-notification may recreate demand. A duplicate result can satisfy current demand
-if it proves coverage for the same generation and route scope. Deleting and
-recreating a record changes the generation, so results from the earlier record
-cannot settle the new one.
+Satisfied records retain their `covered_through` watermarks and `settled_at`
+wall-clock timestamp across a configurable GC horizon. A delayed notification
+may recreate demand, while a duplicate result can satisfy current demand if it
+proves coverage for the same generation and route scope. Deleting and recreating
+a record changes the generation, so results from the earlier record cannot
+settle the new one.
 
-Successful ingestion will mean required demand is durable. Single-record atomic
+Successful ingestion means required demand is durable. Single-record atomic
 updates are sufficient; unrelated records do not require a shared transaction.
-A future pending projection must be maintained atomically with source writes
-and deletion. Model serialization itself provides neither durability nor CAS;
-see [storage.md](storage.md) for the storage traits, SQLite adapter, and
-opportunistic batching wrappers.
+Pending, settled, and failed projections are maintained atomically with source
+and view writes in SQLite. Model serialization itself provides neither durability
+nor CAS; see [storage.md](storage.md) for the storage traits, SQLite adapter,
+indexes, and opportunistic batching wrappers.
 
 ## Differences from the prototype and open decisions
 
@@ -382,8 +385,10 @@ project reuse has no registration-generation fence against old notifications.
 Record generations do not restore that upstream isolation. Namespace mapping
 and project reuse need explicit policies before those use cases are supported.
 
-`Metadata` remains a string-to-JSON map of optional worker hints. Correctness must
-not depend on a hint being present. The prototype's additive string-set union is
-not applicable: JSON conflict handling, out-of-order merging, and size limits
-remain open. Task ownership, execution journals, scheduling, and worker transports
-remain outside this model implementation.
+`Metadata` is implemented as a bounded causal semilattice (`Metadata`,
+`MetadataEntry`, `MetadataLimits`) of timestamp-tagged optional worker hints,
+with associative/commutative/idempotent out-of-order merging and opportunistic
+pruning. Correctness never depends on a hint being present. For system-level
+scheduling and task coordination, see [`design.md`](design.md) and
+[`src/tasks/`](../src/tasks/mod.rs) (`DemandTaskCoordinator` and
+`LifecycleTaskCoordinator`).

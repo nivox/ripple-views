@@ -42,6 +42,7 @@ fn demand() -> ImpactDemand {
             })
             .collect(),
         covered: BTreeMap::new(),
+        failure: None,
     }
 }
 
@@ -405,6 +406,7 @@ fn shared_price_variant_product_snapshots_preserve_scope_and_independent_bounds(
             ImpactDemand {
                 pending: continuations,
                 covered: BTreeMap::new(),
+                failure: None,
             },
         )]),
         settled_at: None,
@@ -603,6 +605,7 @@ fn recursive_relationship_repeats_and_advances_shared_continuations() {
             ),
         ]),
         covered: BTreeMap::new(),
+        failure: None,
     };
     let mut child = SourceEntityState {
         entity: source("Category", "B"),

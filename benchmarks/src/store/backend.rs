@@ -9,8 +9,8 @@ use ripple_views::{
     model::WallTime,
     sqlite::SqliteEntityStore,
     store::{
-        BulkWriteOutcome, ConditionalWrite, EntityStateStore, ReadManyOutcome, SourceEntityStore,
-        StoreError, StoreRevision, Versioned, ViewEntityStore, WriteOutcome,
+        BulkWriteOutcome, ConditionalWrite, EntityStateStore, PendingEntry, ReadManyOutcome,
+        SourceEntityStore, StoreError, StoreRevision, Versioned, ViewEntityStore, WriteOutcome,
     },
 };
 use serde::Serialize;
@@ -290,6 +290,14 @@ where
         limit: usize,
     ) -> std::result::Result<Vec<(K, StoreRevision)>, StoreError> {
         self.inner.scan_settled(cutoff, limit).await
+    }
+
+    async fn scan_pending(
+        &self,
+        after: Option<&PendingEntry<K>>,
+        limit: usize,
+    ) -> std::result::Result<Vec<PendingEntry<K>>, StoreError> {
+        self.inner.scan_pending(after, limit).await
     }
 }
 

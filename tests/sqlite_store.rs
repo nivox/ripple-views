@@ -333,6 +333,7 @@ async fn pending_age_indexes_track_conditional_updates_and_unsigned_times() {
                 ),
             ]),
             covered: BTreeMap::new(),
+            failure: None,
         },
     );
     sources.write(&put(pending.clone())).await.unwrap();
@@ -562,6 +563,7 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
         ImpactDemand {
             pending: BTreeMap::new(),
             covered: BTreeMap::from([(c1, 11)]),
+            failure: None,
         },
     );
     src.settled_at = Some(WallTime(100));
@@ -571,8 +573,8 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
     );
     let pending_sources: i64 = conn
         .query_row(
-            "SELECT count(*) FROM source_entities INDEXED BY source_entities_by_pending_age
-             WHERE pending_since IS NOT NULL",
+            "SELECT count(*) FROM source_entities INDEXED BY source_entities_by_eligibility
+             WHERE eligible_at IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -600,8 +602,8 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
     );
     let pending_since: Option<i64> = conn
         .query_row(
-            "SELECT pending_since FROM source_entities INDEXED BY source_entities_by_pending_age
-             WHERE pending_since IS NOT NULL",
+            "SELECT pending_since FROM source_entities INDEXED BY source_entities_by_eligibility
+             WHERE eligible_at IS NOT NULL",
             [],
             |row| row.get(0),
         )
@@ -859,5 +861,150 @@ async fn padded_bulk_reads_handle_partial_full_and_multi_chunk_batches() {
             .filter(|(k, r)| k == &items[0].entity && r.is_some())
             .count(),
         2
+    );
+}
+
+#[tokio::test]
+async fn scan_pending_keyset_pagination_scan_failed_and_query_plans() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scan_pending.sqlite");
+    let db = SqliteEntityStore::open(&path).await.unwrap();
+    let sources = db.source_builder().build().await.unwrap();
+    let views = db.view_builder().build().await.unwrap();
+
+    // Insert 5 sources with equal-timestamp ties and 1 with FailureState
+    let mut s_writes = Vec::new();
+    for i in 0..5 {
+        let mut s = source(&format!("s{i:02}"));
+        let ts = if i < 3 { 10 } else { 20 };
+        s.impacts.insert(
+            "rel".into(),
+            ImpactDemand {
+                pending: BTreeMap::from([(
+                    ImpactContinuation {
+                        view_id: "v".into(),
+                        view_dependency_id: "d".into(),
+                    },
+                    Bounds::at(ts),
+                )]),
+                covered: BTreeMap::new(),
+                failure: None,
+            },
+        );
+        if i == 2 {
+            s.record_resolution_failure("rel", 100, Some("boom".into()));
+        }
+        s_writes.push(put(s));
+    }
+    sources.write_many(&s_writes).await.unwrap();
+
+    // Keyset pagination in pages of 2 must return all 5 in (eligible_at, pending_since, key) order
+    let p1 = sources.scan_pending(None, 2).await.unwrap();
+    assert_eq!(p1.len(), 2);
+    assert_eq!(p1[0].key.entity_id, "s00");
+    assert_eq!(p1[1].key.entity_id, "s01");
+
+    let p2 = sources.scan_pending(p1.last(), 2).await.unwrap();
+    assert_eq!(p2.len(), 2);
+    assert_eq!(p2[0].key.entity_id, "s03");
+    assert_eq!(p2[1].key.entity_id, "s04");
+
+    let p3 = sources.scan_pending(p2.last(), 2).await.unwrap();
+    assert_eq!(p3.len(), 1);
+    assert_eq!(p3[0].key.entity_id, "s02");
+    assert_eq!(p3[0].eligible_at, 100);
+    assert_eq!(p3[0].pending_since, 10);
+
+    // Partial failure index returns only failed source
+    let failed_sources = sources.scan_failed(Some("shop"), 10).await.unwrap();
+    assert_eq!(failed_sources.len(), 1);
+    assert_eq!(failed_sources[0].key.entity_id, "s02");
+
+    // Views with failure
+    let mut v1 = view("v1", 10);
+    v1.record_refresh_failure(50, Some("err".into()));
+    let v2 = view("v2", 20);
+    views.write_many(&[put(v1), put(v2)]).await.unwrap();
+
+    let vp = views.scan_pending(None, 10).await.unwrap();
+    assert_eq!(vp.len(), 2);
+    assert_eq!(vp[0].key.entity_id, "v2");
+    assert_eq!(vp[1].key.entity_id, "v1");
+    assert_eq!(vp[1].eligible_at, 50);
+
+    let failed_views = views
+        .scan_failed(Some("shop"), Some("Product"), 10)
+        .await
+        .unwrap();
+    assert_eq!(failed_views.len(), 1);
+    assert_eq!(failed_views[0].key.entity_id, "v1");
+
+    // Verify EXPLAIN QUERY PLAN uses covering/partial indexes without TEMP B-TREE
+    let conn = Connection::open(&path).unwrap();
+    let explain = |sql: &str| -> String {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join(" | ")
+    };
+
+    let src_plan = explain(
+        "SELECT project_id, entity_type, entity_id, eligible_at, pending_since
+         FROM source_entities
+         WHERE eligible_at IS NOT NULL
+           AND (eligible_at, pending_since, project_id, entity_type, entity_id) > (0, 0, 'a', 'b', 'c')
+         ORDER BY eligible_at ASC, pending_since ASC, project_id ASC, entity_type ASC, entity_id ASC
+         LIMIT 10",
+    );
+    assert!(
+        src_plan.contains("source_entities_by_eligibility"),
+        "unexpected source scan plan: {src_plan}"
+    );
+    assert!(
+        !src_plan.contains("TEMP B-TREE"),
+        "source scan used temp sort: {src_plan}"
+    );
+
+    let view_plan = explain(
+        "SELECT project_id, view_id, instance_id, incarnation, entity_id, eligible_at, pending_since
+         FROM view_entities
+         WHERE eligible_at IS NOT NULL
+           AND (eligible_at, pending_since, project_id, view_id, instance_id, incarnation, entity_id) > (0, 0, 'a', 'b', 'c', 'd', 'e')
+         ORDER BY eligible_at ASC, pending_since ASC, project_id ASC, view_id ASC, instance_id ASC, incarnation ASC, entity_id ASC
+         LIMIT 10",
+    );
+    assert!(
+        view_plan.contains("view_entities_by_eligibility"),
+        "unexpected view scan plan: {view_plan}"
+    );
+    assert!(
+        !view_plan.contains("TEMP B-TREE"),
+        "view scan used temp sort: {view_plan}"
+    );
+
+    let failed_src_plan = explain(
+        "SELECT project_id, entity_type, entity_id, eligible_at, pending_since
+         FROM source_entities
+         WHERE failed = 1 AND project_id = 'shop'
+         ORDER BY eligible_at ASC
+         LIMIT 10",
+    );
+    assert!(
+        failed_src_plan.contains("source_entities_by_failed"),
+        "unexpected failed source plan: {failed_src_plan}"
+    );
+
+    let failed_view_plan = explain(
+        "SELECT project_id, view_id, instance_id, incarnation, entity_id, eligible_at, pending_since
+         FROM view_entities
+         WHERE failed = 1 AND project_id = 'shop' AND view_id = 'Product'
+         ORDER BY eligible_at ASC
+         LIMIT 10",
+    );
+    assert!(
+        failed_view_plan.contains("view_entities_by_failed"),
+        "unexpected failed view plan: {failed_view_plan}"
     );
 }

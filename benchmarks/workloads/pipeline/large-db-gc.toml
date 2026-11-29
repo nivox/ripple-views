@@ -1,0 +1,61 @@
+version = 1
+seed = 707
+
+[config]
+layout = "shared-file"
+store_mode = "batched"
+read_concurrency = 4
+batch_items = 256
+queue_capacity = 64
+callers = 8
+call_batch_size = 4
+max_cas_retries = 1024
+repetitions = 2
+periodic_reconcile_ms = 0
+resolver_workers = 4
+materializer_workers = 4
+resolver_batch_size = 64
+materializer_batch_size = 64
+gc_retention_ms = 5
+gc_batch_limit = 256
+
+[matrix]
+layout = ["shared-file", "split-file"]
+gc_interval_ms = [0, 25]
+
+[projects]
+count = 4
+instances_per_view = 1
+
+[views.ProductView]
+root = "Product"
+stability_period_ms = 0
+max_latency_ms = 0
+
+[entities.Product]
+count = 2000
+
+[entities.Variant]
+count = 2000
+parent = "Product"
+fanout = 1
+
+[[phases]]
+name = "preseed-settled"
+timing = "setup"
+drain = true
+
+[[phases.operations]]
+entities = ["Variant"]
+count = 6000
+pattern = "distinct"
+
+[[phases]]
+name = "live-under-gc"
+timing = "benchmark"
+drain = true
+
+[[phases.operations]]
+entities = ["Variant", "Product"]
+count = 1500
+pattern = "uniform"

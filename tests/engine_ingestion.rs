@@ -479,12 +479,21 @@ async fn batch_coalescing_out_of_order_and_metadata_limits() {
 
     let updates = observer.take_sources();
     assert_eq!(updates.len(), 1);
-    assert_eq!(updates[0].pending_since, Some(10));
+    assert_eq!(
+        updates[0].pending,
+        Some(ViewPendingSchedule {
+            eligible_at: 10,
+            pending_since: 10,
+        })
+    );
     assert_eq!(
         updates[0].relationships,
         vec![RelationshipDemandUpdate {
             relationship_id: "variant-prices".into(),
-            pending_since: Some(10),
+            pending: Some(ViewPendingSchedule {
+                eligible_at: 10,
+                pending_since: 10,
+            }),
         }]
     );
 }
@@ -747,6 +756,14 @@ impl EntityStateStore<EntityRef, SourceEntityState> for ConflictInjectingSourceS
     ) -> Result<Vec<(EntityRef, ripple_views::store::StoreRevision)>, StoreError> {
         self.inner.scan_settled(cutoff, limit).await
     }
+
+    async fn scan_pending(
+        &self,
+        after: Option<&ripple_views::store::PendingEntry<EntityRef>>,
+        limit: usize,
+    ) -> Result<Vec<ripple_views::store::PendingEntry<EntityRef>>, StoreError> {
+        self.inner.scan_pending(after, limit).await
+    }
 }
 
 impl SourceEntityStore for ConflictInjectingSourceStore {}
@@ -846,6 +863,14 @@ impl EntityStateStore<ViewEntityRef, ViewEntityState> for FailingViewStore {
         _cutoff: WallTime,
         _limit: usize,
     ) -> Result<Vec<(ViewEntityRef, ripple_views::store::StoreRevision)>, StoreError> {
+        Err(StoreError::new("view store unavailable"))
+    }
+
+    async fn scan_pending(
+        &self,
+        _after: Option<&ripple_views::store::PendingEntry<ViewEntityRef>>,
+        _limit: usize,
+    ) -> Result<Vec<ripple_views::store::PendingEntry<ViewEntityRef>>, StoreError> {
         Err(StoreError::new("view store unavailable"))
     }
 }

@@ -5,13 +5,13 @@
 use super::{
     metrics::EngineMetrics,
     observer::{
-        DemandObserver, GcCandidate, GcCandidateReceiver, RelationshipDemandUpdate,
-        SourceDemandUpdate, ViewDemandUpdate,
+        DemandObserver, GcCandidate, GcCandidateReceiver, PendingSchedule,
+        RelationshipDemandUpdate, SourceDemandUpdate, ViewDemandUpdate,
     },
 };
 use crate::{
     config::{CompiledCatalogHandle, ConfigStoreError, ProjectStore},
-    model::{EntityRef, ImpactDemand, ViewEntityRef, WallClock, WallTime},
+    model::{EntityRef, ViewEntityRef, WallClock, WallTime},
     store::{ConditionalWrite, SourceEntityStore, StoreError, ViewEntityStore},
 };
 use async_trait::async_trait;
@@ -235,14 +235,14 @@ impl DefaultGarbageCollector {
                             .filter(|(_, impact)| impact.has_pending())
                             .map(|(rel_id, _)| RelationshipDemandUpdate {
                                 relationship_id: rel_id.clone(),
-                                pending_since: None,
+                                pending: None,
                             })
                             .collect();
                         updates_by_key.insert(
                             key.clone(),
                             SourceDemandUpdate {
                                 entity: key.clone(),
-                                pending_since: None,
+                                pending: None,
                                 relationships: rels,
                             },
                         );
@@ -263,15 +263,27 @@ impl DefaultGarbageCollector {
                         if prev_impact != next_impact {
                             rel_updates.push(RelationshipDemandUpdate {
                                 relationship_id: rel_id,
-                                pending_since: next_impact.and_then(ImpactDemand::pending_since),
+                                pending: next_impact.and_then(|impact| {
+                                    Some(PendingSchedule {
+                                        eligible_at: impact.eligible_at()?,
+                                        pending_since: impact.pending_since()?,
+                                    })
+                                }),
                             });
                         }
                     }
+                    let pending = match (next_state.eligible_at(), next_state.pending_since()) {
+                        (Some(eligible_at), Some(pending_since)) => Some(PendingSchedule {
+                            eligible_at,
+                            pending_since,
+                        }),
+                        _ => None,
+                    };
                     updates_by_key.insert(
                         key.clone(),
                         SourceDemandUpdate {
                             entity: key.clone(),
-                            pending_since: next_state.pending_since(),
+                            pending,
                             relationships: rel_updates,
                         },
                     );

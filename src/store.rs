@@ -1,7 +1,17 @@
 //! Storage contracts for source impact and view refresh demand.
 
-use crate::model::{EntityRef, SourceEntityState, ViewEntityRef, ViewEntityState, WallTime};
+use crate::model::{
+    EntityRef, SourceEntityState, Timestamp, ViewEntityRef, ViewEntityState, WallTime,
+};
 use async_trait::async_trait;
+
+/// Index-only summary of a pending entity returned by `scan_pending`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PendingEntry<K> {
+    pub eligible_at: Timestamp,
+    pub pending_since: Timestamp,
+    pub key: K,
+}
 
 /// An opaque, backend-managed token scoped to a store and entity key.
 ///
@@ -157,6 +167,13 @@ pub trait EntityStateStore<K, E>: Send + Sync {
         cutoff: WallTime,
         limit: usize,
     ) -> Result<Vec<(K, StoreRevision)>, StoreError>;
+
+    /// Index-only keyset scan of pending entities ordered by `(eligible_at, pending_since, key)`.
+    async fn scan_pending(
+        &self,
+        after: Option<&PendingEntry<K>>,
+        limit: usize,
+    ) -> Result<Vec<PendingEntry<K>>, StoreError>;
 }
 
 pub trait SourceEntityStore: EntityStateStore<EntityRef, SourceEntityState> {}

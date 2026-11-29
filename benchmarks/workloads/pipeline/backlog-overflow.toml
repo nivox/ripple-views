@@ -1,0 +1,69 @@
+version = 1
+seed = 202
+
+[config]
+layout = "shared-file"
+store_mode = "batched"
+read_concurrency = 4
+batch_items = 256
+queue_capacity = 64
+callers = 8
+call_batch_size = 1
+max_cas_retries = 1024
+repetitions = 2
+max_ready_sources = 128
+source_low_watermark = 32
+max_ready_views = 128
+view_low_watermark = 32
+refill_page_size = 64
+observer_channel_capacity = 128
+periodic_reconcile_ms = 0
+resolver_workers = 4
+materializer_workers = 4
+resolver_batch_size = 16
+materializer_batch_size = 16
+
+[matrix]
+layout = ["shared-file", "split-file"]
+
+[projects]
+count = 2
+instances_per_view = 1
+
+[views.ProductView]
+root = "Product"
+stability_period_ms = 0
+max_latency_ms = 0
+
+[entities.Product]
+count = 1000
+
+[entities.Variant]
+count = 1000
+parent = "Product"
+fanout = 2
+
+[entities.Price]
+count = 1000
+parent = "Variant"
+fanout = 2
+
+[[phases]]
+name = "preseed-backlog"
+timing = "setup"
+drain = false
+
+[[phases.operations]]
+entities = ["Price"]
+count = 1000
+pattern = "distinct"
+
+[[phases]]
+name = "drain-plus-live"
+timing = "benchmark"
+drain = true
+
+[[phases.operations]]
+entities = ["Price", "Product"]
+count = 500
+pattern = "uniform"

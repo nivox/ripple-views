@@ -1,0 +1,62 @@
+version = 1
+seed = 42
+
+[config]
+layout = "shared-file"
+store_mode = "batched"
+read_concurrency = 4
+batch_items = 256
+queue_capacity = 64
+callers = 8
+call_batch_size = 1
+max_cas_retries = 1024
+repetitions = 2
+max_ready_sources = 4096
+source_low_watermark = 1024
+max_ready_views = 4096
+view_low_watermark = 1024
+refill_page_size = 512
+observer_channel_capacity = 1024
+periodic_reconcile_ms = 0
+resolver_workers = 4
+materializer_workers = 4
+resolver_batch_size = 32
+materializer_batch_size = 32
+resolver_page_size = 64
+
+[matrix]
+layout = ["shared-file", "split-file"]
+store_mode = ["direct", "batched"]
+resolver_workers = [2, 8]
+
+[projects]
+count = 4
+instances_per_view = 1
+
+[views.ProductView]
+root = "Product"
+stability_period_ms = 0
+max_latency_ms = 0
+
+[entities.Product]
+count = 1000
+
+[entities.Variant]
+count = 2000
+parent = "Product"
+fanout = 1
+
+[entities.Price]
+count = 2000
+parent = "Variant"
+fanout = 2
+
+[[phases]]
+name = "steady-multi-hop"
+timing = "benchmark"
+drain = true
+
+[[phases.operations]]
+entities = ["Price", "Variant", "Product"]
+count = 1000
+pattern = "uniform"

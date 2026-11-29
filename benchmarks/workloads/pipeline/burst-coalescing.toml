@@ -1,0 +1,56 @@
+version = 1
+seed = 101
+
+[config]
+layout = "shared-file"
+store_mode = "batched"
+read_concurrency = 4
+batch_items = 256
+queue_capacity = 64
+callers = 8
+call_batch_size = 1
+max_cas_retries = 1024
+repetitions = 2
+periodic_reconcile_ms = 0
+resolver_workers = 4
+materializer_workers = 4
+resolver_batch_size = 32
+materializer_batch_size = 32
+
+[matrix]
+layout = ["shared-file", "split-file"]
+callers = [4, 16]
+
+[projects]
+count = 2
+instances_per_view = 1
+
+[views.ProductView]
+root = "Product"
+stability_period_ms = 10
+max_latency_ms = 40
+
+[entities.Product]
+count = 500
+
+[entities.Variant]
+count = 1000
+parent = "Product"
+fanout = 1
+
+[entities.Price]
+count = 1000
+parent = "Variant"
+fanout = 1
+
+[[phases]]
+name = "hot-burst"
+timing = "benchmark"
+drain = true
+
+[[phases.operations]]
+entities = ["Price", "Product"]
+count = 1000
+pattern = "hot_set"
+hot_projects = 1
+hot_entities = 8

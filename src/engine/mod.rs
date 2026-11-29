@@ -18,18 +18,19 @@ pub use ingest::{
 };
 pub use metrics::EngineMetrics;
 pub use observer::{
-    DEFAULT_GC_CANDIDATE_CAPACITY, DemandObserver, EngineDiagnostic, EngineDiagnosticReporter,
-    GcCandidate, GcCandidateObserver, GcCandidateReceiver, GcCandidateSender, GenerationGenerator,
-    NoopDemandObserver, NoopEngineDiagnosticReporter, NoopGcCandidateObserver,
-    RelationshipDemandUpdate, SourceDemandUpdate, UuidGenerationGenerator, ViewDemandUpdate,
-    ViewPendingSchedule, gc_candidate_channel,
+    DEFAULT_GC_CANDIDATE_CAPACITY, DemandObserver, DemandObserverGuard, EngineDiagnostic,
+    EngineDiagnosticReporter, GcCandidate, GcCandidateObserver, GcCandidateReceiver,
+    GcCandidateSender, GenerationGenerator, NoopDemandObserver, NoopEngineDiagnosticReporter,
+    NoopGcCandidateObserver, PendingSchedule, RecordFailureOutcome, RelationshipDemandUpdate,
+    SourceDemandUpdate, UuidGenerationGenerator, ViewDemandUpdate, ViewPendingSchedule,
+    gc_candidate_channel,
 };
 pub use refresh::{
     DefaultRefreshCoordinator, RefreshCoordinator, RefreshError, ViewRefreshCompletion,
-    ViewRefreshSettleOutcome,
+    ViewRefreshFailure, ViewRefreshSettleOutcome,
 };
 pub use resolve::{
-    DefaultResolutionCoordinator, ResolutionCompletion, ResolutionCoordinator,
+    DefaultResolutionCoordinator, ResolutionCompletion, ResolutionCoordinator, ResolutionFailure,
     ResolutionSettleOutcome, ResolutionTargetPage, ResolutionTargetPlan, ResolveError,
     plan_resolution_targets,
 };
@@ -134,10 +135,13 @@ impl EngineBuilder {
     }
 
     pub fn build(self) -> Engine {
+        let observer_hub = Arc::new(observer::DemandObserverHub::new(self.deps.observer.clone()));
+        let observer: Arc<dyn DemandObserver> = observer_hub.clone();
+
         let demand_writer = DemandWriter::new(
             self.deps.sources.clone(),
             self.deps.views.clone(),
-            self.deps.observer.clone(),
+            observer.clone(),
             self.deps.generations.clone(),
             self.deps.metadata_limits,
             self.deps.max_cas_retries,
@@ -159,7 +163,7 @@ impl EngineBuilder {
                 self.deps.projects.clone(),
                 self.deps.sources.clone(),
                 demand_writer,
-                self.deps.observer.clone(),
+                observer.clone(),
                 self.deps.diagnostics.clone(),
                 self.deps.gc_observer.clone(),
                 self.deps.clock.clone(),
@@ -171,7 +175,7 @@ impl EngineBuilder {
             Arc::new(DefaultRefreshCoordinator::new(
                 self.deps.catalog.clone(),
                 self.deps.views.clone(),
-                self.deps.observer.clone(),
+                observer.clone(),
                 self.deps.diagnostics.clone(),
                 self.deps.gc_observer.clone(),
                 self.deps.clock.clone(),
@@ -190,7 +194,7 @@ impl EngineBuilder {
                 self.deps.projects.clone(),
                 self.deps.sources.clone(),
                 self.deps.views.clone(),
-                self.deps.observer.clone(),
+                observer,
                 self.deps.gc_candidates.clone(),
                 self.deps.clock.clone(),
                 self.deps.max_cas_retries,
@@ -203,6 +207,7 @@ impl EngineBuilder {
             resolver,
             refresher,
             gc,
+            observer_hub,
         }
     }
 }
@@ -213,6 +218,7 @@ pub struct Engine {
     resolver: Arc<dyn ResolutionCoordinator>,
     refresher: Arc<dyn RefreshCoordinator>,
     gc: Arc<dyn GarbageCollector>,
+    observer_hub: Arc<observer::DemandObserverHub>,
 }
 
 impl Engine {
@@ -222,6 +228,11 @@ impl Engine {
 
     pub fn builder(deps: EngineDeps) -> EngineBuilder {
         EngineBuilder::new(deps)
+    }
+
+    /// Attach a `DemandObserver` at runtime; the returned guard detaches it on drop.
+    pub fn attach_demand_observer(&self, observer: Arc<dyn DemandObserver>) -> DemandObserverGuard {
+        self.observer_hub.attach(observer)
     }
 
     /// Submit a batch of upstream changes for durable demand persistence.
@@ -276,6 +287,28 @@ impl Engine {
             .expect("settle_resolutions returns one outcome per input"))
     }
 
+    /// Record a batch of resolution failures via CAS, updating `FailureState` and `eligible_at`.
+    pub async fn record_resolution_failures(
+        &self,
+        failures: &[ResolutionFailure],
+    ) -> Result<Vec<RecordFailureOutcome>, ResolveError> {
+        self.resolver.record_resolution_failures(failures).await
+    }
+
+    /// Convenience wrapper for recording a single resolution failure.
+    pub async fn record_resolution_failure(
+        &self,
+        failure: &ResolutionFailure,
+    ) -> Result<RecordFailureOutcome, ResolveError> {
+        let mut outcomes = self
+            .resolver
+            .record_resolution_failures(std::slice::from_ref(failure))
+            .await?;
+        Ok(outcomes
+            .pop()
+            .expect("record_resolution_failures returns one outcome per input"))
+    }
+
     /// Settle a batch of view refresh completions.
     pub async fn settle_view_refreshes(
         &self,
@@ -296,6 +329,28 @@ impl Engine {
         Ok(outcomes
             .pop()
             .expect("settle_view_refreshes returns one outcome per input"))
+    }
+
+    /// Record a batch of view refresh failures via CAS, updating `FailureState` and `eligible_at`.
+    pub async fn record_view_refresh_failures(
+        &self,
+        failures: &[ViewRefreshFailure],
+    ) -> Result<Vec<RecordFailureOutcome>, RefreshError> {
+        self.refresher.record_view_refresh_failures(failures).await
+    }
+
+    /// Convenience wrapper for recording a single view refresh failure.
+    pub async fn record_view_refresh_failure(
+        &self,
+        failure: &ViewRefreshFailure,
+    ) -> Result<RecordFailureOutcome, RefreshError> {
+        let mut outcomes = self
+            .refresher
+            .record_view_refresh_failures(std::slice::from_ref(failure))
+            .await?;
+        Ok(outcomes
+            .pop()
+            .expect("record_view_refresh_failures returns one outcome per input"))
     }
 
     pub async fn sweep_settled_sources(

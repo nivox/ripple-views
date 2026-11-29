@@ -2,6 +2,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::time::Duration;
 
 /// Logical source time, expressed in a consistent caller-selected unit.
 pub type Timestamp = u64;
@@ -49,6 +51,128 @@ impl WallClock for SystemWallClock {
             .unwrap_or_default()
             .as_millis() as u64;
         WallTime(millis)
+    }
+}
+
+/// Time unit used when adapting `WallClock` or `ManualSourceClock` to logical `Timestamp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimestampUnit {
+    Millis,
+    Secs,
+}
+
+impl TimestampUnit {
+    pub fn from_millis(self, millis: u64) -> Timestamp {
+        match self {
+            Self::Millis => millis,
+            Self::Secs => millis / 1_000,
+        }
+    }
+
+    pub fn to_duration(self, delta: LogicalDuration) -> Duration {
+        match self {
+            Self::Millis => Duration::from_millis(delta),
+            Self::Secs => Duration::from_secs(delta),
+        }
+    }
+
+    pub fn from_duration(self, duration: Duration) -> LogicalDuration {
+        match self {
+            Self::Millis => u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+            Self::Secs => duration.as_secs(),
+        }
+    }
+}
+
+/// Provides current logical source time and real-time wait conversion for `eligible_at` scheduling.
+pub trait SourceClock: Send + Sync {
+    fn now(&self) -> Timestamp;
+    fn duration_until(&self, target: Timestamp) -> Option<Duration>;
+    fn duration_to_logical(&self, duration: Duration) -> LogicalDuration;
+}
+
+/// `SourceClock` adapter backed by a `WallClock` and a `TimestampUnit`.
+#[derive(Clone)]
+pub struct WallClockSourceClock {
+    clock: Arc<dyn WallClock>,
+    unit: TimestampUnit,
+}
+
+impl WallClockSourceClock {
+    pub fn new(clock: Arc<dyn WallClock>, unit: TimestampUnit) -> Self {
+        Self { clock, unit }
+    }
+
+    pub fn millis(clock: Arc<dyn WallClock>) -> Self {
+        Self::new(clock, TimestampUnit::Millis)
+    }
+
+    pub fn secs(clock: Arc<dyn WallClock>) -> Self {
+        Self::new(clock, TimestampUnit::Secs)
+    }
+}
+
+impl SourceClock for WallClockSourceClock {
+    fn now(&self) -> Timestamp {
+        self.unit.from_millis(self.clock.now().0)
+    }
+
+    fn duration_until(&self, target: Timestamp) -> Option<Duration> {
+        let now = self.now();
+        if target <= now {
+            None
+        } else {
+            Some(self.unit.to_duration(target - now))
+        }
+    }
+
+    fn duration_to_logical(&self, duration: Duration) -> LogicalDuration {
+        self.unit.from_duration(duration)
+    }
+}
+
+/// Deterministic `SourceClock` for tests and logical-clock deployments.
+#[derive(Debug)]
+pub struct ManualSourceClock {
+    now: AtomicU64,
+    unit: TimestampUnit,
+}
+
+impl ManualSourceClock {
+    pub fn new(initial: Timestamp, unit: TimestampUnit) -> Self {
+        Self {
+            now: AtomicU64::new(initial),
+            unit,
+        }
+    }
+
+    pub fn set(&self, ts: Timestamp) {
+        self.now.store(ts, AtomicOrdering::Release);
+    }
+
+    pub fn advance(&self, delta: LogicalDuration) -> Timestamp {
+        self.now
+            .fetch_add(delta, AtomicOrdering::AcqRel)
+            .saturating_add(delta)
+    }
+}
+
+impl SourceClock for ManualSourceClock {
+    fn now(&self) -> Timestamp {
+        self.now.load(AtomicOrdering::Acquire)
+    }
+
+    fn duration_until(&self, target: Timestamp) -> Option<Duration> {
+        let now = self.now();
+        if target <= now {
+            None
+        } else {
+            Some(self.unit.to_duration(target - now))
+        }
+    }
+
+    fn duration_to_logical(&self, duration: Duration) -> LogicalDuration {
+        self.unit.from_duration(duration)
     }
 }
 
@@ -507,6 +631,43 @@ pub struct ImpactContinuation {
     pub view_dependency_id: Arc<str>,
 }
 
+/// Maximum byte length retained for `FailureState::last_error`.
+pub const MAX_FAILURE_ERROR_LEN: usize = 512;
+
+/// Durable retry/backoff state for a failing demand obligation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailureState {
+    pub consecutive_failures: u32,
+    pub retry_after: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl FailureState {
+    pub fn new(
+        consecutive_failures: u32,
+        retry_after: Timestamp,
+        last_error: Option<String>,
+    ) -> Self {
+        Self {
+            consecutive_failures,
+            retry_after,
+            last_error: last_error.map(truncate_error),
+        }
+    }
+}
+
+fn truncate_error(mut msg: String) -> String {
+    if msg.len() > MAX_FAILURE_ERROR_LEN {
+        let mut end = MAX_FAILURE_ERROR_LEN;
+        while !msg.is_char_boundary(end) {
+            end -= 1;
+        }
+        msg.truncate(end);
+    }
+    msg
+}
+
 /// Pending shared lookup and retained coverage, keyed by relationship ID in `SourceEntityState`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpactDemand {
@@ -517,6 +678,9 @@ pub struct ImpactDemand {
     /// Retained exclusive coverage watermarks per continuation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", with = "pair_map")]
     pub covered: BTreeMap<ImpactContinuation, Timestamp>,
+    /// Present only while `has_pending()` and the last resolution attempt failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureState>,
 }
 
 impl ImpactDemand {
@@ -525,11 +689,21 @@ impl ImpactDemand {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.pending.is_empty() && self.covered.is_empty()
+        self.pending.is_empty() && self.covered.is_empty() && self.failure.is_none()
     }
 
     pub fn pending_since(&self) -> Option<Timestamp> {
         self.pending.values().map(|bounds| bounds.earliest).min()
+    }
+
+    /// Effective scheduling eligibility: `max(pending_since, retry_after)` when pending.
+    pub fn eligible_at(&self) -> Option<Timestamp> {
+        self.pending_since()
+            .map(|ts| self.failure.as_ref().map_or(ts, |f| ts.max(f.retry_after)))
+    }
+
+    pub fn has_failure(&self) -> bool {
+        self.has_pending() && self.failure.is_some()
     }
 }
 
@@ -546,6 +720,9 @@ pub struct RefreshDemand {
     pub eligible_at: Timestamp,
     #[serde(default, skip_serializing_if = "Metadata::is_empty")]
     pub metadata: Metadata,
+    /// Present only when the last refresh attempt failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FailureState>,
 }
 
 impl RefreshDemand {
@@ -555,7 +732,15 @@ impl RefreshDemand {
             bounds,
             eligible_at: timing.eligible_at(bounds),
             metadata,
+            failure: None,
         }
+    }
+
+    /// Effective scheduling eligibility: `max(eligible_at, retry_after)`.
+    pub fn effective_eligible_at(&self) -> Timestamp {
+        self.failure
+            .as_ref()
+            .map_or(self.eligible_at, |f| self.eligible_at.max(f.retry_after))
     }
 }
 
@@ -591,6 +776,38 @@ impl SourceEntityState {
             .values()
             .filter_map(ImpactDemand::pending_since)
             .min()
+    }
+
+    /// Earliest effective eligibility across all pending relationships.
+    pub fn eligible_at(&self) -> Option<Timestamp> {
+        self.impacts
+            .values()
+            .filter_map(ImpactDemand::eligible_at)
+            .min()
+    }
+
+    /// True when at least one pending relationship has a recorded `FailureState`.
+    pub fn has_failure(&self) -> bool {
+        self.impacts.values().any(ImpactDemand::has_failure)
+    }
+
+    /// Record a resolution failure for `relationship_id` if it still has pending demand.
+    pub fn record_resolution_failure(
+        &mut self,
+        relationship_id: &str,
+        retry_after: Timestamp,
+        last_error: Option<String>,
+    ) -> Option<&FailureState> {
+        let impact = self.impacts.get_mut(relationship_id)?;
+        if !impact.has_pending() {
+            return None;
+        }
+        let next_failures = impact
+            .failure
+            .as_ref()
+            .map_or(1, |f| f.consecutive_failures.saturating_add(1));
+        impact.failure = Some(FailureState::new(next_failures, retry_after, last_error));
+        impact.failure.as_ref()
     }
 
     /// Merge incoming demand for `(relationship_id, continuation)`, suppressing or
@@ -648,6 +865,9 @@ impl SourceEntityState {
         };
 
         let mut changed = false;
+        if impact.failure.take().is_some() {
+            changed = true;
+        }
         for continuation in continuations {
             let prev_covered = impact.covered.get(continuation).copied();
             let effective = prev_covered.map_or(covered_through, |c| c.max(covered_through));
@@ -696,6 +916,9 @@ impl SourceEntityState {
         for (rel_id, impact) in &mut self.impacts {
             impact.pending.retain(|c, _| keep(rel_id.as_ref(), c));
             impact.covered.retain(|c, _| keep(rel_id.as_ref(), c));
+            if !impact.has_pending() {
+                impact.failure = None;
+            }
         }
         self.impacts.retain(|_, impact| !impact.is_empty());
 
@@ -760,6 +983,40 @@ impl ViewEntityState {
     pub fn eligible_at(&self) -> Option<Timestamp> {
         match &self.status {
             ViewStatus::Pending { demand, .. } => Some(demand.eligible_at),
+            ViewStatus::Settled { .. } => None,
+        }
+    }
+
+    /// Effective scheduling eligibility: `max(demand.eligible_at, retry_after)` when pending.
+    pub fn effective_eligible_at(&self) -> Option<Timestamp> {
+        match &self.status {
+            ViewStatus::Pending { demand, .. } => Some(demand.effective_eligible_at()),
+            ViewStatus::Settled { .. } => None,
+        }
+    }
+
+    pub fn has_failure(&self) -> bool {
+        matches!(
+            &self.status,
+            ViewStatus::Pending { demand, .. } if demand.failure.is_some()
+        )
+    }
+
+    /// Record a refresh failure if this view entity is still pending.
+    pub fn record_refresh_failure(
+        &mut self,
+        retry_after: Timestamp,
+        last_error: Option<String>,
+    ) -> Option<&FailureState> {
+        match &mut self.status {
+            ViewStatus::Pending { demand, .. } => {
+                let next_failures = demand
+                    .failure
+                    .as_ref()
+                    .map_or(1, |f| f.consecutive_failures.saturating_add(1));
+                demand.failure = Some(FailureState::new(next_failures, retry_after, last_error));
+                demand.failure.as_ref()
+            }
             ViewStatus::Settled { .. } => None,
         }
     }
@@ -848,6 +1105,7 @@ impl ViewEntityState {
                     demand.bounds.earliest =
                         demand.bounds.earliest.max(next_coverage.covered_through);
                     demand.eligible_at = timing.eligible_at(demand.bounds);
+                    demand.failure = None;
                     demand.metadata.prune_before(demand.bounds.earliest);
                     *coverage = Some(next_coverage);
                 }

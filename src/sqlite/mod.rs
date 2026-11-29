@@ -9,8 +9,8 @@ pub use view::{SqliteViewEntityStore, SqliteViewStoreBuilder};
 use crate::{
     model::{Timestamp, WallTime},
     store::{
-        BulkWriteOutcome, ConditionalWrite, ReadManyOutcome, StoreError, StoreRevision, Versioned,
-        WriteOutcome,
+        BulkWriteOutcome, ConditionalWrite, PendingEntry, ReadManyOutcome, StoreError,
+        StoreRevision, Versioned, WriteOutcome,
     },
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params_from_iter, types::ValueRef};
@@ -40,6 +40,11 @@ fn now_nanos() -> u64 {
 /// Encode an unsigned `Timestamp` as an order-preserving signed SQLite `INTEGER`.
 fn encode_ts(ts: Timestamp) -> i64 {
     (ts ^ (1u64 << 63)) as i64
+}
+
+/// Decode an order-preserving signed SQLite `INTEGER` back into an unsigned `Timestamp`.
+fn decode_ts(encoded: i64) -> Timestamp {
+    (encoded as u64) ^ (1u64 << 63)
 }
 
 type ConnectionLane = Arc<Mutex<Connection>>;
@@ -393,6 +398,77 @@ impl SqliteEntityStore {
             .await
             .map_err(StoreError::new)?
     }
+
+    async fn scan_pending<K, E, const N: usize>(
+        &self,
+        table: &'static EntityTableSpec<K, E, N>,
+        after: Option<&PendingEntry<K>>,
+        limit: usize,
+    ) -> Result<Vec<PendingEntry<K>>, StoreError>
+    where
+        K: Clone + Send + 'static,
+    {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let after = after.cloned();
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.reader
+            .run(move |conn| {
+                let mut results = Vec::new();
+                match after {
+                    None => {
+                        let mut stmt = conn
+                            .prepare_cached(&table.sql().scan_pending_head)
+                            .map_err(StoreError::new)?;
+                        let mut rows = stmt
+                            .query(rusqlite::params![limit_i64])
+                            .map_err(StoreError::new)?;
+                        collect_pending_rows(table, &mut rows, &mut results)?;
+                    }
+                    Some(cursor) => {
+                        let mut stmt = conn
+                            .prepare_cached(&table.sql().scan_pending_after)
+                            .map_err(StoreError::new)?;
+                        let key_parts = (table.key_parts)(&cursor.key);
+                        let encoded_eligible = encode_ts(cursor.eligible_at);
+                        let encoded_pending = encode_ts(cursor.pending_since);
+                        let mut params: Vec<SqlValue<'_>> = Vec::with_capacity(N + 3);
+                        params.push(SqlValue(ValueRef::Integer(encoded_eligible)));
+                        params.push(SqlValue(ValueRef::Integer(encoded_pending)));
+                        params.extend(key_parts.iter().map(|s| SqlValue(ValueRef::from(*s))));
+                        params.push(SqlValue(ValueRef::Integer(limit_i64)));
+                        let mut rows = stmt
+                            .query(params_from_iter(params))
+                            .map_err(StoreError::new)?;
+                        collect_pending_rows(table, &mut rows, &mut results)?;
+                    }
+                }
+                Ok(results)
+            })
+            .await
+            .map_err(StoreError::new)?
+    }
+}
+
+fn collect_pending_rows<K, E, const N: usize>(
+    table: &EntityTableSpec<K, E, N>,
+    rows: &mut rusqlite::Rows<'_>,
+    results: &mut Vec<PendingEntry<K>>,
+) -> Result<(), StoreError> {
+    while let Some(row) = rows.next().map_err(StoreError::new)? {
+        let key = (table.decode_key)(row).map_err(StoreError::new)?;
+        let eligible_raw: i64 = row.get(N).map_err(StoreError::new)?;
+        let pending_raw: Option<i64> = row.get(N + 1).map_err(StoreError::new)?;
+        let eligible_at = decode_ts(eligible_raw);
+        let pending_since = pending_raw.map_or(eligible_at, decode_ts);
+        results.push(PendingEntry {
+            eligible_at,
+            pending_since,
+            key,
+        });
+    }
+    Ok(())
 }
 
 async fn run<T: Send + 'static>(
@@ -477,6 +553,8 @@ struct TableSql {
     update: String,
     delete: String,
     scan_settled: String,
+    scan_pending_head: String,
+    scan_pending_after: String,
     padded_bulk_reads: [String; PADDED_READ_SHAPES],
 }
 
@@ -486,14 +564,16 @@ struct EntityTableSpec<K, E, const N: usize> {
     revision_column: &'static str,
     payload_column: &'static str,
     pending_since_column: &'static str,
-    eligible_at_column: Option<&'static str>,
+    eligible_at_column: &'static str,
+    failed_column: &'static str,
     settled_at_column: &'static str,
     init_sql: &'static str,
     key_parts: fn(&K) -> [&str; N],
     decode_key: fn(&rusqlite::Row<'_>) -> rusqlite::Result<K>,
     state_key: fn(&E) -> &K,
     pending_since: fn(&E) -> Option<Timestamp>,
-    eligible_at: Option<fn(&E) -> Option<Timestamp>>,
+    eligible_at: fn(&E) -> Option<Timestamp>,
+    has_failure: fn(&E) -> bool,
     settled_at: fn(&E) -> Option<WallTime>,
     sql: OnceLock<TableSql>,
 }
@@ -518,40 +598,30 @@ impl<K, E, const N: usize> EntityTableSpec<K, E, N> {
         self.sql.get_or_init(|| {
             let name = self.name;
             let columns = self.key_columns.join(", ");
+            let columns_asc = self
+                .key_columns
+                .iter()
+                .map(|col| format!("{col} ASC"))
+                .collect::<Vec<_>>()
+                .join(", ");
             let predicate = self.key_predicate();
             let revision = self.revision_column;
             let payload = self.payload_column;
             let pending_since = self.pending_since_column;
+            let eligible_at = self.eligible_at_column;
+            let failed = self.failed_column;
             let settled_at = self.settled_at_column;
 
-            let (insert, update) = match self.eligible_at_column {
-                Some(eligible_at) => {
-                    let placeholders = vec!["?"; N + 5].join(", ");
-                    (
-                        format!(
-                            "INSERT INTO {name} ({columns}, {revision}, {payload}, {pending_since}, {eligible_at}, {settled_at})
-                             VALUES ({placeholders}) ON CONFLICT ({columns}) DO NOTHING"
-                        ),
-                        format!(
-                            "UPDATE {name} SET {revision} = ?, {payload} = ?, {pending_since} = ?, {eligible_at} = ?, {settled_at} = ?
-                             WHERE {predicate} AND {revision} = ?"
-                        ),
-                    )
-                }
-                None => {
-                    let placeholders = vec!["?"; N + 4].join(", ");
-                    (
-                        format!(
-                            "INSERT INTO {name} ({columns}, {revision}, {payload}, {pending_since}, {settled_at})
-                             VALUES ({placeholders}) ON CONFLICT ({columns}) DO NOTHING"
-                        ),
-                        format!(
-                            "UPDATE {name} SET {revision} = ?, {payload} = ?, {pending_since} = ?, {settled_at} = ?
-                             WHERE {predicate} AND {revision} = ?"
-                        ),
-                    )
-                }
-            };
+            let placeholders = vec!["?"; N + 6].join(", ");
+            let insert = format!(
+                "INSERT INTO {name} ({columns}, {revision}, {payload}, {pending_since}, {eligible_at}, {failed}, {settled_at})
+                 VALUES ({placeholders}) ON CONFLICT ({columns}) DO NOTHING"
+            );
+            let update = format!(
+                "UPDATE {name} SET {revision} = ?, {payload} = ?, {pending_since} = ?, {eligible_at} = ?, {failed} = ?, {settled_at} = ?
+                 WHERE {predicate} AND {revision} = ?"
+            );
+            let key_qmarks = vec!["?"; N].join(", ");
 
             let padded_bulk_reads = std::array::from_fn(|idx| {
                 let count = 1usize << idx;
@@ -567,6 +637,18 @@ impl<K, E, const N: usize> EntityTableSpec<K, E, N> {
                 delete: format!("DELETE FROM {name} WHERE {predicate} AND {revision} = ?"),
                 scan_settled: format!(
                     "SELECT {columns}, {revision} FROM {name} WHERE {settled_at} IS NOT NULL AND {settled_at} <= ? ORDER BY {settled_at} ASC LIMIT ?"
+                ),
+                scan_pending_head: format!(
+                    "SELECT {columns}, {eligible_at}, {pending_since} FROM {name}
+                     WHERE {eligible_at} IS NOT NULL
+                     ORDER BY {eligible_at} ASC, {pending_since} ASC, {columns_asc}
+                     LIMIT ?"
+                ),
+                scan_pending_after: format!(
+                    "SELECT {columns}, {eligible_at}, {pending_since} FROM {name}
+                     WHERE {eligible_at} IS NOT NULL AND ({eligible_at}, {pending_since}, {columns}) > (?, ?, {key_qmarks})
+                     ORDER BY {eligible_at} ASC, {pending_since} ASC, {columns_asc}
+                     LIMIT ?"
                 ),
                 padded_bulk_reads,
             }
@@ -614,6 +696,7 @@ enum PreparedWriteKind {
         payload: String,
         pending_since: Option<i64>,
         eligible_at: Option<i64>,
+        failed: i64,
         settled_at: Option<i64>,
     },
     Update {
@@ -622,6 +705,7 @@ enum PreparedWriteKind {
         payload: String,
         pending_since: Option<i64>,
         eligible_at: Option<i64>,
+        failed: i64,
         settled_at: Option<i64>,
     },
     Delete {
@@ -641,7 +725,8 @@ fn prepare_write<K: Clone, E: Serialize, const N: usize>(
                 revision: now_nanos().to_be_bytes(),
                 payload: serde_json::to_string(state).map_err(StoreError::new)?,
                 pending_since: (table.pending_since)(state).map(encode_ts),
-                eligible_at: table.eligible_at.and_then(|f| f(state)).map(encode_ts),
+                eligible_at: (table.eligible_at)(state).map(encode_ts),
+                failed: i64::from((table.has_failure)(state)),
                 settled_at: (table.settled_at)(state).map(|w| encode_ts(w.0)),
             },
             Some(expected) => match <[u8; 8]>::try_from(expected.as_bytes()) {
@@ -654,7 +739,8 @@ fn prepare_write<K: Clone, E: Serialize, const N: usize>(
                         revision: next.to_be_bytes(),
                         payload: serde_json::to_string(state).map_err(StoreError::new)?,
                         pending_since: (table.pending_since)(state).map(encode_ts),
-                        eligible_at: table.eligible_at.and_then(|f| f(state)).map(encode_ts),
+                        eligible_at: (table.eligible_at)(state).map(encode_ts),
+                        failed: i64::from((table.has_failure)(state)),
                         settled_at: (table.settled_at)(state).map(|w| encode_ts(w.0)),
                     }
                 }
@@ -676,13 +762,13 @@ impl<K> PreparedWrite<K> {
     ) -> Result<WriteOutcome, StoreError> {
         let key_parts = (table.key_parts)(&self.key);
         let sql = table.sql();
-        let has_eligible_at = table.eligible_at_column.is_some();
         let changed = match &self.kind {
             PreparedWriteKind::Insert {
                 revision,
                 payload,
                 pending_since,
                 eligible_at,
+                failed,
                 settled_at,
             } => conn.prepare_cached(&sql.insert).and_then(|mut stmt| {
                 let mut params: Vec<SqlValue<'_>> = key_parts
@@ -692,9 +778,8 @@ impl<K> PreparedWrite<K> {
                 params.push(SqlValue(ValueRef::from(&revision[..])));
                 params.push(SqlValue(ValueRef::from(payload.as_str())));
                 params.push(SqlValue(opt_i64_value(*pending_since)));
-                if has_eligible_at {
-                    params.push(SqlValue(opt_i64_value(*eligible_at)));
-                }
+                params.push(SqlValue(opt_i64_value(*eligible_at)));
+                params.push(SqlValue(ValueRef::Integer(*failed)));
                 params.push(SqlValue(opt_i64_value(*settled_at)));
                 stmt.execute(params_from_iter(params))
             }),
@@ -704,15 +789,15 @@ impl<K> PreparedWrite<K> {
                 payload,
                 pending_since,
                 eligible_at,
+                failed,
                 settled_at,
             } => conn.prepare_cached(&sql.update).and_then(|mut stmt| {
-                let mut params = Vec::with_capacity(N + 6);
+                let mut params = Vec::with_capacity(N + 7);
                 params.push(SqlValue(ValueRef::from(&revision[..])));
                 params.push(SqlValue(ValueRef::from(payload.as_str())));
                 params.push(SqlValue(opt_i64_value(*pending_since)));
-                if has_eligible_at {
-                    params.push(SqlValue(opt_i64_value(*eligible_at)));
-                }
+                params.push(SqlValue(opt_i64_value(*eligible_at)));
+                params.push(SqlValue(ValueRef::Integer(*failed)));
                 params.push(SqlValue(opt_i64_value(*settled_at)));
                 params.extend(key_parts.iter().map(|s| SqlValue(ValueRef::from(*s))));
                 params.push(SqlValue(ValueRef::from(expected.as_bytes())));

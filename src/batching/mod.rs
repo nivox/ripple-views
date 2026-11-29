@@ -14,8 +14,8 @@ use self::{
 use crate::{
     model::{EntityRef, SourceEntityState, ViewEntityRef, ViewEntityState, WallTime},
     store::{
-        BulkWriteOutcome, ConditionalWrite, EntityStateStore, ReadManyOutcome, SourceEntityStore,
-        StoreError, StoreRevision, Versioned, ViewEntityStore, WriteOutcome,
+        BulkWriteOutcome, ConditionalWrite, EntityStateStore, PendingEntry, ReadManyOutcome,
+        SourceEntityStore, StoreError, StoreRevision, Versioned, ViewEntityStore, WriteOutcome,
     },
 };
 use async_trait::async_trait;
@@ -380,6 +380,15 @@ where
     ) -> Result<Vec<(K, StoreRevision)>, StoreError> {
         let _guard = self.direct().await?;
         self.inner.scan_settled(cutoff, limit).await
+    }
+
+    async fn scan_pending(
+        &self,
+        after: Option<&PendingEntry<K>>,
+        limit: usize,
+    ) -> Result<Vec<PendingEntry<K>>, StoreError> {
+        let _guard = self.direct().await?;
+        self.inner.scan_pending(after, limit).await
     }
 }
 

@@ -1,0 +1,70 @@
+version = 1
+seed = 606
+
+[config]
+layout = "shared-file"
+store_mode = "batched"
+read_concurrency = 4
+batch_items = 256
+queue_capacity = 64
+callers = 8
+call_batch_size = 1
+max_cas_retries = 1024
+repetitions = 2
+max_ready_sources = 256
+source_low_watermark = 128
+max_ready_views = 256
+view_low_watermark = 128
+refill_page_size = 64
+observer_channel_capacity = 256
+periodic_reconcile_ms = 250
+resolver_workers = 4
+materializer_workers = 4
+resolver_batch_size = 16
+materializer_batch_size = 16
+retry_base_backoff_ms = 500
+circuit_breaker_threshold = 3
+circuit_breaker_backoff_ms = 500
+
+[matrix]
+layout = ["shared-file", "split-file"]
+poisoned_projects = [0, 1]
+
+[projects]
+count = 10
+instances_per_view = 1
+
+[views.ProductView]
+root = "Product"
+stability_period_ms = 0
+max_latency_ms = 0
+
+[entities.Product]
+count = 200
+
+[entities.Variant]
+count = 200
+parent = "Product"
+fanout = 1
+
+[entities.Price]
+count = 200
+parent = "Variant"
+fanout = 1
+
+[[phases]]
+name = "poisoned-isolation"
+timing = "benchmark"
+drain = true
+
+[[phases.operations]]
+entities = ["Price", "Product"]
+count = 1000
+pattern = "uniform"
+
+[[phases.operations]]
+entities = ["Price"]
+count = 200
+pattern = "hot_set"
+hot_projects = 1
+hot_entities = 60

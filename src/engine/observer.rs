@@ -4,36 +4,57 @@ use crate::{
     config::ProjectViewError,
     model::{EntityRef, Timestamp, ViewEntityRef},
 };
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 use tokio::sync::{Mutex, mpsc};
+
+/// Pending scheduling metadata for a source or view entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingSchedule {
+    pub eligible_at: Timestamp,
+    pub pending_since: Timestamp,
+}
+
+/// Backward-compatible alias for `PendingSchedule`.
+pub type ViewPendingSchedule = PendingSchedule;
+
+/// Outcome of recording a CAS-guarded failure on a source or view entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordFailureOutcome {
+    Recorded {
+        consecutive_failures: u32,
+        retry_after: Timestamp,
+    },
+    NoLongerPending,
+    StaleGeneration,
+    NotFound,
+}
 
 /// Per-relationship pending status emitted after a durable `SourceEntityState` write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelationshipDemandUpdate {
     pub relationship_id: Arc<str>,
-    pub pending_since: Option<Timestamp>,
+    pub pending: Option<PendingSchedule>,
 }
 
 /// Durable source demand update emitted to `DemandObserver` after `WriteOutcome::Success`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceDemandUpdate {
     pub entity: EntityRef,
-    pub pending_since: Option<Timestamp>,
+    pub pending: Option<PendingSchedule>,
     pub relationships: Vec<RelationshipDemandUpdate>,
-}
-
-/// Pending scheduling metadata for a view entity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ViewPendingSchedule {
-    pub eligible_at: Timestamp,
-    pub pending_since: Timestamp,
 }
 
 /// Durable view demand update emitted to `DemandObserver` after `WriteOutcome::Success`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewDemandUpdate {
     pub entity: ViewEntityRef,
-    pub pending: Option<ViewPendingSchedule>,
+    pub pending: Option<PendingSchedule>,
 }
 
 /// Receives batched notifications strictly after durable source/view writes commit.
@@ -49,6 +70,68 @@ pub struct NoopDemandObserver;
 impl DemandObserver for NoopDemandObserver {
     fn on_sources_updated(&self, _updates: &[SourceDemandUpdate]) {}
     fn on_views_updated(&self, _updates: &[ViewDemandUpdate]) {}
+}
+
+/// Fan-out `DemandObserver` hub allowing runtime attachment/detachment of observers
+/// (e.g. event-driven `DemandTaskCoordinator` implementations) with RAII cleanup.
+pub(crate) struct DemandObserverHub {
+    base: Arc<dyn DemandObserver>,
+    next_id: AtomicU64,
+    attached: RwLock<Vec<(u64, Arc<dyn DemandObserver>)>>,
+}
+
+impl DemandObserverHub {
+    pub(crate) fn new(base: Arc<dyn DemandObserver>) -> Self {
+        Self {
+            base,
+            next_id: AtomicU64::new(1),
+            attached: RwLock::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn attach(
+        self: &Arc<Self>,
+        observer: Arc<dyn DemandObserver>,
+    ) -> DemandObserverGuard {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut guard = self.attached.write().unwrap_or_else(|e| e.into_inner());
+        guard.push((id, observer));
+        DemandObserverGuard {
+            hub: self.clone(),
+            id,
+        }
+    }
+}
+
+impl DemandObserver for DemandObserverHub {
+    fn on_sources_updated(&self, updates: &[SourceDemandUpdate]) {
+        self.base.on_sources_updated(updates);
+        let guard = self.attached.read().unwrap_or_else(|e| e.into_inner());
+        for (_, obs) in guard.iter() {
+            obs.on_sources_updated(updates);
+        }
+    }
+
+    fn on_views_updated(&self, updates: &[ViewDemandUpdate]) {
+        self.base.on_views_updated(updates);
+        let guard = self.attached.read().unwrap_or_else(|e| e.into_inner());
+        for (_, obs) in guard.iter() {
+            obs.on_views_updated(updates);
+        }
+    }
+}
+
+/// RAII guard that detaches a dynamically attached `DemandObserver` when dropped.
+pub struct DemandObserverGuard {
+    hub: Arc<DemandObserverHub>,
+    id: u64,
+}
+
+impl Drop for DemandObserverGuard {
+    fn drop(&mut self) {
+        let mut guard = self.hub.attached.write().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(id, _)| *id != self.id);
+    }
 }
 
 /// Non-fatal operational or configuration diagnostic emitted out-of-band without

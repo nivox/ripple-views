@@ -1,0 +1,72 @@
+version = 1
+seed = 505
+
+[config]
+layout = "shared-file"
+store_mode = "batched"
+read_concurrency = 4
+batch_items = 256
+queue_capacity = 64
+callers = 8
+call_batch_size = 1
+max_cas_retries = 1024
+repetitions = 2
+periodic_reconcile_ms = 0
+resolver_workers = 4
+materializer_workers = 4
+resolver_batch_size = 16
+materializer_batch_size = 32
+resolver_page_size = 64
+
+[matrix]
+layout = ["shared-file", "split-file"]
+
+[projects]
+count = 2
+instances_per_view = 1
+
+[views.ProductView]
+root = "Product"
+stability_period_ms = 0
+max_latency_ms = 0
+
+[views.CatalogView]
+root = "Catalog"
+stability_period_ms = 0
+max_latency_ms = 0
+
+[entities.Product]
+count = 400
+
+[entities.PromoRule]
+count = 50
+parent = "Product"
+fanout = 250
+
+[entities.Catalog]
+count = 8
+
+[entities.Item]
+count = 600
+parent = "Catalog"
+fanout = 2
+
+[[phases]]
+name = "high-fanout-paginated"
+timing = "benchmark"
+drain = true
+
+[[phases.operations]]
+entities = ["PromoRule"]
+count = 40
+pattern = "uniform"
+
+[[phases]]
+name = "high-fanin-celebrity"
+timing = "benchmark"
+drain = true
+
+[[phases.operations]]
+entities = ["Item"]
+count = 800
+pattern = "uniform"

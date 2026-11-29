@@ -1,14 +1,13 @@
 //! Shared CAS read-modify-write demand merger for ingestion and resolution.
 
 use super::observer::{
-    DemandObserver, GenerationGenerator, RelationshipDemandUpdate, SourceDemandUpdate,
-    ViewDemandUpdate, ViewPendingSchedule,
+    DemandObserver, GenerationGenerator, PendingSchedule, RelationshipDemandUpdate,
+    SourceDemandUpdate, ViewDemandUpdate,
 };
 use crate::{
     model::{
-        Bounds, EntityRef, ImpactContinuation, ImpactDemand, Metadata, MetadataLimits,
-        RefreshDemand, RefreshTiming, SourceEntityState, ViewEntityRef, ViewEntityState,
-        ViewStatus,
+        Bounds, EntityRef, ImpactContinuation, Metadata, MetadataLimits, RefreshDemand,
+        RefreshTiming, SourceEntityState, ViewEntityRef, ViewEntityState, ViewStatus,
     },
     store::{ConditionalWrite, SourceEntityStore, StoreError, Versioned, ViewEntityStore},
 };
@@ -181,16 +180,28 @@ impl DemandWriter {
                     if prev_impact != next_impact {
                         rel_updates.push(RelationshipDemandUpdate {
                             relationship_id: rel_id.clone(),
-                            pending_since: next_impact.and_then(ImpactDemand::pending_since),
+                            pending: next_impact.and_then(|impact| {
+                                Some(PendingSchedule {
+                                    eligible_at: impact.eligible_at()?,
+                                    pending_since: impact.pending_since()?,
+                                })
+                            }),
                         });
                     }
                 }
 
+                let pending = match (next_state.eligible_at(), next_state.pending_since()) {
+                    (Some(eligible_at), Some(pending_since)) => Some(PendingSchedule {
+                        eligible_at,
+                        pending_since,
+                    }),
+                    _ => None,
+                };
                 updates_by_key.insert(
                     key.clone(),
                     SourceDemandUpdate {
                         entity: key.clone(),
-                        pending_since: next_state.pending_since(),
+                        pending,
                         relationships: rel_updates,
                     },
                 );
@@ -338,8 +349,8 @@ impl DemandWriter {
                     }
                 };
 
-                let pending = next_state.pending_demand().map(|d| ViewPendingSchedule {
-                    eligible_at: d.eligible_at,
+                let pending = next_state.pending_demand().map(|d| PendingSchedule {
+                    eligible_at: d.effective_eligible_at(),
                     pending_since: d.bounds.earliest,
                 });
 

@@ -4,7 +4,8 @@ use super::{
     demand::{DemandWriteError, DemandWriter, SourceDemandDelta, ViewDemandDelta},
     observer::{
         DemandObserver, EngineDiagnostic, EngineDiagnosticReporter, GcCandidate,
-        GcCandidateObserver, RelationshipDemandUpdate, SourceDemandUpdate,
+        GcCandidateObserver, PendingSchedule, RecordFailureOutcome, RelationshipDemandUpdate,
+        SourceDemandUpdate,
     },
 };
 use crate::{
@@ -12,8 +13,8 @@ use crate::{
         CompiledCatalog, CompiledCatalogHandle, CompiledProgress, ConfigStoreError, ProjectStore,
     },
     model::{
-        Bounds, EntityRef, ImpactContinuation, ImpactDemand, Metadata, Project, SourceEntityState,
-        Timestamp, ViewEntityRef, WallClock,
+        Bounds, EntityRef, ImpactContinuation, Metadata, Project, SourceEntityState, Timestamp,
+        ViewEntityRef, WallClock,
     },
     store::{ConditionalWrite, SourceEntityStore, StoreError, Versioned},
 };
@@ -40,6 +41,16 @@ pub struct ResolutionCompletion {
     pub relationship_id: Arc<str>,
     pub continuations: Vec<ImpactContinuation>,
     pub covered_through: Timestamp,
+}
+
+/// Failure reported by an impact resolver for a `(entity, relationship_id)` obligation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolutionFailure {
+    pub entity: EntityRef,
+    pub captured_generation: String,
+    pub relationship_id: Arc<str>,
+    pub retry_after: Timestamp,
+    pub last_error: Option<String>,
 }
 
 /// Per-completion outcome of `settle_resolutions`.
@@ -81,6 +92,11 @@ pub trait ResolutionCoordinator: Send + Sync {
         &self,
         completions: &[ResolutionCompletion],
     ) -> Result<Vec<ResolutionSettleOutcome>, ResolveError>;
+
+    async fn record_resolution_failures(
+        &self,
+        failures: &[ResolutionFailure],
+    ) -> Result<Vec<RecordFailureOutcome>, ResolveError>;
 }
 
 /// Pure output of expanding `ResolutionTargetPage`s against `CompiledCatalog` and `Project`s.
@@ -435,16 +451,210 @@ impl ResolutionCoordinator for DefaultResolutionCoordinator {
                     if prev_impact != next_impact {
                         rel_updates.push(RelationshipDemandUpdate {
                             relationship_id: rel_id,
-                            pending_since: next_impact.and_then(ImpactDemand::pending_since),
+                            pending: next_impact.and_then(|impact| {
+                                Some(PendingSchedule {
+                                    eligible_at: impact.eligible_at()?,
+                                    pending_since: impact.pending_since()?,
+                                })
+                            }),
                         });
                     }
                 }
 
+                let pending = match (next_state.eligible_at(), next_state.pending_since()) {
+                    (Some(eligible_at), Some(pending_since)) => Some(PendingSchedule {
+                        eligible_at,
+                        pending_since,
+                    }),
+                    _ => None,
+                };
                 updates_by_key.insert(
                     key.clone(),
                     SourceDemandUpdate {
                         entity: key.clone(),
-                        pending_since: next_state.pending_since(),
+                        pending,
+                        relationships: rel_updates,
+                    },
+                );
+                writes.push(ConditionalWrite::Put {
+                    expected: Some(versioned.revision),
+                    state: next_state,
+                });
+            }
+
+            if writes.is_empty() {
+                break;
+            }
+
+            let outcome = match self.sources.write_many(&writes).await {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    let msg = err.to_string();
+                    let mut iter = writes.into_iter().map(|w| match w {
+                        ConditionalWrite::Put { state, .. } => state.entity,
+                        ConditionalWrite::Delete { entity, .. } => entity,
+                    });
+                    if let Some(first) = iter.next() {
+                        store_errors.push((first, err));
+                        for key in iter {
+                            store_errors.push((key, StoreError::new(msg.clone())));
+                        }
+                    }
+                    return Err(ResolveError::SettleStore(DemandWriteError {
+                        store_errors,
+                        cas_exhausted: Vec::new(),
+                    }));
+                }
+            };
+
+            if !outcome.successes.is_empty() {
+                let confirmed: Vec<SourceDemandUpdate> = outcome
+                    .successes
+                    .iter()
+                    .filter_map(|k| updates_by_key.remove(k))
+                    .collect();
+                if !confirmed.is_empty() {
+                    self.observer.on_sources_updated(&confirmed);
+                }
+            }
+
+            store_errors.extend(outcome.store_errors);
+
+            if outcome.conflicts.is_empty() {
+                break;
+            }
+            if attempt == self.max_cas_retries {
+                return Err(ResolveError::SettleStore(DemandWriteError {
+                    store_errors,
+                    cas_exhausted: outcome.conflicts,
+                }));
+            }
+            pending_keys = outcome.conflicts;
+        }
+
+        if store_errors.is_empty() {
+            Ok(outcomes)
+        } else {
+            Err(ResolveError::SettleStore(DemandWriteError {
+                store_errors,
+                cas_exhausted: Vec::new(),
+            }))
+        }
+    }
+
+    async fn record_resolution_failures(
+        &self,
+        failures: &[ResolutionFailure],
+    ) -> Result<Vec<RecordFailureOutcome>, ResolveError> {
+        if failures.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut indices_by_key: HashMap<EntityRef, Vec<usize>> = HashMap::new();
+        for (idx, failure) in failures.iter().enumerate() {
+            indices_by_key
+                .entry(failure.entity.clone())
+                .or_default()
+                .push(idx);
+        }
+
+        let mut outcomes = vec![RecordFailureOutcome::NotFound; failures.len()];
+        let mut pending_keys: Vec<EntityRef> = indices_by_key.keys().cloned().collect();
+        let mut store_errors: Vec<(EntityRef, StoreError)> = Vec::new();
+
+        for attempt in 0..=self.max_cas_retries {
+            if pending_keys.is_empty() {
+                break;
+            }
+
+            let read_results = match self.sources.read_many(&pending_keys).await {
+                Ok(results) => results,
+                Err(err) => {
+                    let msg = err.to_string();
+                    store_errors.push((pending_keys[0].clone(), err));
+                    for key in pending_keys.into_iter().skip(1) {
+                        store_errors.push((key, StoreError::new(msg.clone())));
+                    }
+                    return Err(ResolveError::SettleStore(DemandWriteError {
+                        store_errors,
+                        cas_exhausted: Vec::new(),
+                    }));
+                }
+            };
+
+            let mut existing_by_key: HashMap<EntityRef, Option<Versioned<SourceEntityState>>> =
+                HashMap::with_capacity(read_results.len());
+            for (key, value) in read_results {
+                existing_by_key.insert(key, value);
+            }
+
+            let mut writes: Vec<ConditionalWrite<EntityRef, SourceEntityState>> = Vec::new();
+            let mut updates_by_key: HashMap<EntityRef, SourceDemandUpdate> = HashMap::new();
+
+            for key in &pending_keys {
+                let Some(versioned) = existing_by_key.remove(key).flatten() else {
+                    for &idx in &indices_by_key[key] {
+                        outcomes[idx] = RecordFailureOutcome::NotFound;
+                    }
+                    continue;
+                };
+
+                let prev_state = versioned.state;
+                let mut next_state = prev_state.clone();
+
+                for &idx in &indices_by_key[key] {
+                    let failure = &failures[idx];
+                    if failure.captured_generation != prev_state.generation {
+                        outcomes[idx] = RecordFailureOutcome::StaleGeneration;
+                        continue;
+                    }
+                    outcomes[idx] = match next_state.record_resolution_failure(
+                        &failure.relationship_id,
+                        failure.retry_after,
+                        failure.last_error.clone(),
+                    ) {
+                        Some(recorded) => RecordFailureOutcome::Recorded {
+                            consecutive_failures: recorded.consecutive_failures,
+                            retry_after: recorded.retry_after,
+                        },
+                        None => RecordFailureOutcome::NoLongerPending,
+                    };
+                }
+
+                if next_state == prev_state {
+                    continue;
+                }
+
+                let mut rel_updates = Vec::new();
+                for &idx in &indices_by_key[key] {
+                    let rel_id = &failures[idx].relationship_id;
+                    let prev_impact = prev_state.impacts.get(rel_id);
+                    let next_impact = next_state.impacts.get(rel_id);
+                    if prev_impact != next_impact {
+                        rel_updates.push(RelationshipDemandUpdate {
+                            relationship_id: rel_id.clone(),
+                            pending: next_impact.and_then(|impact| {
+                                Some(PendingSchedule {
+                                    eligible_at: impact.eligible_at()?,
+                                    pending_since: impact.pending_since()?,
+                                })
+                            }),
+                        });
+                    }
+                }
+
+                let pending = match (next_state.eligible_at(), next_state.pending_since()) {
+                    (Some(eligible_at), Some(pending_since)) => Some(PendingSchedule {
+                        eligible_at,
+                        pending_since,
+                    }),
+                    _ => None,
+                };
+                updates_by_key.insert(
+                    key.clone(),
+                    SourceDemandUpdate {
+                        entity: key.clone(),
+                        pending,
                         relationships: rel_updates,
                     },
                 );
