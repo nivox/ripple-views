@@ -10,7 +10,7 @@ use ripple_views::{
         CatalogManager, CatalogStores, InMemoryProjectStore, InMemoryRelationshipStore,
         InMemorySourceTypeStore, InMemoryViewDefinitionStore,
     },
-    engine::{Engine, EngineDeps},
+    engine::{CoalescerConfig, Engine, EngineDeps},
     model::{
         Project, ProjectViewConfig, SourceEntityType, SourceRelationship, ViewDefinition,
         ViewDependencyBuilder, ViewInstanceState,
@@ -144,6 +144,11 @@ pub(super) async fn build_harness(
     deps.observer = observer.clone();
     deps.diagnostics = project_errors.clone();
     deps.max_cas_retries = config.max_cas_retries;
+    deps.coalescing = CoalescerConfig {
+        enabled: config.coalesce_demands,
+        max_tracked_keys: config.coalescer_max_tracked_keys,
+        max_wave_keys: config.coalescer_max_wave_keys,
+    };
 
     let engine = Arc::new(Engine::builder(deps).build());
 

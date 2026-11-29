@@ -20,6 +20,7 @@ resolver_latency_ms = 2
 materializer_latency_ms = 4
 
 [matrix]
+coalesce_demands = [false, true]
 layout = ["shared-file", "split-file"]
 resolver_workers = [2, 8]
 materializer_workers = [2, 8]

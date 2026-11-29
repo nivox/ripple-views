@@ -23,6 +23,12 @@ pub struct ConfigOverrides {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_cas_retries: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalesce_demands: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalescer_max_tracked_keys: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalescer_max_wave_keys: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_writes: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub db_dir: Option<PathBuf>,
@@ -102,6 +108,9 @@ impl ConfigOverrides {
             batch_items,
             queue_capacity,
             max_cas_retries,
+            coalesce_demands,
+            coalescer_max_tracked_keys,
+            coalescer_max_wave_keys,
             trace_writes,
             db_dir,
             repetitions,
@@ -150,6 +159,9 @@ impl ConfigOverrides {
             batch_items => "batch_items",
             queue_capacity => "queue_capacity",
             max_cas_retries => "max_cas_retries",
+            coalesce_demands => "coalesce_demands",
+            coalescer_max_tracked_keys => "coalescer_max_tracked_keys",
+            coalescer_max_wave_keys => "coalescer_max_wave_keys",
             trace_writes => "trace_writes",
             db_dir => "db_dir",
             repetitions => "repetitions",
@@ -207,6 +219,12 @@ pub struct MatrixSpec {
     pub queue_capacity: Option<Vec<usize>>,
     #[serde(default)]
     pub max_cas_retries: Option<Vec<usize>>,
+    #[serde(default)]
+    pub coalesce_demands: Option<Vec<bool>>,
+    #[serde(default)]
+    pub coalescer_max_tracked_keys: Option<Vec<usize>>,
+    #[serde(default)]
+    pub coalescer_max_wave_keys: Option<Vec<usize>>,
     #[serde(default)]
     pub trace_writes: Option<Vec<bool>>,
     #[serde(default)]
@@ -320,6 +338,9 @@ fn matches_exclude(candidate: &ConfigOverrides, pattern: &ConfigOverrides) -> bo
         batch_items,
         queue_capacity,
         max_cas_retries,
+        coalesce_demands,
+        coalescer_max_tracked_keys,
+        coalescer_max_wave_keys,
         trace_writes,
         db_dir,
         repetitions,
@@ -383,6 +404,9 @@ pub fn resolve_runs(
             axis!(batch_items, "batch_items");
             axis!(queue_capacity, "queue_capacity");
             axis!(max_cas_retries, "max_cas_retries");
+            axis!(coalesce_demands, "coalesce_demands");
+            axis!(coalescer_max_tracked_keys, "coalescer_max_tracked_keys");
+            axis!(coalescer_max_wave_keys, "coalescer_max_wave_keys");
             axis!(trace_writes, "trace_writes");
             axis!(repetitions, "repetitions");
             axis!(max_ready_sources, "max_ready_sources");
@@ -499,6 +523,9 @@ fn build_run_config(o: &ConfigOverrides) -> Result<RunConfig> {
         callers,
         call_batch_size,
         max_cas_retries,
+        coalesce_demands,
+        coalescer_max_tracked_keys,
+        coalescer_max_wave_keys,
         trace_writes,
         max_ready_sources,
         source_low_watermark,

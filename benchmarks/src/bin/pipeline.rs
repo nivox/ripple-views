@@ -19,6 +19,10 @@ const USAGE: &str = "Usage: pipeline --workload PATH [OPTIONS]
   --batch-items N                Maximum combined items in store batcher
   --queue-capacity N             Pending requests per store batcher queue
   --max-cas-retries N            CAS retries per DemandWriter call
+  --coalesce-demands             Enable domain-level demand coalescing (default)
+  --no-coalesce-demands          Disable domain-level demand coalescing
+  --coalescer-max-tracked-keys N Max distinct tracked keys per coalescer (default 4096)
+  --coalescer-max-wave-keys N    Max keys per coalescer wave (default 256)
   --max-ready-sources N          PendingIndex max_ready for sources
   --source-low-watermark N       Source PendingIndex refill low watermark
   --max-ready-views N            PendingIndex max_ready for views
@@ -70,6 +74,8 @@ async fn main() -> Result<()> {
             }
             "--trace-writes" => cli.trace_writes = Some(true),
             "--no-trace-writes" => cli.trace_writes = Some(false),
+            "--coalesce-demands" => cli.coalesce_demands = Some(true),
+            "--no-coalesce-demands" => cli.coalesce_demands = Some(false),
             _ => {
                 let value = args
                     .next()
@@ -86,6 +92,12 @@ async fn main() -> Result<()> {
                     "--batch-items" => cli.batch_items = Some(positive(&flag, &value)?),
                     "--queue-capacity" => cli.queue_capacity = Some(positive(&flag, &value)?),
                     "--max-cas-retries" => cli.max_cas_retries = Some(positive(&flag, &value)?),
+                    "--coalescer-max-tracked-keys" => {
+                        cli.coalescer_max_tracked_keys = Some(positive(&flag, &value)?)
+                    }
+                    "--coalescer-max-wave-keys" => {
+                        cli.coalescer_max_wave_keys = Some(positive(&flag, &value)?)
+                    }
                     "--max-ready-sources" => cli.max_ready_sources = Some(positive(&flag, &value)?),
                     "--source-low-watermark" => {
                         cli.source_low_watermark = Some(non_neg(&flag, &value)?)

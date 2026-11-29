@@ -21,7 +21,10 @@ use crate::{
 };
 use backend::{PipelineStores, build_catalog_and_projects};
 use ripple_views::{
-    engine::{Engine, EngineDeps, GcConfig, GcHandle},
+    engine::{
+        CoalescerConfig, DEFAULT_COALESCER_MAX_TRACKED_KEYS, DEFAULT_COALESCER_MAX_WAVE_KEYS,
+        Engine, EngineDeps, GcConfig, GcHandle,
+    },
     model::{Change, ChangeMetadata, EntityRef},
     tasks::{
         BoundedHorizonConfig, BoundedHorizonCoordinator, CircuitBreakerConfig,
@@ -55,6 +58,9 @@ pub struct RunConfig {
     pub call_batch_size: usize,
     pub read_concurrency: Option<usize>,
     pub max_cas_retries: usize,
+    pub coalesce_demands: bool,
+    pub coalescer_max_tracked_keys: usize,
+    pub coalescer_max_wave_keys: usize,
     pub trace_writes: bool,
     pub db_dir: Option<PathBuf>,
 
@@ -103,6 +109,9 @@ impl Default for RunConfig {
             call_batch_size: 1,
             read_concurrency: None,
             max_cas_retries: 1024,
+            coalesce_demands: true,
+            coalescer_max_tracked_keys: DEFAULT_COALESCER_MAX_TRACKED_KEYS,
+            coalescer_max_wave_keys: DEFAULT_COALESCER_MAX_WAVE_KEYS,
             trace_writes: false,
             db_dir: None,
             max_ready_sources: 4_096,
@@ -141,6 +150,8 @@ impl RunConfig {
             || self.call_batch_size == 0
             || self.read_concurrency == Some(0)
             || self.max_cas_retries == 0
+            || (self.coalesce_demands
+                && (self.coalescer_max_tracked_keys == 0 || self.coalescer_max_wave_keys == 0))
             || self.max_ready_sources == 0
             || self.max_ready_views == 0
             || self.refill_page_size == 0
@@ -283,6 +294,11 @@ pub async fn run_compiled(compiled: &CompiledWorkload, config: RunConfig) -> Res
         stores.view.clone(),
     );
     deps.max_cas_retries = config.max_cas_retries;
+    deps.coalescing = CoalescerConfig {
+        enabled: config.coalesce_demands,
+        max_tracked_keys: config.coalescer_max_tracked_keys,
+        max_wave_keys: config.coalescer_max_wave_keys,
+    };
     let engine = Arc::new(Engine::new(deps));
 
     let clock = Arc::new(MicrosSourceClock::new());

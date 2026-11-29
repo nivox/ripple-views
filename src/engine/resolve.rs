@@ -185,10 +185,7 @@ pub fn plan_resolution_targets(
                     plan.source_deltas
                         .entry(target_key)
                         .or_default()
-                        .impacts
-                        .entry(repeat_rel.clone())
-                        .or_default()
-                        .push((continuation.clone(), bounds));
+                        .insert_impact(repeat_rel.clone(), continuation.clone(), bounds);
                 }
 
                 match &expansion.next {
@@ -201,10 +198,7 @@ pub fn plan_resolution_targets(
                         plan.source_deltas
                             .entry(target_key)
                             .or_default()
-                            .impacts
-                            .entry(relationship_id.clone())
-                            .or_default()
-                            .push((continuation.clone(), bounds));
+                            .insert_impact(relationship_id.clone(), continuation.clone(), bounds);
                     }
                     CompiledProgress::Refresh => {
                         for inc in resolved.active_view_incarnations(&continuation.view_id) {

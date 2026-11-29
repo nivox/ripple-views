@@ -19,6 +19,7 @@ materializer_batch_size = 32
 resolver_page_size = 64
 
 [matrix]
+coalesce_demands = [false, true]
 layout = ["shared-file", "split-file"]
 
 [projects]

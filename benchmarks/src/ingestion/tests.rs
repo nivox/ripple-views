@@ -114,6 +114,7 @@ hot_entities = 1
             max_cas_retries: 1024,
             trace_writes,
             db_dir: None,
+            ..RunConfig::default()
         };
         let report = run_compiled(&compiled, config).await.unwrap();
         assert_eq!(report.phases.len(), 2);

@@ -1,5 +1,6 @@
 //! Runtime coordination engine: ingestion, resolution, refresh, and garbage collection.
 
+pub mod coalescer;
 pub mod demand;
 pub mod gc;
 pub mod ingest;
@@ -8,6 +9,9 @@ pub mod observer;
 pub mod refresh;
 pub mod resolve;
 
+pub use coalescer::{
+    CoalescerConfig, DEFAULT_COALESCER_MAX_TRACKED_KEYS, DEFAULT_COALESCER_MAX_WAVE_KEYS,
+};
 pub use demand::{DEFAULT_MAX_CAS_RETRIES, DemandWriteError, DemandWriter};
 pub use gc::{
     DefaultGarbageCollector, EvictionReport, GarbageCollector, GcConfig, GcCycleReport, GcError,
@@ -57,6 +61,7 @@ pub struct EngineDeps {
     pub clock: Arc<dyn WallClock>,
     pub metadata_limits: MetadataLimits,
     pub max_cas_retries: usize,
+    pub coalescing: CoalescerConfig,
     #[cfg(feature = "opentelemetry")]
     pub meter: Option<opentelemetry::metrics::Meter>,
 }
@@ -82,6 +87,7 @@ impl EngineDeps {
             clock: Arc::new(SystemWallClock),
             metadata_limits: MetadataLimits::default(),
             max_cas_retries: DEFAULT_MAX_CAS_RETRIES,
+            coalescing: CoalescerConfig::default(),
             #[cfg(feature = "opentelemetry")]
             meter: None,
         }
@@ -138,22 +144,24 @@ impl EngineBuilder {
         let observer_hub = Arc::new(observer::DemandObserverHub::new(self.deps.observer.clone()));
         let observer: Arc<dyn DemandObserver> = observer_hub.clone();
 
-        let demand_writer = DemandWriter::new(
+        let demand_writer = DemandWriter::with_coalescing(
             self.deps.sources.clone(),
             self.deps.views.clone(),
             observer.clone(),
             self.deps.generations.clone(),
             self.deps.metadata_limits,
             self.deps.max_cas_retries,
+            self.deps.coalescing,
         );
 
         let ingestor = self.ingestor.unwrap_or_else(|| {
-            Arc::new(DefaultChangeIngestor::new(
+            Arc::new(DefaultChangeIngestor::with_coalescing(
                 self.deps.catalog.clone(),
                 self.deps.projects.clone(),
                 demand_writer.clone(),
                 self.deps.diagnostics.clone(),
                 self.deps.metadata_limits,
+                self.deps.coalescing,
             ))
         });
 

@@ -175,7 +175,12 @@ Workloads in `benchmarks/workloads/ingestion/` define `[projects]`, `[entities.*
 and `[[phases]]` using `distinct`, `uniform`, or `hot_set` patterns. Pass
 `--save <dir>` and `--baseline <dir>` to `run_ingestion.py` to compare
 throughput, latency percentiles, CAS conflicts, and write amplification across
-phases (e.g., Phase 4 `default` vs. Phase 6 coalescing ingestor).
+configurations. Both `ingestion` and `pipeline` workloads support
+`coalesce_demands` (`--coalesce-demands` / `--no-coalesce-demands`),
+`coalescer_max_tracked_keys` (`--coalescer-max-tracked-keys`), and
+`coalescer_max_wave_keys` (`--coalescer-max-wave-keys`) as `[config]`,
+`[matrix]`, or CLI overrides, and the checked-in workloads include
+`coalesce_demands = [false, true]` in `[matrix]` for side-by-side comparison.
 
 ## Pipeline benchmarks
 
@@ -192,4 +197,5 @@ nix develop --command benchmarks/scripts/run_pipeline.py
 Workloads live in `benchmarks/workloads/pipeline/`. Pass `--save <dir>` and
 `--baseline <dir>` to compare throughput (`chg/s`, `res/s`, `ref/s`),
 end-to-end freshness lag (`e2e p50/p95 ms`), `scan_pending` counts, CAS conflicts,
-and coalescing ratio (`ref/chg`).
+and coalescing ratio (`ref/chg`), including `coalesce_demands = [false, true]`
+and the `coalescer_max_*` options.

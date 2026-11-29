@@ -69,6 +69,12 @@ pub struct ConfigOverrides {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_cas_retries: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalesce_demands: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalescer_max_tracked_keys: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalescer_max_wave_keys: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_writes: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub db_dir: Option<PathBuf>,
@@ -87,6 +93,9 @@ impl ConfigOverrides {
             && self.batch_items.is_none()
             && self.queue_capacity.is_none()
             && self.max_cas_retries.is_none()
+            && self.coalesce_demands.is_none()
+            && self.coalescer_max_tracked_keys.is_none()
+            && self.coalescer_max_wave_keys.is_none()
             && self.trace_writes.is_none()
             && self.db_dir.is_none()
             && self.repetitions.is_none()
@@ -119,6 +128,15 @@ impl ConfigOverrides {
         }
         if let Some(v) = other.max_cas_retries {
             self.max_cas_retries = Some(v);
+        }
+        if let Some(v) = other.coalesce_demands {
+            self.coalesce_demands = Some(v);
+        }
+        if let Some(v) = other.coalescer_max_tracked_keys {
+            self.coalescer_max_tracked_keys = Some(v);
+        }
+        if let Some(v) = other.coalescer_max_wave_keys {
+            self.coalescer_max_wave_keys = Some(v);
         }
         if let Some(v) = other.trace_writes {
             self.trace_writes = Some(v);
@@ -153,6 +171,15 @@ impl ConfigOverrides {
             && pattern
                 .max_cas_retries
                 .is_none_or(|v| self.max_cas_retries == Some(v))
+            && pattern
+                .coalesce_demands
+                .is_none_or(|v| self.coalesce_demands == Some(v))
+            && pattern
+                .coalescer_max_tracked_keys
+                .is_none_or(|v| self.coalescer_max_tracked_keys == Some(v))
+            && pattern
+                .coalescer_max_wave_keys
+                .is_none_or(|v| self.coalescer_max_wave_keys == Some(v))
             && pattern
                 .trace_writes
                 .is_none_or(|v| self.trace_writes == Some(v))
@@ -195,6 +222,13 @@ impl ConfigOverrides {
             call_batch_size: self.call_batch_size.unwrap_or(defaults.call_batch_size),
             read_concurrency: self.read_concurrency,
             max_cas_retries: self.max_cas_retries.unwrap_or(defaults.max_cas_retries),
+            coalesce_demands: self.coalesce_demands.unwrap_or(defaults.coalesce_demands),
+            coalescer_max_tracked_keys: self
+                .coalescer_max_tracked_keys
+                .unwrap_or(defaults.coalescer_max_tracked_keys),
+            coalescer_max_wave_keys: self
+                .coalescer_max_wave_keys
+                .unwrap_or(defaults.coalescer_max_wave_keys),
             trace_writes: self.trace_writes.unwrap_or(defaults.trace_writes),
             db_dir: self.db_dir.clone(),
         };
@@ -220,6 +254,9 @@ pub struct MatrixSpec {
     pub batch_items: Option<Vec<usize>>,
     pub queue_capacity: Option<Vec<usize>>,
     pub max_cas_retries: Option<Vec<usize>>,
+    pub coalesce_demands: Option<Vec<bool>>,
+    pub coalescer_max_tracked_keys: Option<Vec<usize>>,
+    pub coalescer_max_wave_keys: Option<Vec<usize>>,
     pub trace_writes: Option<Vec<bool>>,
     pub db_dir: Option<Vec<PathBuf>>,
     pub repetitions: Option<Vec<usize>>,
@@ -240,6 +277,9 @@ impl MatrixSpec {
             || self.batch_items.is_some()
             || self.queue_capacity.is_some()
             || self.max_cas_retries.is_some()
+            || self.coalesce_demands.is_some()
+            || self.coalescer_max_tracked_keys.is_some()
+            || self.coalescer_max_wave_keys.is_some()
             || self.trace_writes.is_some()
             || self.db_dir.is_some()
             || self.repetitions.is_some()
@@ -256,6 +296,13 @@ impl MatrixSpec {
             self.batch_items.as_ref().is_some_and(Vec::is_empty),
             self.queue_capacity.as_ref().is_some_and(Vec::is_empty),
             self.max_cas_retries.as_ref().is_some_and(Vec::is_empty),
+            self.coalesce_demands.as_ref().is_some_and(Vec::is_empty),
+            self.coalescer_max_tracked_keys
+                .as_ref()
+                .is_some_and(Vec::is_empty),
+            self.coalescer_max_wave_keys
+                .as_ref()
+                .is_some_and(Vec::is_empty),
             self.trace_writes.as_ref().is_some_and(Vec::is_empty),
             self.db_dir.as_ref().is_some_and(Vec::is_empty),
             self.repetitions.as_ref().is_some_and(Vec::is_empty),
@@ -326,6 +373,24 @@ impl MatrixSpec {
                 &self.max_cas_retries,
                 cli.max_cas_retries.is_some(),
                 |c, v| c.max_cas_retries = Some(*v),
+            );
+            expand_axis(
+                &mut acc,
+                &self.coalesce_demands,
+                cli.coalesce_demands.is_some(),
+                |c, v| c.coalesce_demands = Some(*v),
+            );
+            expand_axis(
+                &mut acc,
+                &self.coalescer_max_tracked_keys,
+                cli.coalescer_max_tracked_keys.is_some(),
+                |c, v| c.coalescer_max_tracked_keys = Some(*v),
+            );
+            expand_axis(
+                &mut acc,
+                &self.coalescer_max_wave_keys,
+                cli.coalescer_max_wave_keys.is_some(),
+                |c, v| c.coalescer_max_wave_keys = Some(*v),
             );
             expand_axis(
                 &mut acc,

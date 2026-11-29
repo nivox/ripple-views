@@ -27,6 +27,7 @@ circuit_breaker_threshold = 3
 circuit_breaker_backoff_ms = 500
 
 [matrix]
+coalesce_demands = [false, true]
 layout = ["shared-file", "split-file"]
 poisoned_projects = [0, 1]
 

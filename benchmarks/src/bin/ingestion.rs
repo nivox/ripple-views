@@ -19,6 +19,10 @@ const USAGE: &str = "Usage: ingestion --workload PATH [OPTIONS]
   --batch-items N         Maximum combined items in store batcher (default 256)
   --queue-capacity N      Pending requests per store batcher queue (default 64)
   --max-cas-retries N     CAS retries per DemandWriter call (default 1024)
+  --coalesce-demands      Enable domain-level demand coalescing (default)
+  --no-coalesce-demands   Disable domain-level demand coalescing
+  --coalescer-max-tracked-keys N  Max distinct tracked keys per coalescer (default 4096)
+  --coalescer-max-wave-keys N     Max keys per coalescer wave (default 256)
   --trace-writes          Collect OpenTelemetry spans from the write batcher
   --no-trace-writes       Disable write tracing
   --db-dir PATH           Parent directory for fresh trial databases
@@ -46,6 +50,8 @@ async fn main() -> Result<()> {
             }
             "--trace-writes" => cli.trace_writes = Some(true),
             "--no-trace-writes" => cli.trace_writes = Some(false),
+            "--coalesce-demands" => cli.coalesce_demands = Some(true),
+            "--no-coalesce-demands" => cli.coalesce_demands = Some(false),
             _ => {
                 let value = args
                     .next()
@@ -65,6 +71,12 @@ async fn main() -> Result<()> {
                     "--batch-items" => cli.batch_items = Some(positive(&flag, &value)?),
                     "--queue-capacity" => cli.queue_capacity = Some(positive(&flag, &value)?),
                     "--max-cas-retries" => cli.max_cas_retries = Some(positive(&flag, &value)?),
+                    "--coalescer-max-tracked-keys" => {
+                        cli.coalescer_max_tracked_keys = Some(positive(&flag, &value)?)
+                    }
+                    "--coalescer-max-wave-keys" => {
+                        cli.coalescer_max_wave_keys = Some(positive(&flag, &value)?)
+                    }
                     "--repetitions" => cli.repetitions = Some(positive(&flag, &value)?),
                     "--db-dir" => cli.db_dir = Some(PathBuf::from(value)),
                     _ => return Err(usage_error(format!("unknown option {flag}")).into()),
@@ -149,6 +161,7 @@ fn format_run_config(config: &RunConfig) -> String {
         format!("layout={layout}"),
         format!("store_mode={mode}"),
         format!("callers={}", config.callers),
+        format!("coalesce={}", config.coalesce_demands),
     ];
     if config.call_batch_size > 1 {
         parts.push(format!("call_batch={}", config.call_batch_size));

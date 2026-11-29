@@ -24,6 +24,7 @@ resolver_batch_size = 16
 materializer_batch_size = 16
 
 [matrix]
+coalesce_demands = [false, true]
 layout = ["shared-file", "split-file"]
 
 [projects]

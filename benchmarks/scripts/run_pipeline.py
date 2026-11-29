@@ -32,6 +32,9 @@ CANONICAL_CONFIG_KEYS = [
     "max_ready_views",
     "specialize_workers",
     "poisoned_projects",
+    "coalesce_demands",
+    "coalescer_max_tracked_keys",
+    "coalescer_max_wave_keys",
     "gc_interval_ms",
 ]
 
@@ -170,6 +173,9 @@ def flatten_config(config: dict[str, Any] | None) -> dict[str, str]:
         "max_ready_views": str(config.get("max_ready_views", "")),
         "specialize_workers": "true" if config.get("specialize_workers") else "false",
         "poisoned_projects": str(config.get("poisoned_projects", "0")),
+        "coalesce_demands": "true" if config.get("coalesce_demands", False) else "false",
+        "coalescer_max_tracked_keys": str(config.get("coalescer_max_tracked_keys", "4096")),
+        "coalescer_max_wave_keys": str(config.get("coalescer_max_wave_keys", "256")),
         "gc_interval_ms": str(config.get("gc_interval_ms", "0")),
     }
 

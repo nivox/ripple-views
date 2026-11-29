@@ -28,6 +28,9 @@ CANONICAL_CONFIG_KEYS = [
     "batch_items",
     "queue_capacity",
     "max_cas_retries",
+    "coalesce_demands",
+    "coalescer_max_tracked_keys",
+    "coalescer_max_wave_keys",
     "trace_writes",
 ]
 
@@ -206,6 +209,9 @@ def flatten_config(config: dict[str, Any] | None) -> dict[str, str]:
         "batch_items": batch_items,
         "queue_capacity": queue_capacity,
         "max_cas_retries": str(config.get("max_cas_retries", "")),
+        "coalesce_demands": "true" if config.get("coalesce_demands", False) else "false",
+        "coalescer_max_tracked_keys": opt_str(config.get("coalescer_max_tracked_keys"), "4096"),
+        "coalescer_max_wave_keys": opt_str(config.get("coalescer_max_wave_keys"), "256"),
         "trace_writes": "true" if config.get("trace_writes") else "false",
     }
 

@@ -20,6 +20,7 @@ gc_retention_ms = 5
 gc_batch_limit = 256
 
 [matrix]
+coalesce_demands = [false, true]
 layout = ["shared-file", "split-file"]
 gc_interval_ms = [0, 25]
 
