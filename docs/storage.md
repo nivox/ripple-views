@@ -40,14 +40,16 @@ associates unresolved keys with their errors. Atomicity applies per record.
 ## SQLite targets
 
 [`SqliteEntityStore`](../src/sqlite/mod.rs) opens one database target. Build a
-source store and a view store from the same handle to share a database, or
-open a handle for each role to select separate files or in-memory databases.
-Each builder initializes its own entity table and indexes. For example:
+source store, a view store, and a lifecycle task store from the same handle to
+share a database, or open a handle for each role to select separate files or
+in-memory databases. Each builder initializes its own table and indexes. For
+example:
 
 ```rust
 let db = SqliteEntityStore::open("state.sqlite").await?;
 let source = db.source_builder().build().await?;
 let view = db.view_builder().build().await?;
+let lifecycle = db.lifecycle_builder().build().await?;
 ```
 
 File targets use a configurable pool of read-only connections (defaulting to 4
@@ -88,6 +90,10 @@ Timestamps are encoded as order-preserving signed 64-bit `INTEGER`s
 globally and per-project (`WHERE eligible_at IS NOT NULL`) to power `scan_pending`,
 maintain partial indexes on `failed = 1` for failure analytics, and maintain a
 partial index on `settled_at` (`WHERE settled_at IS NOT NULL`) to power `scan_settled`.
+
+## Lifecycle task storage
+
+[`LifecycleTaskStore`](../src/store.rs) provides durable single-record CAS storage (`read`, `write`, `list_all`) for `LifecycleTaskRecord`s keyed by `LifecycleTaskKey` (`(kind, project_id, view_id, instance_id, incarnation)`). [`SqliteLifecycleTaskStore`](../src/sqlite/lifecycle.rs), built via `SqliteEntityStore::lifecycle_builder()`, persists records in the `lifecycle_tasks` table using the same 8-byte `StoreRevision` CAS scheme as `source_entities` and `view_entities`.
 
 ## Opportunistic batching
 

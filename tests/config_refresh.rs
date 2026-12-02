@@ -77,8 +77,8 @@ async fn dedicated_file_stores_compile_catalog_and_resolve_project_on_demand() {
               "views": {
                 "products-price": {
                   "instances": {
-                    "main": { "status": "active", "incarnation": "cluster-a" },
-                    "ab-test": { "status": "migration_refreshing", "current": "cluster-b", "target": "cluster-c" }
+                    "main": { "status": "active", "current": { "incarnation": "cluster-a", "phase": "ready", "destination": "dest-cluster-a" } },
+                    "ab-test": { "status": "migrating", "current": { "incarnation": "cluster-b", "phase": "ready", "destination": "dest-cluster-b" }, "target": { "incarnation": "cluster-c", "phase": "refreshing", "destination": "dest-cluster-c" } }
                   }
                 }
               }
@@ -177,7 +177,12 @@ fn active_project(id: &str, view_id: &str, incarnation: &str) -> Project {
         view_id,
         "main",
         ViewInstanceState::Active {
-            incarnation: incarnation.into(),
+            current: ripple_views::model::IncarnationState {
+                incarnation: incarnation.into(),
+                phase: ripple_views::model::IncarnationPhase::Ready {
+                    destination: format!("dest-{incarnation}").into(),
+                },
+            },
         },
     )
 }
@@ -300,7 +305,12 @@ async fn catalog_refresh_adds_new_types_relationships_and_views() {
                     instances: BTreeMap::from([(
                         "main".into(),
                         ViewInstanceState::Active {
-                            incarnation: "cluster-a".into(),
+                            current: ripple_views::model::IncarnationState {
+                                incarnation: "cluster-a".into(),
+                                phase: ripple_views::model::IncarnationPhase::Ready {
+                                    destination: "dest-cluster-a".into(),
+                                },
+                            },
                         },
                     )]),
                 },
@@ -311,7 +321,12 @@ async fn catalog_refresh_adds_new_types_relationships_and_views() {
                     instances: BTreeMap::from([(
                         "main".into(),
                         ViewInstanceState::Active {
-                            incarnation: "cluster-a".into(),
+                            current: ripple_views::model::IncarnationState {
+                                incarnation: "cluster-a".into(),
+                                phase: ripple_views::model::IncarnationPhase::Ready {
+                                    destination: "dest-cluster-a".into(),
+                                },
+                            },
                         },
                     )]),
                 },
@@ -340,8 +355,11 @@ async fn view_instance_seven_state_lifecycle_and_partial_error_isolation() {
         "shop-a",
         "products-price",
         "main",
-        ViewInstanceState::Initializing {
-            incarnation: "c1".into(),
+        ViewInstanceState::Active {
+            current: ripple_views::model::IncarnationState {
+                incarnation: "c1".into(),
+                phase: ripple_views::model::IncarnationPhase::Initializing,
+            },
         },
     );
     let r = catalog.resolve_project(&p);
@@ -354,8 +372,13 @@ async fn view_instance_seven_state_lifecycle_and_partial_error_isolation() {
         "shop-a",
         "products-price",
         "main",
-        ViewInstanceState::Refreshing {
-            incarnation: "c1".into(),
+        ViewInstanceState::Active {
+            current: ripple_views::model::IncarnationState {
+                incarnation: "c1".into(),
+                phase: ripple_views::model::IncarnationPhase::Refreshing {
+                    destination: "dest-c1".into(),
+                },
+            },
         },
     );
     let r = catalog.resolve_project(&p);
@@ -363,26 +386,39 @@ async fn view_instance_seven_state_lifecycle_and_partial_error_isolation() {
     assert_eq!(r.direct_views("Product").len(), 1);
     assert_eq!(r.initial_impacts("Price").len(), 1);
 
-    // 3. Active: c1 is live.
+    // 3. Active Ready: c1 is live.
     let p = project_with_state(
         "shop-a",
         "products-price",
         "main",
         ViewInstanceState::Active {
-            incarnation: "c1".into(),
+            current: ripple_views::model::IncarnationState {
+                incarnation: "c1".into(),
+                phase: ripple_views::model::IncarnationPhase::Ready {
+                    destination: "dest-c1".into(),
+                },
+            },
         },
     );
     let r = catalog.resolve_project(&p);
     assert!(r.is_incarnation_tracked("products-price", "main", "c1"));
 
-    // 4. MigrationInitializing(c1, c2): only c1 is tracked while c2 storage initializes.
+    // 4. Migrating (Ready c1, Initializing c2): only c1 is tracked while c2 storage initializes.
     let p = project_with_state(
         "shop-a",
         "products-price",
         "main",
-        ViewInstanceState::MigrationInitializing {
-            current: "c1".into(),
-            target: "c2".into(),
+        ViewInstanceState::Migrating {
+            current: ripple_views::model::IncarnationState {
+                incarnation: "c1".into(),
+                phase: ripple_views::model::IncarnationPhase::Ready {
+                    destination: "dest-c1".into(),
+                },
+            },
+            target: ripple_views::model::IncarnationState {
+                incarnation: "c2".into(),
+                phase: ripple_views::model::IncarnationPhase::Initializing,
+            },
         },
     );
     let r = catalog.resolve_project(&p);
@@ -390,14 +426,24 @@ async fn view_instance_seven_state_lifecycle_and_partial_error_isolation() {
     assert!(!r.is_incarnation_tracked("products-price", "main", "c2"));
     assert_eq!(r.direct_views("Product").len(), 1);
 
-    // 5. MigrationRefreshing(c1, c2): both c1 and c2 are tracked.
+    // 5. Migrating (Ready c1, Refreshing c2): both c1 and c2 are tracked.
     let p = project_with_state(
         "shop-a",
         "products-price",
         "main",
-        ViewInstanceState::MigrationRefreshing {
-            current: "c1".into(),
-            target: "c2".into(),
+        ViewInstanceState::Migrating {
+            current: ripple_views::model::IncarnationState {
+                incarnation: "c1".into(),
+                phase: ripple_views::model::IncarnationPhase::Ready {
+                    destination: "dest-c1".into(),
+                },
+            },
+            target: ripple_views::model::IncarnationState {
+                incarnation: "c2".into(),
+                phase: ripple_views::model::IncarnationPhase::Refreshing {
+                    destination: "dest-c2".into(),
+                },
+            },
         },
     );
     let r = catalog.resolve_project(&p);
@@ -405,14 +451,24 @@ async fn view_instance_seven_state_lifecycle_and_partial_error_isolation() {
     assert!(r.is_incarnation_tracked("products-price", "main", "c2"));
     assert_eq!(r.direct_views("Product").len(), 2);
 
-    // 6. MigrationReady(c1, c2): both c1 and c2 remain tracked awaiting cutover.
+    // 6. Migrating (Ready c1, Ready c2): both c1 and c2 remain tracked awaiting cutover.
     let p = project_with_state(
         "shop-a",
         "products-price",
         "main",
-        ViewInstanceState::MigrationReady {
-            current: "c1".into(),
-            target: "c2".into(),
+        ViewInstanceState::Migrating {
+            current: ripple_views::model::IncarnationState {
+                incarnation: "c1".into(),
+                phase: ripple_views::model::IncarnationPhase::Ready {
+                    destination: "dest-c1".into(),
+                },
+            },
+            target: ripple_views::model::IncarnationState {
+                incarnation: "c2".into(),
+                phase: ripple_views::model::IncarnationPhase::Ready {
+                    destination: "dest-c2".into(),
+                },
+            },
         },
     );
     let r = catalog.resolve_project(&p);
@@ -425,7 +481,12 @@ async fn view_instance_seven_state_lifecycle_and_partial_error_isolation() {
         "products-price",
         "main",
         ViewInstanceState::Active {
-            incarnation: "c2".into(),
+            current: ripple_views::model::IncarnationState {
+                incarnation: "c2".into(),
+                phase: ripple_views::model::IncarnationPhase::Ready {
+                    destination: "dest-c2".into(),
+                },
+            },
         },
     );
     let r = catalog.resolve_project(&p);
@@ -455,14 +516,29 @@ async fn view_instance_seven_state_lifecycle_and_partial_error_isolation() {
                         (
                             "main".into(),
                             ViewInstanceState::Active {
-                                incarnation: "c2".into(),
+                                current: ripple_views::model::IncarnationState {
+                                    incarnation: "c2".into(),
+                                    phase: ripple_views::model::IncarnationPhase::Ready {
+                                        destination: "dest-c2".into(),
+                                    },
+                                },
                             },
                         ),
                         (
                             "broken-mig".into(),
-                            ViewInstanceState::MigrationReady {
-                                current: "c2".into(),
-                                target: "c2".into(),
+                            ViewInstanceState::Migrating {
+                                current: ripple_views::model::IncarnationState {
+                                    incarnation: "c2".into(),
+                                    phase: ripple_views::model::IncarnationPhase::Ready {
+                                        destination: "dest-c2".into(),
+                                    },
+                                },
+                                target: ripple_views::model::IncarnationState {
+                                    incarnation: "c2".into(),
+                                    phase: ripple_views::model::IncarnationPhase::Ready {
+                                        destination: "dest-c2-other".into(),
+                                    },
+                                },
                             },
                         ),
                     ]),
@@ -474,7 +550,12 @@ async fn view_instance_seven_state_lifecycle_and_partial_error_isolation() {
                     instances: BTreeMap::from([(
                         "main".into(),
                         ViewInstanceState::Active {
-                            incarnation: "c1".into(),
+                            current: ripple_views::model::IncarnationState {
+                                incarnation: "c1".into(),
+                                phase: ripple_views::model::IncarnationPhase::Ready {
+                                    destination: "dest-c1".into(),
+                                },
+                            },
                         },
                     )]),
                 },

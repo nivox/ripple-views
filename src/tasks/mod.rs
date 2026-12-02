@@ -22,9 +22,11 @@ pub use demand::{
     observer::CoordinatorDemandObserver,
 };
 pub use lifecycle::{
-    LifecycleCapabilities, LifecycleCoordinatorStats, LifecycleError, LifecycleTask,
-    LifecycleTaskCoordinator,
+    HeartbeatOutcome, LifecycleCapabilities, LifecycleClaim, LifecycleCoordinatorStats,
+    LifecycleError, LifecycleLeaseToken, LifecycleTask, LifecycleTaskCoordinator, LifecycleTaskKey,
+    LifecycleTaskKind, LifecycleTaskRecord, LifecycleTaskState, SubmitPolicy,
+    durable::{DurableLifecycleConfig, DurableLifecycleTaskCoordinator},
     in_memory::{InMemoryLifecycleConfig, InMemoryLifecycleTaskCoordinator},
-    lease::{LifecycleTaskLease, LifecycleTaskLeaseBackend},
+    lease::LifecycleTaskLease,
 };
 pub use retry::{LeaseFailure, RetryPolicy};

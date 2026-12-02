@@ -54,6 +54,36 @@ impl WallClock for SystemWallClock {
     }
 }
 
+/// Deterministic `WallClock` for tests and logical wall-clock simulations.
+#[derive(Debug)]
+pub struct ManualWallClock {
+    now: AtomicU64,
+}
+
+impl ManualWallClock {
+    pub fn new(initial: WallTime) -> Self {
+        Self {
+            now: AtomicU64::new(initial.0),
+        }
+    }
+
+    pub fn set(&self, ts: WallTime) {
+        self.now.store(ts.0, AtomicOrdering::Release);
+    }
+
+    pub fn advance(&self, delta: Duration) -> WallTime {
+        let delta_ms = u64::try_from(delta.as_millis()).unwrap_or(u64::MAX);
+        let prev = self.now.fetch_add(delta_ms, AtomicOrdering::AcqRel);
+        WallTime(prev.saturating_add(delta_ms))
+    }
+}
+
+impl WallClock for ManualWallClock {
+    fn now(&self) -> WallTime {
+        WallTime(self.now.load(AtomicOrdering::Acquire))
+    }
+}
+
 /// Time unit used when adapting `WallClock` or `ManualSourceClock` to logical `Timestamp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimestampUnit {
@@ -569,30 +599,77 @@ impl ViewDependency {
     }
 }
 
+/// Lifecycle phase of a single view incarnation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum IncarnationPhase {
+    Initializing,
+    Refreshing { destination: Arc<str> },
+    Ready { destination: Arc<str> },
+}
+
+/// Logical incarnation identity paired with its current lifecycle phase and physical destination.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncarnationState {
+    pub incarnation: Arc<str>,
+    #[serde(flatten)]
+    pub phase: IncarnationPhase,
+}
+
+impl IncarnationState {
+    pub fn destination(&self) -> Option<&Arc<str>> {
+        match &self.phase {
+            IncarnationPhase::Initializing => None,
+            IncarnationPhase::Refreshing { destination }
+            | IncarnationPhase::Ready { destination } => Some(destination),
+        }
+    }
+
+    pub fn tracked(&self) -> Option<TrackedIncarnation<'_>> {
+        self.destination().map(|destination| TrackedIncarnation {
+            incarnation: &self.incarnation,
+            destination,
+        })
+    }
+}
+
+/// Borrowed view of an incarnation that receives live change tracking and refresh demand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrackedIncarnation<'a> {
+    pub incarnation: &'a Arc<str>,
+    pub destination: &'a Arc<str>,
+}
+
 /// Lifecycle state of a single view instance within a project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ViewInstanceState {
-    Initializing { incarnation: Arc<str> },
-    Refreshing { incarnation: Arc<str> },
-    Active { incarnation: Arc<str> },
-    MigrationInitializing { current: Arc<str>, target: Arc<str> },
-    MigrationRefreshing { current: Arc<str>, target: Arc<str> },
-    MigrationReady { current: Arc<str>, target: Arc<str> },
+    Active {
+        current: IncarnationState,
+    },
+    Migrating {
+        current: IncarnationState,
+        target: IncarnationState,
+    },
     Disabled,
 }
 
 impl ViewInstanceState {
-    /// Incarnation keys that should receive live change tracking and refresh demand.
-    pub fn tracked_incarnations(&self) -> Vec<&Arc<str>> {
+    /// Incarnation keys and destinations that should receive live change tracking and refresh demand.
+    pub fn tracked_incarnations(&self) -> Vec<TrackedIncarnation<'_>> {
         match self {
-            Self::Initializing { .. } | Self::Disabled => Vec::new(),
-            Self::Refreshing { incarnation } | Self::Active { incarnation } => {
-                vec![incarnation]
+            Self::Active { current } => current.tracked().into_iter().collect(),
+            Self::Migrating { current, target } => {
+                let mut out = Vec::with_capacity(2);
+                if let Some(t) = current.tracked() {
+                    out.push(t);
+                }
+                if let Some(t) = target.tracked() {
+                    out.push(t);
+                }
+                out
             }
-            Self::MigrationInitializing { current, .. } => vec![current],
-            Self::MigrationRefreshing { current, target }
-            | Self::MigrationReady { current, target } => vec![current, target],
+            Self::Disabled => Vec::new(),
         }
     }
 }

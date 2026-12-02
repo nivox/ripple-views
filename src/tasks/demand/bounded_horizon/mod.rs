@@ -495,6 +495,9 @@ impl DemandTaskCoordinator for BoundedHorizonCoordinator {
                 .collect();
 
             if !hydrated.chosen.is_empty() {
+                let destination = hydrated
+                    .destination
+                    .expect("hydrated refresh batch with chosen items has destination");
                 if !release_items.is_empty() {
                     let _ = self.cmd_tx.send(CoordinatorCommand::ReleaseRefreshNeutral {
                         items: release_items,
@@ -524,6 +527,7 @@ impl DemandTaskCoordinator for BoundedHorizonCoordinator {
                     group.view_id,
                     group.instance_id,
                     group.incarnation,
+                    destination,
                     hydrated.chosen,
                     backend,
                 ));

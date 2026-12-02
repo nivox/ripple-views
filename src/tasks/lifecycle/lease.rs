@@ -1,61 +1,140 @@
-//! Pull-first `LifecycleTaskLease` and `LifecycleTaskLeaseBackend` trait.
+//! Ergonomic RAII `LifecycleTaskLease` wrapper around `Arc<dyn LifecycleTaskCoordinator>`.
 
-use super::{LifecycleError, LifecycleTask};
-use async_trait::async_trait;
+use super::{
+    HeartbeatOutcome, LifecycleCapabilities, LifecycleClaim, LifecycleError, LifecycleLeaseToken,
+    LifecycleTask, LifecycleTaskCoordinator,
+};
+use crate::model::WallTime;
+use std::sync::Arc;
 
-/// Coordinator-owned backend handling lifecycle lease completion, failure, and abandonment.
-#[async_trait]
-pub trait LifecycleTaskLeaseBackend: Send + Sync {
-    async fn complete(self: Box<Self>) -> Result<(), LifecycleError>;
-    async fn fail(self: Box<Self>, last_error: Option<String>) -> Result<(), LifecycleError>;
-    /// Non-blocking release called from `Drop` if neither `complete` nor `fail` was called.
-    fn abandon(self: Box<Self>);
-}
-
-/// Typed pull-first lease for a single `LifecycleTask`.
+/// Pull-first RAII lease handle for a single `LifecycleTask` in-process.
 ///
-/// Dropping the lease without calling `complete` or `fail` automatically calls
-/// `LifecycleTaskLeaseBackend::abandon`.
+/// Dropping the lease without calling `complete`, `fail`, or `detach` spawns a
+/// best-effort `abandon` call on the active Tokio runtime. Call `detach()` to
+/// release the local handle while keeping the durable lease alive across
+/// process or engine restarts.
 pub struct LifecycleTaskLease {
-    pub task: LifecycleTask,
-    pub consecutive_failures: u32,
-    backend: Option<Box<dyn LifecycleTaskLeaseBackend>>,
+    coordinator: Arc<dyn LifecycleTaskCoordinator>,
+    claim: Option<LifecycleClaim>,
 }
 
 impl LifecycleTaskLease {
-    pub fn new(
-        task: LifecycleTask,
-        consecutive_failures: u32,
-        backend: Box<dyn LifecycleTaskLeaseBackend>,
+    pub fn from_claim(
+        coordinator: Arc<dyn LifecycleTaskCoordinator>,
+        claim: LifecycleClaim,
     ) -> Self {
         Self {
-            task,
-            consecutive_failures,
-            backend: Some(backend),
+            coordinator,
+            claim: Some(claim),
         }
     }
 
-    pub async fn complete(mut self) -> Result<(), LifecycleError> {
-        let backend = self
-            .backend
-            .take()
-            .expect("lifecycle lease backend already consumed");
-        backend.complete().await
+    pub async fn acquire(
+        coordinator: Arc<dyn LifecycleTaskCoordinator>,
+        worker_id: Arc<str>,
+        caps: LifecycleCapabilities,
+    ) -> Result<Self, LifecycleError> {
+        let claim = coordinator.acquire(worker_id, caps).await?;
+        Ok(Self::from_claim(coordinator, claim))
     }
 
-    pub async fn fail(mut self, last_error: Option<String>) -> Result<(), LifecycleError> {
-        let backend = self
-            .backend
+    pub async fn reattach(
+        coordinator: Arc<dyn LifecycleTaskCoordinator>,
+        token: &LifecycleLeaseToken,
+    ) -> Result<Self, LifecycleError> {
+        let claim = coordinator.reattach(token).await?;
+        Ok(Self::from_claim(coordinator, claim))
+    }
+
+    fn claim_ref(&self) -> &LifecycleClaim {
+        self.claim
+            .as_ref()
+            .expect("lifecycle lease already consumed or detached")
+    }
+
+    pub fn token(&self) -> &LifecycleLeaseToken {
+        &self.claim_ref().token
+    }
+
+    pub fn task(&self) -> &LifecycleTask {
+        &self.claim_ref().task
+    }
+
+    pub fn consecutive_failures(&self) -> u32 {
+        self.claim_ref().consecutive_failures
+    }
+
+    pub fn lease_expires_at(&self) -> WallTime {
+        self.claim_ref().lease_expires_at
+    }
+
+    pub fn checkpoint(&self) -> Option<&serde_json::Value> {
+        self.claim_ref().checkpoint.as_ref()
+    }
+
+    pub async fn heartbeat(
+        &mut self,
+        checkpoint: Option<serde_json::Value>,
+    ) -> Result<HeartbeatOutcome, LifecycleError> {
+        let token = self.claim_ref().token.clone();
+        let outcome = self
+            .coordinator
+            .heartbeat(&token, checkpoint.clone())
+            .await?;
+        if let Some(claim) = self.claim.as_mut() {
+            let (HeartbeatOutcome::Renewed { lease_expires_at }
+            | HeartbeatOutcome::CancelRequested { lease_expires_at }) = outcome;
+            claim.lease_expires_at = lease_expires_at;
+            if checkpoint.is_some() {
+                claim.checkpoint = checkpoint;
+            }
+        }
+        Ok(outcome)
+    }
+
+    pub async fn complete(
+        mut self,
+        output: Option<serde_json::Value>,
+    ) -> Result<(), LifecycleError> {
+        let claim = self
+            .claim
             .take()
-            .expect("lifecycle lease backend already consumed");
-        backend.fail(last_error).await
+            .expect("lifecycle lease already consumed or detached");
+        self.coordinator.complete(&claim.token, output).await
+    }
+
+    pub async fn fail(
+        mut self,
+        last_error: Option<String>,
+        checkpoint: Option<serde_json::Value>,
+    ) -> Result<(), LifecycleError> {
+        let claim = self
+            .claim
+            .take()
+            .expect("lifecycle lease already consumed or detached");
+        self.coordinator
+            .fail(&claim.token, last_error, checkpoint)
+            .await
+    }
+
+    /// Drop this local handle without abandoning the durable lease.
+    pub fn detach(mut self) -> LifecycleLeaseToken {
+        self.claim
+            .take()
+            .expect("lifecycle lease already consumed or detached")
+            .token
     }
 }
 
 impl Drop for LifecycleTaskLease {
     fn drop(&mut self) {
-        if let Some(backend) = self.backend.take() {
-            backend.abandon();
+        if let Some(claim) = self.claim.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let coordinator = self.coordinator.clone();
+            handle.spawn(async move {
+                let _ = coordinator.abandon(&claim.token).await;
+            });
         }
     }
 }

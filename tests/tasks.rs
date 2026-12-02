@@ -6,10 +6,10 @@ use ripple_views::{
     },
     engine::{Engine, EngineDeps, ResolutionTargetPage},
     model::{
-        Bounds, Change, ChangeMetadata, EntityRef, ManualSourceClock, Metadata, Project,
-        ProjectViewConfig, SourceEntityState, SourceEntityType, SourceRelationship, TimestampUnit,
-        ViewDefinition, ViewDependencyBuilder, ViewEntityRef, ViewEntityState, ViewInstanceState,
-        ViewStatus, WallTime,
+        Bounds, Change, ChangeMetadata, EntityRef, ManualSourceClock, ManualWallClock, Metadata,
+        Project, ProjectViewConfig, SourceEntityState, SourceEntityType, SourceRelationship,
+        TimestampUnit, ViewDefinition, ViewDependencyBuilder, ViewEntityRef, ViewEntityState,
+        ViewInstanceState, ViewStatus, WallTime,
     },
     sqlite::{SqliteEntityStore, SqliteSourceEntityStore, SqliteViewEntityStore},
     store::{
@@ -21,7 +21,7 @@ use ripple_views::{
         DemandTaskCoordinator, DemandTaskCoordinatorDeps, DemandTaskCoordinatorError,
         InMemoryLifecycleConfig, InMemoryLifecycleTaskCoordinator, LeaseFailure,
         LifecycleCapabilities, LifecycleError, LifecycleTask, LifecycleTaskCoordinator,
-        RefreshCapabilities, ResolutionCapabilities, RetryPolicy,
+        LifecycleTaskLease, RefreshCapabilities, ResolutionCapabilities, RetryPolicy, SubmitPolicy,
     },
 };
 use std::{
@@ -227,7 +227,12 @@ fn default_project() -> Project {
                     instances: BTreeMap::from([(
                         "main".into(),
                         ViewInstanceState::Active {
-                            incarnation: "inc1".into(),
+                            current: ripple_views::model::IncarnationState {
+                                incarnation: "inc1".into(),
+                                phase: ripple_views::model::IncarnationPhase::Ready {
+                                    destination: "dest-inc1".into(),
+                                },
+                            },
                         },
                     )]),
                 },
@@ -238,7 +243,12 @@ fn default_project() -> Project {
                     instances: BTreeMap::from([(
                         "main".into(),
                         ViewInstanceState::Active {
-                            incarnation: "inc1".into(),
+                            current: ripple_views::model::IncarnationState {
+                                incarnation: "inc1".into(),
+                                phase: ripple_views::model::IncarnationPhase::Ready {
+                                    destination: "dest-inc1".into(),
+                                },
+                            },
                         },
                     )]),
                 },
@@ -1143,8 +1153,9 @@ async fn demand_task_coordinator_trait_object_and_stats() {
 
 #[tokio::test]
 async fn in_memory_lifecycle_coordinator_protocol() {
-    let clock = Arc::new(ManualSourceClock::new(100, TimestampUnit::Millis));
+    let clock = Arc::new(ManualWallClock::new(WallTime(100)));
     let cfg = InMemoryLifecycleConfig {
+        lease_ttl: Duration::from_secs(60),
         retry_policy: RetryPolicy {
             base_backoff: Duration::from_millis(50),
             max_backoff: Duration::from_millis(500),
@@ -1163,62 +1174,86 @@ async fn in_memory_lifecycle_coordinator_protocol() {
         view_id: "ProductView".into(),
         instance_id: "main".into(),
         incarnation: "inc2".into(),
+        destination: "dest-inc2".into(),
     };
     let reclaim = LifecycleTask::ReclaimViewIncarnation {
         project_id: "p1".into(),
         view_id: "ProductView".into(),
         instance_id: "main".into(),
         incarnation: "inc1".into(),
+        destination: "dest-inc1".into(),
     };
 
     // Deduplicate identical submissions
-    lc.submit(backfill.clone()).await.unwrap();
-    lc.submit(backfill.clone()).await.unwrap();
-    lc.submit(reclaim.clone()).await.unwrap();
+    lc.submit(backfill.clone(), SubmitPolicy::Idempotent)
+        .await
+        .unwrap();
+    lc.submit(backfill.clone(), SubmitPolicy::Idempotent)
+        .await
+        .unwrap();
+    lc.submit(reclaim.clone(), SubmitPolicy::Idempotent)
+        .await
+        .unwrap();
 
     // Capability filtering: reclaim-only worker gets reclaim first
-    let reclaim_lease = lc
-        .acquire(LifecycleCapabilities {
+    let reclaim_lease = LifecycleTaskLease::acquire(
+        lc.clone(),
+        "w-reclaim".into(),
+        LifecycleCapabilities {
+            allow_initialize: false,
             allow_backfill: false,
             allow_reclaim: true,
             ..Default::default()
-        })
-        .await
-        .unwrap();
-    assert_eq!(reclaim_lease.task, reclaim);
-    reclaim_lease.complete().await.unwrap();
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(reclaim_lease.task(), &reclaim);
+    reclaim_lease.complete(None).await.unwrap();
 
     // Fail backfill once (retry_after = 150)
-    let bf1 = lc.acquire(LifecycleCapabilities::default()).await.unwrap();
-    assert_eq!(bf1.task, backfill);
-    assert_eq!(bf1.consecutive_failures, 0);
-    bf1.fail(Some("transient error".into())).await.unwrap();
+    let bf1 =
+        LifecycleTaskLease::acquire(lc.clone(), "w1".into(), LifecycleCapabilities::default())
+            .await
+            .unwrap();
+    assert_eq!(bf1.task(), &backfill);
+    assert_eq!(bf1.consecutive_failures(), 0);
+    bf1.fail(Some("transient error".into()), None)
+        .await
+        .unwrap();
 
-    clock.set(160);
+    clock.set(WallTime(160));
     lc.notify_clock_advanced();
 
     // Abandon (drop) must preserve breaker state and requeue
-    let bf_drop = lc.acquire(LifecycleCapabilities::default()).await.unwrap();
-    assert_eq!(bf_drop.consecutive_failures, 1);
+    let bf_drop =
+        LifecycleTaskLease::acquire(lc.clone(), "w2".into(), LifecycleCapabilities::default())
+            .await
+            .unwrap();
+    assert_eq!(bf_drop.consecutive_failures(), 1);
     drop(bf_drop);
+    tokio::task::yield_now().await;
 
     // 2nd failure trips circuit breaker (threshold=2)
-    let bf2 = lc.acquire(LifecycleCapabilities::default()).await.unwrap();
-    bf2.fail(Some("second error".into())).await.unwrap();
+    let bf2 =
+        LifecycleTaskLease::acquire(lc.clone(), "w3".into(), LifecycleCapabilities::default())
+            .await
+            .unwrap();
+    bf2.fail(Some("second error".into()), None).await.unwrap();
 
-    clock.set(500);
+    clock.set(WallTime(500));
     lc.notify_clock_advanced();
 
     // Wait for breaker recovery, then complete
     let bf3 = tokio::time::timeout(
         Duration::from_secs(2),
-        lc.acquire(LifecycleCapabilities::default()),
+        LifecycleTaskLease::acquire(lc.clone(), "w4".into(), LifecycleCapabilities::default()),
     )
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(bf3.consecutive_failures, 2);
-    bf3.complete().await.unwrap();
+    assert_eq!(bf3.consecutive_failures(), 2);
+    bf3.complete(None).await.unwrap();
 
     let stats = lc.stats().await.unwrap();
     assert_eq!(stats.in_flight_tasks, 0);
@@ -1228,8 +1263,11 @@ async fn in_memory_lifecycle_coordinator_protocol() {
 
     // Shutdown wakes parked acquire with LifecycleError::Shutdown
     let lc_wait = lc.clone();
-    let waiter =
-        tokio::spawn(async move { lc_wait.acquire(LifecycleCapabilities::default()).await });
+    let waiter = tokio::spawn(async move {
+        lc_wait
+            .acquire("w-wait".into(), LifecycleCapabilities::default())
+            .await
+    });
     tokio::task::yield_now().await;
     lc.shutdown().await.unwrap();
     let err = waiter.await.unwrap().err().unwrap();
@@ -1250,9 +1288,19 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
             ProjectViewConfig {
                 instances: BTreeMap::from([(
                     "main".into(),
-                    ViewInstanceState::MigrationRefreshing {
-                        current: "inc1".into(),
-                        target: "inc2".into(),
+                    ViewInstanceState::Migrating {
+                        current: ripple_views::model::IncarnationState {
+                            incarnation: "inc1".into(),
+                            phase: ripple_views::model::IncarnationPhase::Ready {
+                                destination: "dest-inc1".into(),
+                            },
+                        },
+                        target: ripple_views::model::IncarnationState {
+                            incarnation: "inc2".into(),
+                            phase: ripple_views::model::IncarnationPhase::Refreshing {
+                                destination: "dest-inc2".into(),
+                            },
+                        },
                     },
                 )]),
             },
@@ -1287,8 +1335,9 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
         .await
         .unwrap(),
     );
+    let wall_clock = Arc::new(ManualWallClock::new(WallTime(100)));
     let lifecycle_coord: Arc<dyn LifecycleTaskCoordinator> = Arc::new(
-        InMemoryLifecycleTaskCoordinator::new(clock.clone(), InMemoryLifecycleConfig::default()),
+        InMemoryLifecycleTaskCoordinator::new(wall_clock, InMemoryLifecycleConfig::default()),
     );
 
     // Ingest Product change while MigrationRefreshing (inc1 + inc2 both tracked)
@@ -1302,12 +1351,16 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
         .unwrap();
 
     lifecycle_coord
-        .submit(LifecycleTask::BackfillViewIncarnation {
-            project_id: "p1".into(),
-            view_id: "ProductView".into(),
-            instance_id: "main".into(),
-            incarnation: "inc2".into(),
-        })
+        .submit(
+            LifecycleTask::BackfillViewIncarnation {
+                project_id: "p1".into(),
+                view_id: "ProductView".into(),
+                instance_id: "main".into(),
+                incarnation: "inc2".into(),
+                destination: "dest-inc2".into(),
+            },
+            SubmitPolicy::Idempotent,
+        )
         .await
         .unwrap();
 
@@ -1330,11 +1383,14 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
     );
 
     let bf_lease = lifecycle_coord
-        .acquire(LifecycleCapabilities::default())
+        .acquire("w-bf".into(), LifecycleCapabilities::default())
         .await
         .unwrap();
     assert!(bf_lease.task.is_backfill());
-    bf_lease.complete().await.unwrap();
+    lifecycle_coord
+        .complete(&bf_lease.token, None)
+        .await
+        .unwrap();
 
     // Cutover to Active { inc2 }, then ingest again and submit reclaim for inc1
     projects.upsert(Project {
@@ -1345,7 +1401,12 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
                 instances: BTreeMap::from([(
                     "main".into(),
                     ViewInstanceState::Active {
-                        incarnation: "inc2".into(),
+                        current: ripple_views::model::IncarnationState {
+                            incarnation: "inc2".into(),
+                            phase: ripple_views::model::IncarnationPhase::Ready {
+                                destination: "dest-inc2".into(),
+                            },
+                        },
                     },
                 )]),
             },
@@ -1362,12 +1423,16 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
         .unwrap();
 
     lifecycle_coord
-        .submit(LifecycleTask::ReclaimViewIncarnation {
-            project_id: "p1".into(),
-            view_id: "ProductView".into(),
-            instance_id: "main".into(),
-            incarnation: "inc1".into(),
-        })
+        .submit(
+            LifecycleTask::ReclaimViewIncarnation {
+                project_id: "p1".into(),
+                view_id: "ProductView".into(),
+                instance_id: "main".into(),
+                incarnation: "inc1".into(),
+                destination: "dest-inc1".into(),
+            },
+            SubmitPolicy::Idempotent,
+        )
         .await
         .unwrap();
 
@@ -1383,12 +1448,15 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
     post_cutover.complete(&[(vk, 131)]).await.unwrap();
 
     let reclaim_lease = lifecycle_coord
-        .acquire(LifecycleCapabilities::default())
+        .acquire("w-reclaim".into(), LifecycleCapabilities::default())
         .await
         .unwrap();
     assert!(reclaim_lease.task.is_reclaim());
     assert_eq!(reclaim_lease.task.incarnation().as_ref(), "inc1");
-    reclaim_lease.complete().await.unwrap();
+    lifecycle_coord
+        .complete(&reclaim_lease.token, None)
+        .await
+        .unwrap();
 
     demand_coord.shutdown().await.unwrap();
     lifecycle_coord.shutdown().await.unwrap();

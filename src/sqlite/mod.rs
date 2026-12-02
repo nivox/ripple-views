@@ -1,8 +1,10 @@
 //! SQLite entity state stores with independently selectable database targets.
 
+mod lifecycle;
 mod source;
 mod view;
 
+pub use lifecycle::{SqliteLifecycleStoreBuilder, SqliteLifecycleTaskStore};
 pub use source::{SqliteSourceEntityStore, SqliteSourceStoreBuilder};
 pub use view::{SqliteViewEntityStore, SqliteViewStoreBuilder};
 
@@ -217,6 +219,10 @@ impl SqliteEntityStore {
 
     pub fn view_builder(&self) -> SqliteViewStoreBuilder {
         SqliteViewStoreBuilder { db: self.clone() }
+    }
+
+    pub fn lifecycle_builder(&self) -> SqliteLifecycleStoreBuilder {
+        SqliteLifecycleStoreBuilder { db: self.clone() }
     }
 
     async fn initialize<K: 'static, E: 'static, const N: usize>(

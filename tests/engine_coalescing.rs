@@ -206,7 +206,12 @@ async fn setup_test_engine(
     instances.insert(
         "default".into(),
         ViewInstanceState::Active {
-            incarnation: "inc-1".into(),
+            current: ripple_views::model::IncarnationState {
+                incarnation: "inc-1".into(),
+                phase: ripple_views::model::IncarnationPhase::Ready {
+                    destination: "dest-inc-1".into(),
+                },
+            },
         },
     );
     let mut project_views = BTreeMap::new();

@@ -197,6 +197,7 @@ pub struct RefreshLease {
     pub view_id: Arc<str>,
     pub instance_id: Arc<str>,
     pub incarnation: Arc<str>,
+    pub destination: Arc<str>,
     pub items: Vec<RefreshWorkItem>,
     backend: Option<Box<dyn RefreshLeaseBackend>>,
 }
@@ -207,6 +208,7 @@ impl RefreshLease {
         view_id: Arc<str>,
         instance_id: Arc<str>,
         incarnation: Arc<str>,
+        destination: Arc<str>,
         items: Vec<RefreshWorkItem>,
         backend: Box<dyn RefreshLeaseBackend>,
     ) -> Self {
@@ -215,6 +217,7 @@ impl RefreshLease {
             view_id,
             instance_id,
             incarnation,
+            destination,
             items,
             backend: Some(backend),
         }

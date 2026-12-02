@@ -1,7 +1,8 @@
 //! Storage contracts for source impact and view refresh demand.
 
-use crate::model::{
-    EntityRef, SourceEntityState, Timestamp, ViewEntityRef, ViewEntityState, WallTime,
+use crate::{
+    model::{EntityRef, SourceEntityState, Timestamp, ViewEntityRef, ViewEntityState, WallTime},
+    tasks::lifecycle::{LifecycleTaskKey, LifecycleTaskRecord},
 };
 use async_trait::async_trait;
 
@@ -179,3 +180,19 @@ pub trait EntityStateStore<K, E>: Send + Sync {
 pub trait SourceEntityStore: EntityStateStore<EntityRef, SourceEntityState> {}
 
 pub trait ViewEntityStore: EntityStateStore<ViewEntityRef, ViewEntityState> {}
+
+/// Durable, single-record CAS store for `LifecycleTaskRecord`s.
+#[async_trait]
+pub trait LifecycleTaskStore: Send + Sync {
+    async fn read(
+        &self,
+        key: &LifecycleTaskKey,
+    ) -> Result<Option<Versioned<LifecycleTaskRecord>>, StoreError>;
+
+    async fn write(
+        &self,
+        request: &ConditionalWrite<LifecycleTaskKey, LifecycleTaskRecord>,
+    ) -> Result<WriteOutcome, StoreError>;
+
+    async fn list_all(&self) -> Result<Vec<Versioned<LifecycleTaskRecord>>, StoreError>;
+}

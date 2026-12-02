@@ -58,6 +58,7 @@ pub enum RejectedRefreshItem {
 /// Result of hydrating a candidate batch of view entities for refresh.
 #[derive(Clone, Debug)]
 pub struct HydratedRefreshBatch {
+    pub destination: Option<Arc<str>>,
     pub chosen: Vec<RefreshWorkItem>,
     pub rejected: Vec<RejectedRefreshItem>,
 }
@@ -267,16 +268,22 @@ impl WorkHydrator {
         let resolved_project = projects.get(project_id).map(|p| catalog.resolve_project(p));
         let now = self.source_clock.now();
 
-        let is_incarnation_active = catalog.view(view_id).is_some()
-            && resolved_project
+        let destination = if catalog.view(view_id).is_some() {
+            resolved_project
                 .as_ref()
-                .is_some_and(|rp| rp.is_incarnation_tracked(view_id, instance_id, incarnation));
+                .and_then(|rp| {
+                    rp.tracked_incarnation_destination(view_id, instance_id, incarnation)
+                })
+                .cloned()
+        } else {
+            None
+        };
 
         let mut chosen = Vec::new();
         let mut rejected = Vec::new();
 
         for (key, maybe_versioned) in read_results {
-            if !is_incarnation_active {
+            if destination.is_none() {
                 rejected.push(RejectedRefreshItem::NotPending { entity: key });
                 continue;
             }
@@ -314,7 +321,11 @@ impl WorkHydrator {
             });
         }
 
-        Ok(HydratedRefreshBatch { chosen, rejected })
+        Ok(HydratedRefreshBatch {
+            destination,
+            chosen,
+            rejected,
+        })
     }
 }
 

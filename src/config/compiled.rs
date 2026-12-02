@@ -101,14 +101,16 @@ pub struct DirectViewRoute {
     pub view_id: Arc<str>,
     pub instance_id: Arc<str>,
     pub incarnation: Arc<str>,
+    pub destination: Arc<str>,
     pub timing: RefreshTiming,
 }
 
-/// One tracked `(instance_id, incarnation)` target for a view in a project.
+/// One tracked `(instance_id, incarnation, destination)` target for a view in a project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveViewIncarnation {
     pub instance_id: Arc<str>,
     pub incarnation: Arc<str>,
+    pub destination: Arc<str>,
     pub timing: RefreshTiming,
 }
 
@@ -397,27 +399,23 @@ impl CompiledCatalog {
 
             let mut tracked_for_view = Vec::new();
             for (instance_id, state) in &view_cfg.instances {
-                match state {
-                    ViewInstanceState::MigrationInitializing { current, target }
-                    | ViewInstanceState::MigrationRefreshing { current, target }
-                    | ViewInstanceState::MigrationReady { current, target }
-                        if current == target =>
-                    {
-                        errors.push(ProjectViewError::InvalidMigrationIncarnations {
-                            project_id: project.id.clone(),
-                            view_id: catalog_view.id.clone(),
-                            instance_id: instance_id.clone(),
-                            incarnation: current.clone(),
-                        });
-                        continue;
-                    }
-                    _ => {}
+                if let ViewInstanceState::Migrating { current, target } = state
+                    && current.incarnation == target.incarnation
+                {
+                    errors.push(ProjectViewError::InvalidMigrationIncarnations {
+                        project_id: project.id.clone(),
+                        view_id: catalog_view.id.clone(),
+                        instance_id: instance_id.clone(),
+                        incarnation: current.incarnation.clone(),
+                    });
+                    continue;
                 }
 
-                for incarnation in state.tracked_incarnations() {
+                for tracked in state.tracked_incarnations() {
                     tracked_for_view.push(ActiveViewIncarnation {
                         instance_id: instance_id.clone(),
-                        incarnation: incarnation.clone(),
+                        incarnation: tracked.incarnation.clone(),
+                        destination: tracked.destination.clone(),
                         timing: catalog_view.timing,
                     });
                 }
@@ -491,9 +489,22 @@ impl<'a> ResolvedProject<'a> {
         instance_id: &str,
         incarnation: &str,
     ) -> bool {
-        self.active_view_incarnations(view_id).iter().any(|inc| {
-            inc.instance_id.as_ref() == instance_id && inc.incarnation.as_ref() == incarnation
-        })
+        self.tracked_incarnation_destination(view_id, instance_id, incarnation)
+            .is_some()
+    }
+
+    pub fn tracked_incarnation_destination(
+        &self,
+        view_id: &str,
+        instance_id: &str,
+        incarnation: &str,
+    ) -> Option<&Arc<str>> {
+        self.active_view_incarnations(view_id)
+            .iter()
+            .find(|inc| {
+                inc.instance_id.as_ref() == instance_id && inc.incarnation.as_ref() == incarnation
+            })
+            .map(|inc| &inc.destination)
     }
 
     pub fn direct_views(&self, source_type: &str) -> Vec<DirectViewRoute> {
@@ -508,6 +519,7 @@ impl<'a> ResolvedProject<'a> {
                         view_id: route.view_id.clone(),
                         instance_id: inc.instance_id.clone(),
                         incarnation: inc.incarnation.clone(),
+                        destination: inc.destination.clone(),
                         timing: inc.timing,
                     });
                 }

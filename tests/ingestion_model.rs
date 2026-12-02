@@ -304,7 +304,12 @@ fn global_definitions_round_trip_with_project_selections() {
                         instances: BTreeMap::from([(
                             "main".into(),
                             ViewInstanceState::Active {
-                                incarnation: "cluster-a".into(),
+                                current: IncarnationState {
+                                    incarnation: "cluster-a".into(),
+                                    phase: IncarnationPhase::Ready {
+                                        destination: "dest-cluster-a".into(),
+                                    },
+                                },
                             },
                         )]),
                     },

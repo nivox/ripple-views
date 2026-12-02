@@ -188,7 +188,12 @@ fn default_project() -> Project {
                     instances: BTreeMap::from([(
                         "main".into(),
                         ViewInstanceState::Active {
-                            incarnation: "inc-1".into(),
+                            current: ripple_views::model::IncarnationState {
+                                incarnation: "inc-1".into(),
+                                phase: ripple_views::model::IncarnationPhase::Ready {
+                                    destination: "dest-inc-1".into(),
+                                },
+                            },
                         },
                     )]),
                 },
@@ -199,7 +204,12 @@ fn default_project() -> Project {
                     instances: BTreeMap::from([(
                         "main".into(),
                         ViewInstanceState::Active {
-                            incarnation: "inc-p1".into(),
+                            current: ripple_views::model::IncarnationState {
+                                incarnation: "inc-p1".into(),
+                                phase: ripple_views::model::IncarnationPhase::Ready {
+                                    destination: "dest-inc-p1".into(),
+                                },
+                            },
                         },
                     )]),
                 },
@@ -347,15 +357,28 @@ async fn lifecycle_states_migration_dual_tracking_and_disabled_views() {
                     instances: BTreeMap::from([
                         (
                             "main".into(),
-                            ViewInstanceState::MigrationRefreshing {
-                                current: "inc-old".into(),
-                                target: "inc-new".into(),
+                            ViewInstanceState::Migrating {
+                                current: ripple_views::model::IncarnationState {
+                                    incarnation: "inc-old".into(),
+                                    phase: ripple_views::model::IncarnationPhase::Ready {
+                                        destination: "dest-old".into(),
+                                    },
+                                },
+                                target: ripple_views::model::IncarnationState {
+                                    incarnation: "inc-new".into(),
+                                    phase: ripple_views::model::IncarnationPhase::Refreshing {
+                                        destination: "dest-new".into(),
+                                    },
+                                },
                             },
                         ),
                         (
                             "init".into(),
-                            ViewInstanceState::Initializing {
-                                incarnation: "inc-init".into(),
+                            ViewInstanceState::Active {
+                                current: ripple_views::model::IncarnationState {
+                                    incarnation: "inc-init".into(),
+                                    phase: ripple_views::model::IncarnationPhase::Initializing,
+                                },
                             },
                         ),
                         ("off".into(), ViewInstanceState::Disabled),
@@ -658,7 +681,12 @@ async fn project_view_errors_are_routed_to_diagnostic_observer_without_failing_c
             instances: BTreeMap::from([(
                 "main".into(),
                 ViewInstanceState::Active {
-                    incarnation: "inc-x".into(),
+                    current: ripple_views::model::IncarnationState {
+                        incarnation: "inc-x".into(),
+                        phase: ripple_views::model::IncarnationPhase::Ready {
+                            destination: "dest-inc-x".into(),
+                        },
+                    },
                 },
             )]),
         },

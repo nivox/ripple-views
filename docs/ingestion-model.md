@@ -4,8 +4,10 @@ The models in [`src/model.rs`](../src/model.rs) separate source relationships,
 static view dependency paths, source impact demand, and view refresh demand.
 The library implements dependency building, path advancement, serializable
 records, and [entity state storage](storage.md) (with SQLite and optional
-opportunistic batching). Route derivation, ingestion execution, and worker
-protocols remain to be built.
+opportunistic batching). See [`design.md`](design.md), [`src/config/`](../src/config/mod.rs),
+[`src/engine/`](../src/engine/mod.rs), and [`src/tasks/`](../src/tasks/mod.rs)
+for route compilation, ingestion execution, demand scheduling, and lifecycle
+task coordination.
 
 ## Source relationships and view definitions
 
@@ -46,8 +48,9 @@ separate ID if both forms are needed.
 behavior. `root_entity_type` identifies the source anchor: one output record per
 root source entity, using its source ID. Its named paths select contributing
 relationship paths; the root and every selected intermediate source type also contribute.
-Stability period and maximum latency remain part of the definition; scheduling
-is outside this implementation step.
+Stability period and maximum latency remain part of the definition;
+`RefreshTiming` and `DemandTaskCoordinator` use them to compute refresh
+eligibility.
 
 This version supports source-anchored output keys. Independent or composite view
 keys require an explicit identity mapping extension; listing more contributing
@@ -130,27 +133,50 @@ insert another occurrence in the path or require another position token.
 ## Projects select global views
 
 `Configuration.relationships` and `Configuration.views` contain global static
-definitions. `Configuration.projects` contains project selections:
+definitions. `Configuration.projects` contains per-project view instance
+configurations:
 
 ```rust
 let project = Project {
     id: "shop".into(),
-    views: std::collections::BTreeSet::from([
+    views: std::collections::BTreeMap::from([(
         "products-everything".into(),
-        "products-price".into(),
-        "products-store".into(),
-    ]),
+        ProjectViewConfig {
+            instances: std::collections::BTreeMap::from([(
+                "main".into(),
+                ViewInstanceState::Active {
+                    current: IncarnationState {
+                        incarnation: "inc1".into(),
+                        phase: IncarnationPhase::Ready {
+                            destination: "es-1/products_inc1".into(),
+                        },
+                    },
+                },
+            )]),
+        },
+    )]),
 };
 ```
 
-Projects reference view IDs rather than copying definitions. Dependency routes
-can be derived once per global view, then selected for each project. The intended
-configuration contract requires unique relationship, view, and project IDs,
-valid project view references, and named dependency paths matching their view roots.
-The builder validates its own registry and paths; a full configuration validator
-and onboarding API are not implemented. Public structs and deserialization can
-bypass the builder, so they do not establish configuration validity by themselves.
-Runtime reconfiguration and disable/re-enable lifecycle fencing remain deferred.
+Projects reference global view IDs and configure one or more named instances
+(`instance_id`) per view via `ProjectViewConfig` and `ViewInstanceState`
+(`Active { current }`, `Migrating { current, target }`, or `Disabled`). Each
+`IncarnationState` pairs a logical `incarnation` identifier with an
+`IncarnationPhase`: `Initializing`, `Refreshing { destination }`, or
+`Ready { destination }`.
+
+`ViewInstanceState::tracked_incarnations()` determines which incarnations
+receive live change tracking and `ViewEntityState` demand: `Refreshing` and
+`Ready` incarnations are tracked (so `Migrating` dual-tracks both `current` and
+`target` once `target` leaves `Initializing`), while `Initializing` and
+`Disabled` receive no demand. Logical `incarnation` scopes `ViewEntityRef` and
+`covered_through` watermarks, whereas physical `destination` lives on
+`IncarnationPhase` in `ProjectStore` and is surfaced on `RefreshLease` rather
+than stored on `ViewEntityRef` or `ViewEntityState`.
+
+[`CatalogManager`](../src/config/manager.rs) and `ProjectStore` compile and
+validate routes (`CompiledCatalog` / `ResolvedProject`), reporting per-project
+view errors via `ProjectViewError` without failing unrelated views.
 
 ## Durable identities and pending demand
 
@@ -158,8 +184,8 @@ Runtime reconfiguration and disable/re-enable lifecycle fencing remain deferred.
 | --- | --- |
 | `EntityRef` | Source composite key `(project_id, entity_type, entity_id)` |
 | `SourceEntityState` | Source identity, generation, bounded `Metadata`, `impacts` (`ImpactDemand` with `pending`, retained `covered`, and optional `failure: Option<FailureState>`), `settled_at: Option<WallTime>` |
-| `ViewEntityRef` | View composite key `(project_id, view_id, instance_id, incarnation, entity_id)` |
-| `ViewEntityState` | View identity, generation, `ViewStatus` (`Pending { demand, coverage }` where `RefreshDemand` carries optional `failure: Option<FailureState>`, or `Settled { coverage, settled_at }`) |
+| `ViewEntityRef` | View composite key `(project_id, view_id, instance_id, incarnation, entity_id)`, reflecting the view instance's logical `(instance_id, incarnation)` identity |
+| `ViewEntityState` | View identity, generation, `ViewStatus` (`Pending { demand, coverage }` where `RefreshDemand` carries optional `failure: Option<FailureState>`, or `Settled { coverage, settled_at }`), tracking entity-level refresh/settlement state separately from instance lifecycle (`ViewInstanceState` / `IncarnationPhase`) in `ProjectStore` |
 
 Neither identity serializes itself into a storage key. Backends own key encoding;
 SQL adapters can use composite columns and memory stores can use the references
@@ -244,8 +270,8 @@ One Variant-to-Product lookup returns Product/product42. Advancing
 `product-variants` in either path returns `Refresh`, so create or merge:
 
 ```text
-View (shop, products-everything, product42): refresh=[10,10]
-View (shop, products-price,      product42): refresh=[10,10]
+View (shop, products-everything, main, inc1, product42): refresh=[10,10]
+View (shop, products-price,      main, inc1, product42): refresh=[10,10]
 ```
 
 No intermediate Product source record is required for these terminal paths.
@@ -305,7 +331,7 @@ Source Category/B
   impacts[category-products]:
     (products,   descendant-products)   -> [10,10]
 
-View (shop, categories, B): refresh=[10,10]
+View (shop, categories, main, inc1, B): refresh=[10,10]
 ```
 
 On B, the repeated lookup finds B's children; the next Product lookup finds
@@ -320,11 +346,13 @@ are durable and its coverage is proven. It need not wait for all descendants
 to finish. Captured bounds remain per continuation and lookup sharing remains
 per source identity and relationship ID, including recursive lookups.
 
-This contract assumes a finite acyclic instance hierarchy. The model's type
-check permits self relationships; it does not prove instance-level acyclicity.
-Cycle detection, deduplication of cyclic traversals, and the runtime executor
-are not implemented. Changing recursion semantics requires changing the static
-relationship meaning under a new ID, consistent with other resolver changes.
+This contract assumes a finite acyclic instance hierarchy for full
+exhaustion, though the model's type check permits self relationships without
+proving instance-level acyclicity. At runtime, instance-level cycles terminate
+because recursive propagation preserves original `Bounds` and settled
+continuations retain `covered_through` watermarks (see [`design.md`](design.md)).
+Changing recursion semantics requires changing the static relationship meaning
+under a new ID, consistent with other resolver changes.
 
 The test `recursive_relationship_repeats_and_advances_shared_continuations`
 constructs the shared lookup's target snapshot for both views, including

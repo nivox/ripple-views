@@ -141,7 +141,12 @@ fn active_project(id: &str, view_ids: &[&str]) -> Project {
         instances.insert(
             Arc::from("main"),
             ViewInstanceState::Active {
-                incarnation: Arc::from("inc-1"),
+                current: ripple_views::model::IncarnationState {
+                    incarnation: Arc::from("inc-1"),
+                    phase: ripple_views::model::IncarnationPhase::Ready {
+                        destination: Arc::from("dest-inc-1"),
+                    },
+                },
             },
         );
         views.insert(Arc::from(*view_id), ProjectViewConfig { instances });

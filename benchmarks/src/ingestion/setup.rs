@@ -115,7 +115,12 @@ pub(super) async fn build_harness(
             instances.insert(
                 Arc::from(instance_id(inst_idx)),
                 ViewInstanceState::Active {
-                    incarnation: "inc-1".into(),
+                    current: ripple_views::model::IncarnationState {
+                        incarnation: "inc-1".into(),
+                        phase: ripple_views::model::IncarnationPhase::Ready {
+                            destination: "dest-inc-1".into(),
+                        },
+                    },
                 },
             );
         }

@@ -256,7 +256,12 @@ pub(super) async fn build_catalog_and_projects(
                 instances.insert(
                     inst_id.clone(),
                     ViewInstanceState::Active {
-                        incarnation: view.incarnation.clone(),
+                        current: ripple_views::model::IncarnationState {
+                            incarnation: view.incarnation.clone(),
+                            phase: ripple_views::model::IncarnationPhase::Ready {
+                                destination: format!("dest-{}", view.incarnation).into(),
+                            },
+                        },
                     },
                 );
             }
