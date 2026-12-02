@@ -1,8 +1,8 @@
-//! Optional OpenTelemetry metrics for engine operations (GC, diagnostics).
+//! Optional OpenTelemetry metrics for entity management operations (GC, diagnostics).
 
 use super::{
     gc::{EvictionReport, GcError},
-    observer::EngineDiagnostic,
+    observer::EntityDiagnostic,
 };
 
 #[cfg(feature = "opentelemetry")]
@@ -11,11 +11,11 @@ use opentelemetry::{
     metrics::{Counter, Meter},
 };
 
-/// Lightweight, clonable handle for emitting engine observability metrics.
+/// Lightweight, clonable handle for emitting entity management observability metrics.
 ///
 /// Zero-cost no-op when the `opentelemetry` feature is disabled or no `Meter` is configured.
 #[derive(Clone, Default)]
-pub struct EngineMetrics {
+pub struct EntityMetrics {
     #[cfg(feature = "opentelemetry")]
     inner: Option<OtelInstruments>,
 }
@@ -28,7 +28,7 @@ struct OtelInstruments {
     diagnostics: Counter<u64>,
 }
 
-impl EngineMetrics {
+impl EntityMetrics {
     pub fn disabled() -> Self {
         Self {
             #[cfg(feature = "opentelemetry")]
@@ -50,7 +50,7 @@ impl EngineMetrics {
                     .build(),
                 diagnostics: m
                     .u64_counter("ripple_views.diagnostics")
-                    .with_description("Non-fatal engine diagnostics emitted")
+                    .with_description("Non-fatal entity diagnostics emitted")
                     .build(),
             }),
         }
@@ -104,7 +104,7 @@ impl EngineMetrics {
         }
     }
 
-    pub fn record_diagnostics(&self, diagnostics: &[EngineDiagnostic]) {
+    pub fn record_diagnostics(&self, diagnostics: &[EntityDiagnostic]) {
         #[cfg(not(feature = "opentelemetry"))]
         let _ = diagnostics;
 
@@ -112,11 +112,11 @@ impl EngineMetrics {
         if let Some(inst) = &self.inner {
             for diag in diagnostics {
                 let kind = match diag {
-                    EngineDiagnostic::ProjectView(_) => "project_view",
-                    EngineDiagnostic::UnknownRelationshipInResolution { .. } => {
+                    EntityDiagnostic::ProjectView(_) => "project_view",
+                    EntityDiagnostic::UnknownRelationshipInResolution { .. } => {
                         "unknown_relationship"
                     }
-                    EngineDiagnostic::UnknownViewInRefreshSettlement { .. } => "unknown_view",
+                    EntityDiagnostic::UnknownViewInRefreshSettlement { .. } => "unknown_view",
                 };
                 inst.diagnostics
                     .add(1, &[KeyValue::new("diagnostic.kind", kind)]);

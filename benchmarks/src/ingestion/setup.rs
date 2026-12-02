@@ -10,7 +10,7 @@ use ripple_views::{
         CatalogManager, CatalogStores, InMemoryProjectStore, InMemoryRelationshipStore,
         InMemorySourceTypeStore, InMemoryViewDefinitionStore,
     },
-    engine::{CoalescerConfig, Engine, EngineDeps},
+    entities::{CoalescerConfig, EntityManager, EntityManagerDeps},
     model::{
         Project, ProjectViewConfig, SourceEntityType, SourceRelationship, ViewDefinition,
         ViewDependencyBuilder, ViewInstanceState,
@@ -19,7 +19,7 @@ use ripple_views::{
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) struct IngestionHarness {
-    pub engine: Arc<Engine>,
+    pub engine: Arc<EntityManager>,
     pub _catalog: CatalogManager,
     pub projects: Arc<MeteredProjectStore>,
     pub observer: Arc<CountingDemandObserver>,
@@ -140,7 +140,7 @@ pub(super) async fn build_harness(
     let observer = Arc::new(CountingDemandObserver::default());
     let project_errors = Arc::new(ErrorRecordingProjectObserver::default());
 
-    let mut deps = EngineDeps::new(
+    let mut deps = EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         stores.source.clone(),
@@ -155,7 +155,7 @@ pub(super) async fn build_harness(
         max_wave_keys: config.coalescer_max_wave_keys,
     };
 
-    let engine = Arc::new(Engine::builder(deps).build());
+    let engine = Arc::new(EntityManager::builder(deps).build());
 
     Ok(IngestionHarness {
         engine,

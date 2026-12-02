@@ -3,7 +3,7 @@ use ripple_views::{
         CatalogManager, CatalogStores, InMemoryProjectStore, InMemoryRelationshipStore,
         InMemorySourceTypeStore, InMemoryViewDefinitionStore,
     },
-    engine::{Engine, EngineDeps},
+    entities::{EntityManager, EntityManagerDeps},
     model::{
         Change, ChangeMetadata, EntityRef, IncarnationPhase, IncarnationState, ManualSourceClock,
         ManualWallClock, Project, ProjectViewConfig, SourceEntityType, TimestampUnit,
@@ -440,7 +440,7 @@ async fn migration_per_incarnation_phases_surface_destination_on_refresh_lease()
         )]),
     }]));
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),

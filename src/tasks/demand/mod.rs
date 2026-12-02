@@ -7,7 +7,7 @@ pub mod observer;
 
 use crate::{
     config::{CompiledCatalogHandle, ConfigStoreError, ProjectStore},
-    engine::Engine,
+    entities::EntityManager,
     model::{SourceClock, SystemWallClock, WallClockSourceClock},
     store::{SourceEntityStore, StoreError, ViewEntityStore},
 };
@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// Shared dependencies used by store-backed `DemandTaskCoordinator` implementations.
 #[derive(Clone)]
 pub struct DemandTaskCoordinatorDeps {
-    pub engine: Arc<Engine>,
+    pub entities: Arc<EntityManager>,
     pub catalog: CompiledCatalogHandle,
     pub projects: Arc<dyn ProjectStore>,
     pub sources: Arc<dyn SourceEntityStore>,
@@ -30,14 +30,14 @@ pub struct DemandTaskCoordinatorDeps {
 
 impl DemandTaskCoordinatorDeps {
     pub fn new(
-        engine: Arc<Engine>,
+        entities: Arc<EntityManager>,
         catalog: CompiledCatalogHandle,
         projects: Arc<dyn ProjectStore>,
         sources: Arc<dyn SourceEntityStore>,
         views: Arc<dyn ViewEntityStore>,
     ) -> Self {
         Self {
-            engine,
+            entities,
             catalog,
             projects,
             sources,

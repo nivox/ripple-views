@@ -21,9 +21,9 @@ use crate::{
 };
 use backend::{PipelineStores, build_catalog_and_projects};
 use ripple_views::{
-    engine::{
+    entities::{
         CoalescerConfig, DEFAULT_COALESCER_MAX_TRACKED_KEYS, DEFAULT_COALESCER_MAX_WAVE_KEYS,
-        Engine, EngineDeps, GcConfig, GcHandle,
+        EntityManager, EntityManagerDeps, GcConfig, GcHandle,
     },
     model::{Change, ChangeMetadata, EntityRef},
     tasks::{
@@ -287,7 +287,7 @@ pub async fn run_compiled(compiled: &CompiledWorkload, config: RunConfig) -> Res
     let (catalog, projects) = build_catalog_and_projects(&plan).await?;
 
     let sched_cfg = config.scheduler_config();
-    let mut deps = EngineDeps::new(
+    let mut deps = EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         stores.source.clone(),
@@ -299,7 +299,7 @@ pub async fn run_compiled(compiled: &CompiledWorkload, config: RunConfig) -> Res
         max_tracked_keys: config.coalescer_max_tracked_keys,
         max_wave_keys: config.coalescer_max_wave_keys,
     };
-    let engine = Arc::new(Engine::new(deps));
+    let engine = Arc::new(EntityManager::new(deps));
 
     let clock = Arc::new(MicrosSourceClock::new());
     let state = Arc::new(PipelineState::new(&plan));
@@ -441,7 +441,7 @@ pub async fn run_compiled(compiled: &CompiledWorkload, config: RunConfig) -> Res
 async fn execute_phase(
     phase: &CompiledPhase,
     plan: &Arc<Plan>,
-    engine: &Arc<Engine>,
+    engine: &Arc<EntityManager>,
     state: &Arc<PipelineState>,
     clock: &Arc<MicrosSourceClock>,
     stores: &PipelineStores,

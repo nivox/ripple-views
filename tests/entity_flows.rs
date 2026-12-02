@@ -3,10 +3,11 @@ use ripple_views::{
         CatalogManager, CatalogStores, InMemoryProjectStore, InMemoryRelationshipStore,
         InMemorySourceTypeStore, InMemoryViewDefinitionStore,
     },
-    engine::{
-        DemandObserver, Engine, EngineDeps, EngineDiagnostic, EngineDiagnosticReporter, GcConfig,
-        ResolutionCompletion, ResolutionSettleOutcome, ResolutionTargetPage, SourceDemandUpdate,
-        ViewDemandUpdate, ViewRefreshCompletion, ViewRefreshSettleOutcome,
+    entities::{
+        DemandObserver, EntityDiagnostic, EntityDiagnosticReporter, EntityManager,
+        EntityManagerDeps, GcConfig, ResolutionCompletion, ResolutionSettleOutcome,
+        ResolutionTargetPage, SourceDemandUpdate, ViewDemandUpdate, ViewRefreshCompletion,
+        ViewRefreshSettleOutcome,
     },
     model::{
         Bounds, Change, ChangeMetadata, EntityRef, ImpactContinuation, Project, ProjectViewConfig,
@@ -67,22 +68,22 @@ impl DemandObserver for RecordingObserver {
 }
 
 #[derive(Clone, Default)]
-struct RecordingDiagnostics(Arc<Mutex<Vec<EngineDiagnostic>>>);
+struct RecordingDiagnostics(Arc<Mutex<Vec<EntityDiagnostic>>>);
 
 impl RecordingDiagnostics {
-    fn take(&self) -> Vec<EngineDiagnostic> {
+    fn take(&self) -> Vec<EntityDiagnostic> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 }
 
-impl EngineDiagnosticReporter for RecordingDiagnostics {
-    fn report(&self, diagnostics: &[EngineDiagnostic]) {
+impl EntityDiagnosticReporter for RecordingDiagnostics {
+    fn report(&self, diagnostics: &[EntityDiagnostic]) {
         self.0.lock().unwrap().extend_from_slice(diagnostics);
     }
 }
 
 struct TestHarness {
-    engine: Engine,
+    engine: EntityManager,
     sources: Arc<dyn SourceEntityStore>,
     views: Arc<dyn ViewEntityStore>,
     projects: Arc<InMemoryProjectStore>,
@@ -113,7 +114,7 @@ async fn build_harness(
     let diagnostics = RecordingDiagnostics::default();
     let clock = ManualClock::new(1_000);
 
-    let mut deps = EngineDeps::new(
+    let mut deps = EntityManagerDeps::new(
         manager.handle(),
         project_store.clone(),
         source_store.clone(),
@@ -124,7 +125,7 @@ async fn build_harness(
     deps.clock = Arc::new(clock.clone());
 
     TestHarness {
-        engine: Engine::new(deps),
+        engine: EntityManager::new(deps),
         sources: source_store,
         views: view_store,
         projects: project_store,
@@ -264,7 +265,7 @@ async fn price_variant_product_and_store_independent_bounds() {
     assert_eq!(src_updates.len(), 1);
     assert_eq!(
         src_updates[0].pending,
-        Some(ripple_views::engine::PendingSchedule {
+        Some(ripple_views::entities::PendingSchedule {
             eligible_at: 10,
             pending_since: 10,
         })
@@ -703,7 +704,7 @@ async fn diagnostics_reactive_gc_candidates_and_background_loop() {
     let diags = h.diagnostics.take();
     assert!(matches!(
         diags.as_slice(),
-        [EngineDiagnostic::UnknownRelationshipInResolution { .. }]
+        [EntityDiagnostic::UnknownRelationshipInResolution { .. }]
     ));
 
     // 2. Unknown view in settle_view_refreshes -> RetiredView + diagnostic + GC candidate
@@ -721,7 +722,7 @@ async fn diagnostics_reactive_gc_candidates_and_background_loop() {
     let diags = h.diagnostics.take();
     assert!(matches!(
         diags.as_slice(),
-        [EngineDiagnostic::UnknownViewInRefreshSettlement { .. }]
+        [EntityDiagnostic::UnknownViewInRefreshSettlement { .. }]
     ));
 
     // 3. Disabled view in Project: ingest while active, then disable, then resolve -> GC cleans up

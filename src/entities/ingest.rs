@@ -5,7 +5,7 @@ use super::{
     demand::{
         DemandWriteError, DemandWriter, KeyDemandFailure, SourceDemandDelta, ViewDemandDelta,
     },
-    observer::{EngineDiagnostic, EngineDiagnosticReporter},
+    observer::{EntityDiagnostic, EntityDiagnosticReporter},
 };
 use crate::{
     config::{
@@ -214,7 +214,7 @@ struct DefaultChangeIngestorInner {
     catalog: CompiledCatalogHandle,
     projects: Arc<dyn ProjectStore>,
     demand_writer: DemandWriter,
-    diagnostics: Arc<dyn EngineDiagnosticReporter>,
+    diagnostics: Arc<dyn EntityDiagnosticReporter>,
     metadata_limits: MetadataLimits,
 }
 
@@ -223,7 +223,7 @@ impl DefaultChangeIngestor {
         catalog: CompiledCatalogHandle,
         projects: Arc<dyn ProjectStore>,
         demand_writer: DemandWriter,
-        diagnostics: Arc<dyn EngineDiagnosticReporter>,
+        diagnostics: Arc<dyn EntityDiagnosticReporter>,
         metadata_limits: MetadataLimits,
     ) -> Self {
         Self::with_coalescing(
@@ -240,7 +240,7 @@ impl DefaultChangeIngestor {
         catalog: CompiledCatalogHandle,
         projects: Arc<dyn ProjectStore>,
         demand_writer: DemandWriter,
-        diagnostics: Arc<dyn EngineDiagnosticReporter>,
+        diagnostics: Arc<dyn EntityDiagnosticReporter>,
         metadata_limits: MetadataLimits,
         coalescing: CoalescerConfig,
     ) -> Self {
@@ -295,10 +295,10 @@ impl DefaultChangeIngestorInner {
         let (plan, view_to_entities) =
             plan_coalesced_changes(deltas, &catalog, &projects, &self.metadata_limits);
         if !plan.project_errors.is_empty() {
-            let diags: Vec<EngineDiagnostic> = plan
+            let diags: Vec<EntityDiagnostic> = plan
                 .project_errors
                 .into_iter()
-                .map(EngineDiagnostic::ProjectView)
+                .map(EntityDiagnostic::ProjectView)
                 .collect();
             self.diagnostics.report(&diags);
         }
@@ -469,10 +469,10 @@ impl ChangeIngestor for DefaultChangeIngestor {
 
         let plan = plan_ingestion(changes, &catalog, &projects, &self.inner.metadata_limits);
         if !plan.project_errors.is_empty() {
-            let diags: Vec<EngineDiagnostic> = plan
+            let diags: Vec<EntityDiagnostic> = plan
                 .project_errors
                 .into_iter()
-                .map(EngineDiagnostic::ProjectView)
+                .map(EntityDiagnostic::ProjectView)
                 .collect();
             self.inner.diagnostics.report(&diags);
         }

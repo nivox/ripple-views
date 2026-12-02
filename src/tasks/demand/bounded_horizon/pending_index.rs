@@ -1,6 +1,6 @@
 //! Bounded-horizon in-memory `PendingIndex` with per-group secondary indexing.
 
-use crate::{engine::PendingSchedule, model::Timestamp};
+use crate::{entities::PendingSchedule, model::Timestamp};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Debug,

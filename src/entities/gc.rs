@@ -3,7 +3,7 @@
 //! CAS conflicts for live entities).
 
 use super::{
-    metrics::EngineMetrics,
+    metrics::EntityMetrics,
     observer::{
         DemandObserver, GcCandidate, GcCandidateReceiver, PendingSchedule,
         RelationshipDemandUpdate, SourceDemandUpdate, ViewDemandUpdate,
@@ -111,7 +111,7 @@ pub struct DefaultGarbageCollector {
     candidates: Arc<GcCandidateReceiver>,
     clock: Arc<dyn WallClock>,
     max_cas_retries: usize,
-    metrics: EngineMetrics,
+    metrics: EntityMetrics,
 }
 
 impl DefaultGarbageCollector {
@@ -125,7 +125,7 @@ impl DefaultGarbageCollector {
         candidates: Arc<GcCandidateReceiver>,
         clock: Arc<dyn WallClock>,
         max_cas_retries: usize,
-        metrics: EngineMetrics,
+        metrics: EntityMetrics,
     ) -> Self {
         Self {
             catalog,

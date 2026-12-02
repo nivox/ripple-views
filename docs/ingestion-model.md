@@ -5,7 +5,7 @@ static view dependency paths, source impact demand, and view refresh demand.
 The library implements dependency building, path advancement, serializable
 records, and [entity state storage](storage.md) (with SQLite and optional
 opportunistic batching). See [`design.md`](design.md), [`src/config/`](../src/config/mod.rs),
-[`src/engine/`](../src/engine/mod.rs), and [`src/tasks/`](../src/tasks/mod.rs)
+[`src/entities/`](../src/entities/mod.rs), and [`src/tasks/`](../src/tasks/mod.rs)
 for route compilation, ingestion execution, demand scheduling, and lifecycle
 task coordination.
 

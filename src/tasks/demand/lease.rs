@@ -1,8 +1,8 @@
-//! Pull-first typed `Lease` handles, worker capabilities, backend traits, and `EngineLeaseDriver`.
+//! Pull-first typed `Lease` handles, worker capabilities, backend traits, and `EntityLeaseDriver`.
 
 use crate::{
-    engine::{
-        Engine, RecordFailureOutcome, RefreshError, ResolutionCompletion, ResolutionFailure,
+    entities::{
+        EntityManager, RecordFailureOutcome, RefreshError, ResolutionCompletion, ResolutionFailure,
         ResolutionSettleOutcome, ResolutionTargetPage, ResolveError, ViewRefreshCompletion,
         ViewRefreshFailure, ViewRefreshSettleOutcome,
     },
@@ -258,25 +258,25 @@ impl Drop for RefreshLease {
     }
 }
 
-/// Keyed settlement results returned by `EngineLeaseDriver::complete_resolutions`.
+/// Keyed settlement results returned by `EntityLeaseDriver::complete_resolutions`.
 pub struct SettledResolutions {
     pub outcomes: Vec<ResolutionSettleOutcome>,
     pub by_entity: BTreeMap<EntityRef, ResolutionSettleOutcome>,
 }
 
-/// Keyed failure recording results returned by `EngineLeaseDriver::fail_resolutions`.
+/// Keyed failure recording results returned by `EntityLeaseDriver::fail_resolutions`.
 pub struct FailedResolutions {
     pub outcomes: Vec<RecordFailureOutcome>,
     pub by_entity: BTreeMap<EntityRef, RecordFailureOutcome>,
 }
 
-/// Keyed settlement results returned by `EngineLeaseDriver::complete_refreshes`.
+/// Keyed settlement results returned by `EntityLeaseDriver::complete_refreshes`.
 pub struct SettledRefreshes {
     pub outcomes: Vec<ViewRefreshSettleOutcome>,
     pub by_entity: BTreeMap<ViewEntityRef, ViewRefreshSettleOutcome>,
 }
 
-/// Keyed failure recording results returned by `EngineLeaseDriver::fail_refreshes`.
+/// Keyed failure recording results returned by `EntityLeaseDriver::fail_refreshes`.
 pub struct FailedRefreshes {
     pub outcomes: Vec<RecordFailureOutcome>,
     pub by_entity: BTreeMap<ViewEntityRef, RecordFailureOutcome>,
@@ -285,20 +285,20 @@ pub struct FailedRefreshes {
 /// Reusable stateless helper executing `Engine` CAS settlements and `RetryPolicy`
 /// failure recording for `DemandTaskCoordinator` lease backends.
 #[derive(Clone)]
-pub struct EngineLeaseDriver {
-    engine: Arc<Engine>,
+pub struct EntityLeaseDriver {
+    entities: Arc<EntityManager>,
     clock: Arc<dyn SourceClock>,
     retry_policy: RetryPolicy,
 }
 
-impl EngineLeaseDriver {
+impl EntityLeaseDriver {
     pub fn new(
-        engine: Arc<Engine>,
+        entities: Arc<EntityManager>,
         clock: Arc<dyn SourceClock>,
         retry_policy: RetryPolicy,
     ) -> Self {
         Self {
-            engine,
+            entities,
             clock,
             retry_policy,
         }
@@ -308,7 +308,7 @@ impl EngineLeaseDriver {
         &self,
         pages: &[ResolutionTargetPage],
     ) -> Result<(), ResolveError> {
-        self.engine.apply_resolution_targets(pages).await
+        self.entities.apply_resolution_targets(pages).await
     }
 
     pub async fn complete_resolutions(
@@ -337,7 +337,7 @@ impl EngineLeaseDriver {
             }
         }
 
-        let outcomes = self.engine.settle_resolutions(&completions).await?;
+        let outcomes = self.entities.settle_resolutions(&completions).await?;
         let mut by_entity = BTreeMap::new();
         for (entity, outcome) in completed_entities.into_iter().zip(outcomes.iter().copied()) {
             by_entity.insert(entity, outcome);
@@ -376,7 +376,7 @@ impl EngineLeaseDriver {
             }
         }
 
-        let outcomes = self.engine.record_resolution_failures(&requests).await?;
+        let outcomes = self.entities.record_resolution_failures(&requests).await?;
         let mut by_entity = BTreeMap::new();
         for (req, outcome) in requests.into_iter().zip(outcomes.iter().copied()) {
             by_entity.insert(req.entity, outcome);
@@ -410,7 +410,7 @@ impl EngineLeaseDriver {
             }
         }
 
-        let outcomes = self.engine.settle_view_refreshes(&completions).await?;
+        let outcomes = self.entities.settle_view_refreshes(&completions).await?;
         let mut by_entity = BTreeMap::new();
         for (entity, outcome) in completed_entities.into_iter().zip(outcomes.iter().copied()) {
             by_entity.insert(entity, outcome);
@@ -447,7 +447,10 @@ impl EngineLeaseDriver {
             }
         }
 
-        let outcomes = self.engine.record_view_refresh_failures(&requests).await?;
+        let outcomes = self
+            .entities
+            .record_view_refresh_failures(&requests)
+            .await?;
         let mut by_entity = BTreeMap::new();
         for (req, outcome) in requests.into_iter().zip(outcomes.iter().copied()) {
             by_entity.insert(req.entity, outcome);

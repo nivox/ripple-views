@@ -12,7 +12,7 @@ This directory is authoritative for the fresh implementation.
   durable entity state store traits, `LifecycleTaskStore` /
   `SqliteLifecycleTaskStore`, SQLite adapters, and opportunistic batching.
 
-The engine ([`src/engine/`](../src/engine/mod.rs)), configuration
+The entity manager ([`src/entities/`](../src/entities/mod.rs)), configuration
 ([`src/config/`](../src/config/mod.rs)), and task coordination
 ([`src/tasks/`](../src/tasks/mod.rs): `DemandTaskCoordinator` and
 `LifecycleTaskCoordinator`) implement change ingestion, resolution,

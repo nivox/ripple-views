@@ -5,7 +5,7 @@ use super::{
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use ripple_views::{
-    engine::ResolutionTargetPage,
+    entities::ResolutionTargetPage,
     model::{EntityRef, SourceClock},
     tasks::{
         DemandTaskCoordinator, DemandTaskCoordinatorError, LeaseFailure, RefreshCapabilities,

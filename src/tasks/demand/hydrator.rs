@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     config::{CompiledCatalogHandle, ProjectStore},
-    engine::PendingSchedule,
+    entities::PendingSchedule,
     model::{EntityRef, ImpactContinuation, SourceClock, ViewEntityRef},
     store::{SourceEntityStore, ViewEntityStore},
 };

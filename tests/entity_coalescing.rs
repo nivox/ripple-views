@@ -4,7 +4,10 @@ use ripple_views::{
         CatalogManager, CatalogStores, InMemoryProjectStore, InMemoryRelationshipStore,
         InMemorySourceTypeStore, InMemoryViewDefinitionStore, ProjectStore,
     },
-    engine::{CoalescerConfig, Engine, EngineDeps, ResolutionCompletion, ResolutionTargetPage},
+    entities::{
+        CoalescerConfig, EntityManager, EntityManagerDeps, ResolutionCompletion,
+        ResolutionTargetPage,
+    },
     model::{
         Bounds, Change, ChangeMetadata, EntityRef, ImpactContinuation, Project, ProjectViewConfig,
         SourceEntityState, SourceEntityType, SourceRelationship, ViewDefinition,
@@ -158,7 +161,7 @@ impl ProjectStore for CountingProjectStore {
 async fn setup_test_engine(
     coalescing: CoalescerConfig,
 ) -> (
-    Arc<Engine>,
+    Arc<EntityManager>,
     Arc<BarrieredSourceStore>,
     Arc<dyn ViewEntityStore>,
     Arc<CountingProjectStore>,
@@ -221,14 +224,14 @@ async fn setup_test_engine(
         views: project_views,
     }]));
 
-    let mut engine_deps = EngineDeps::new(
+    let mut engine_deps = EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
         views.clone(),
     );
     engine_deps.coalescing = coalescing;
-    let engine = Arc::new(Engine::new(engine_deps));
+    let engine = Arc::new(EntityManager::new(engine_deps));
 
     (engine, sources, views, projects, catalog)
 }

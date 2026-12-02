@@ -3,7 +3,7 @@
 use super::{
     demand::DemandWriteError,
     observer::{
-        DemandObserver, EngineDiagnostic, EngineDiagnosticReporter, GcCandidate,
+        DemandObserver, EntityDiagnostic, EntityDiagnosticReporter, GcCandidate,
         GcCandidateObserver, PendingSchedule, RecordFailureOutcome, ViewDemandUpdate,
     },
 };
@@ -70,7 +70,7 @@ pub struct DefaultRefreshCoordinator {
     catalog: CompiledCatalogHandle,
     views: Arc<dyn ViewEntityStore>,
     observer: Arc<dyn DemandObserver>,
-    diagnostics: Arc<dyn EngineDiagnosticReporter>,
+    diagnostics: Arc<dyn EntityDiagnosticReporter>,
     gc_observer: Arc<dyn GcCandidateObserver>,
     clock: Arc<dyn WallClock>,
     max_cas_retries: usize,
@@ -81,7 +81,7 @@ impl DefaultRefreshCoordinator {
         catalog: CompiledCatalogHandle,
         views: Arc<dyn ViewEntityStore>,
         observer: Arc<dyn DemandObserver>,
-        diagnostics: Arc<dyn EngineDiagnosticReporter>,
+        diagnostics: Arc<dyn EntityDiagnosticReporter>,
         gc_observer: Arc<dyn GcCandidateObserver>,
         clock: Arc<dyn WallClock>,
         max_cas_retries: usize,
@@ -129,7 +129,7 @@ impl RefreshCoordinator for DefaultRefreshCoordinator {
                 for &idx in indices {
                     outcomes[idx] = ViewRefreshSettleOutcome::RetiredView;
                 }
-                diagnostics.push(EngineDiagnostic::UnknownViewInRefreshSettlement {
+                diagnostics.push(EntityDiagnostic::UnknownViewInRefreshSettlement {
                     entity: key.clone(),
                 });
                 gc_candidates.push(GcCandidate::View(key.clone()));

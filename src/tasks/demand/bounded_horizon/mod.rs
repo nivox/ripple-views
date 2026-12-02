@@ -7,13 +7,13 @@ use super::{
     DemandTaskCoordinatorStats,
     hydrator::{HydratedResolutionItem, RejectedRefreshItem, RejectedResolutionItem, WorkHydrator},
     lease::{
-        EngineLeaseDriver, RefreshCapabilities, RefreshLease, RefreshLeaseBackend, RefreshWorkItem,
+        EntityLeaseDriver, RefreshCapabilities, RefreshLease, RefreshLeaseBackend, RefreshWorkItem,
         ResolutionCapabilities, ResolutionLease, ResolutionLeaseBackend, ResolutionWorkItem,
     },
     observer::{CoordinatorObserverReceiver, DemandEvent, coordinator_observer_channel},
 };
 use crate::{
-    engine::{
+    entities::{
         DemandObserverGuard, RecordFailureOutcome, RefreshError, ResolutionSettleOutcome,
         ResolutionTargetPage, ResolveError, ViewRefreshSettleOutcome,
     },
@@ -260,14 +260,14 @@ struct RefreshWaiter {
 /// Event-driven `DemandTaskCoordinator` owning bounded-horizon source and view `PendingIndex`es.
 pub struct BoundedHorizonCoordinator {
     hydrator: WorkHydrator,
-    lease_driver: EngineLeaseDriver,
+    lease_driver: EntityLeaseDriver,
     cmd_tx: mpsc::UnboundedSender<CoordinatorCommand>,
     join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
     observer_guard: std::sync::Mutex<Option<DemandObserverGuard>>,
 }
 
 impl BoundedHorizonCoordinator {
-    /// Attach a `DemandObserver` to `deps.engine`, populate both `PendingIndex`es from
+    /// Attach a `DemandObserver` to `deps.entities`, populate both `PendingIndex`es from
     /// durable storage, and start the coordinator actor loop.
     pub async fn start(
         deps: DemandTaskCoordinatorDeps,
@@ -275,7 +275,7 @@ impl BoundedHorizonCoordinator {
     ) -> Result<Self, DemandTaskCoordinatorError> {
         let (observer, observer_rx) =
             coordinator_observer_channel(config.observer_channel_capacity);
-        let observer_guard = deps.engine.attach_demand_observer(Arc::new(observer));
+        let observer_guard = deps.entities.attach_demand_observer(Arc::new(observer));
 
         let mut source_index =
             PendingIndex::new(config.max_ready_sources, config.source_low_watermark);
@@ -300,8 +300,8 @@ impl BoundedHorizonCoordinator {
         let metrics = BoundedHorizonMetrics::disabled();
 
         let hydrator = WorkHydrator::from_deps(&deps);
-        let lease_driver = EngineLeaseDriver::new(
-            deps.engine.clone(),
+        let lease_driver = EntityLeaseDriver::new(
+            deps.entities.clone(),
             deps.source_clock.clone(),
             config.retry_policy,
         );
@@ -581,7 +581,7 @@ struct SourceItemMeta {
 }
 
 struct BoundedHorizonResolutionBackend {
-    driver: EngineLeaseDriver,
+    driver: EntityLeaseDriver,
     relationship_id: Arc<str>,
     group: SourceGroupKey,
     item_meta: HashMap<EntityRef, SourceItemMeta>,
@@ -760,7 +760,7 @@ impl ResolutionLeaseBackend for BoundedHorizonResolutionBackend {
 }
 
 struct BoundedHorizonRefreshBackend {
-    driver: EngineLeaseDriver,
+    driver: EntityLeaseDriver,
     group: ViewGroupKey,
     original_schedules: HashMap<ViewEntityRef, SortKey>,
     cmd_tx: mpsc::UnboundedSender<CoordinatorCommand>,

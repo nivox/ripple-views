@@ -1,4 +1,4 @@
-//! Observer and generation-token traits for the coordination engine.
+//! Observer and generation-token traits for entity management.
 
 use crate::{
     config::ProjectViewError,
@@ -137,7 +137,7 @@ impl Drop for DemandObserverGuard {
 /// Non-fatal operational or configuration diagnostic emitted out-of-band without
 /// failing hot-path callers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EngineDiagnostic {
+pub enum EntityDiagnostic {
     ProjectView(ProjectViewError),
     UnknownRelationshipInResolution {
         source: EntityRef,
@@ -149,16 +149,16 @@ pub enum EngineDiagnostic {
 }
 
 /// Receives non-fatal operational and configuration diagnostics.
-pub trait EngineDiagnosticReporter: Send + Sync {
-    fn report(&self, diagnostics: &[EngineDiagnostic]);
+pub trait EntityDiagnosticReporter: Send + Sync {
+    fn report(&self, diagnostics: &[EntityDiagnostic]);
 }
 
-/// Default no-op `EngineDiagnosticReporter`.
+/// Default no-op `EntityDiagnosticReporter`.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct NoopEngineDiagnosticReporter;
+pub struct NoopEntityDiagnosticReporter;
 
-impl EngineDiagnosticReporter for NoopEngineDiagnosticReporter {
-    fn report(&self, _diagnostics: &[EngineDiagnostic]) {}
+impl EntityDiagnosticReporter for NoopEntityDiagnosticReporter {
+    fn report(&self, _diagnostics: &[EntityDiagnostic]) {}
 }
 
 /// Dangling or retired entity candidate reported for reactive garbage collection.

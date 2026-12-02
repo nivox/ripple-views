@@ -4,9 +4,9 @@ use ripple_views::{
         CatalogManager, CatalogStores, InMemoryProjectStore, InMemoryRelationshipStore,
         InMemorySourceTypeStore, InMemoryViewDefinitionStore, ProjectViewError,
     },
-    engine::{
-        ChangeIngestor, DemandObserver, Engine, EngineDeps, EngineDiagnostic,
-        EngineDiagnosticReporter, GenerationGenerator, IngestError, RelationshipDemandUpdate,
+    entities::{
+        ChangeIngestor, DemandObserver, EntityDiagnostic, EntityDiagnosticReporter, EntityManager,
+        EntityManagerDeps, GenerationGenerator, IngestError, RelationshipDemandUpdate,
         SourceDemandUpdate, ViewDemandUpdate, ViewPendingSchedule,
     },
     model::{
@@ -67,11 +67,11 @@ impl RecordingProjectErrorObserver {
     }
 }
 
-impl EngineDiagnosticReporter for RecordingProjectErrorObserver {
-    fn report(&self, diagnostics: &[EngineDiagnostic]) {
+impl EntityDiagnosticReporter for RecordingProjectErrorObserver {
+    fn report(&self, diagnostics: &[EntityDiagnostic]) {
         let mut guard = self.errors.lock().unwrap();
         for diag in diagnostics {
-            if let EngineDiagnostic::ProjectView(err) = diag {
+            if let EntityDiagnostic::ProjectView(err) = diag {
                 guard.push(err.clone());
             }
         }
@@ -235,10 +235,11 @@ async fn end_to_end_routing_shared_price_multi_role_store_and_direct_product() {
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
     let observer = Arc::new(RecordingObserver::default());
 
-    let mut deps = EngineDeps::new(catalog.handle(), projects, sources.clone(), views.clone());
+    let mut deps =
+        EntityManagerDeps::new(catalog.handle(), projects, sources.clone(), views.clone());
     deps.observer = observer.clone();
     deps.generations = Arc::new(SeqGenerationGenerator::new());
-    let engine = Engine::new(deps);
+    let engine = EntityManager::new(deps);
 
     engine
         .ingest_changes(&[
@@ -394,7 +395,7 @@ async fn lifecycle_states_migration_dual_tracking_and_disabled_views() {
         ]),
     };
 
-    let engine = Engine::new(EngineDeps::new(
+    let engine = EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         Arc::new(InMemoryProjectStore::new([project])),
         sources.clone(),
@@ -448,7 +449,7 @@ async fn batch_coalescing_out_of_order_and_metadata_limits() {
     let catalog = setup_catalog().await;
     let observer = Arc::new(RecordingObserver::default());
 
-    let mut deps = EngineDeps::new(
+    let mut deps = EntityManagerDeps::new(
         catalog.handle(),
         Arc::new(InMemoryProjectStore::new([default_project()])),
         sources.clone(),
@@ -459,7 +460,7 @@ async fn batch_coalescing_out_of_order_and_metadata_limits() {
         max_entries_per_key: 2,
         max_total_entries: 2,
     };
-    let engine = Engine::new(deps);
+    let engine = EntityManager::new(deps);
 
     engine
         .ingest_changes(&[
@@ -557,14 +558,14 @@ async fn coverage_suppression_strict_inequality_and_noop_dedup() {
 
     let mut project = default_project();
     project.views.remove("products-price");
-    let mut deps = EngineDeps::new(
+    let mut deps = EntityManagerDeps::new(
         catalog.handle(),
         Arc::new(InMemoryProjectStore::new([project])),
         sources,
         views.clone(),
     );
     deps.observer = observer.clone();
-    let engine = Engine::new(deps);
+    let engine = EntityManager::new(deps);
 
     // t = 10 < 15 -> suppressed, zero writes, zero observer notifications
     engine
@@ -626,14 +627,14 @@ async fn unknown_project_and_unrouted_type_are_ignored_cleanly() {
     let catalog = setup_catalog().await;
     let observer = Arc::new(RecordingObserver::default());
 
-    let mut deps = EngineDeps::new(
+    let mut deps = EntityManagerDeps::new(
         catalog.handle(),
         Arc::new(InMemoryProjectStore::new([default_project()])),
         sources.clone(),
         views,
     );
     deps.observer = observer.clone();
-    let engine = Engine::new(deps);
+    let engine = EntityManager::new(deps);
 
     engine
         .ingest_changes(&[
@@ -692,14 +693,14 @@ async fn project_view_errors_are_routed_to_diagnostic_observer_without_failing_c
         },
     );
 
-    let mut deps = EngineDeps::new(
+    let mut deps = EntityManagerDeps::new(
         catalog.handle(),
         Arc::new(InMemoryProjectStore::new([project])),
         sources.clone(),
         views,
     );
     deps.diagnostics = err_observer.clone();
-    let engine = Engine::new(deps);
+    let engine = EntityManager::new(deps);
 
     engine
         .ingest_change(&Change {
@@ -809,14 +810,14 @@ async fn cas_conflict_retries_and_exhaustion() {
         inner: base_sources.clone(),
         remaining_conflicts: AtomicUsize::new(1),
     });
-    let mut deps = EngineDeps::new(
+    let mut deps = EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         conflict_once,
         views.clone(),
     );
     deps.max_cas_retries = 2;
-    let engine = Engine::new(deps);
+    let engine = EntityManager::new(deps);
 
     engine
         .ingest_change(&Change {
@@ -839,9 +840,9 @@ async fn cas_conflict_retries_and_exhaustion() {
         inner: base_sources,
         remaining_conflicts: AtomicUsize::new(10),
     });
-    let mut deps2 = EngineDeps::new(catalog.handle(), projects, always_conflict, views);
+    let mut deps2 = EntityManagerDeps::new(catalog.handle(), projects, always_conflict, views);
     deps2.max_cas_retries = 2;
-    let engine2 = Engine::new(deps2);
+    let engine2 = EntityManager::new(deps2);
 
     let err = engine2
         .ingest_change(&Change {
@@ -914,14 +915,14 @@ async fn partial_failure_notifies_confirmed_source_and_allows_idempotent_retry()
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
     let observer = Arc::new(RecordingObserver::default());
 
-    let mut deps = EngineDeps::new(
+    let mut deps = EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
         Arc::new(FailingViewStore),
     );
     deps.observer = observer.clone();
-    let failing_engine = Engine::new(deps);
+    let failing_engine = EntityManager::new(deps);
 
     let batch = [
         Change {
@@ -949,9 +950,10 @@ async fn partial_failure_notifies_confirmed_source_and_allows_idempotent_retry()
     );
 
     // Retry against healthy view store: source is a no-op, view succeeds
-    let mut healthy_deps = EngineDeps::new(catalog.handle(), projects, sources, views.clone());
+    let mut healthy_deps =
+        EntityManagerDeps::new(catalog.handle(), projects, sources, views.clone());
     healthy_deps.observer = observer.clone();
-    let healthy_engine = Engine::new(healthy_deps);
+    let healthy_engine = EntityManager::new(healthy_deps);
     healthy_engine.ingest_changes(&batch).await.unwrap();
 
     assert!(observer.take_sources().is_empty());
@@ -977,8 +979,10 @@ async fn engine_builder_supports_custom_ingestor_override() {
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
 
     let custom = Arc::new(CustomIngestor(AtomicUsize::new(0)));
-    let deps = EngineDeps::new(catalog.handle(), projects, sources, views);
-    let engine = Engine::builder(deps).with_ingestor(custom.clone()).build();
+    let deps = EntityManagerDeps::new(catalog.handle(), projects, sources, views);
+    let engine = EntityManager::builder(deps)
+        .with_ingestor(custom.clone())
+        .build();
 
     engine
         .ingest_change(&Change {

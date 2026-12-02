@@ -1,4 +1,4 @@
-//! Runtime coordination engine: ingestion, resolution, refresh, and garbage collection.
+//! Entity lifecycle management: ingestion, resolution, refresh, and garbage collection.
 
 pub mod coalescer;
 pub mod demand;
@@ -20,11 +20,11 @@ pub use gc::{
 pub use ingest::{
     ChangeIngestor, DefaultChangeIngestor, IngestError, IngestionPlan, plan_ingestion,
 };
-pub use metrics::EngineMetrics;
+pub use metrics::EntityMetrics;
 pub use observer::{
-    DEFAULT_GC_CANDIDATE_CAPACITY, DemandObserver, DemandObserverGuard, EngineDiagnostic,
-    EngineDiagnosticReporter, GcCandidate, GcCandidateObserver, GcCandidateReceiver,
-    GcCandidateSender, GenerationGenerator, NoopDemandObserver, NoopEngineDiagnosticReporter,
+    DEFAULT_GC_CANDIDATE_CAPACITY, DemandObserver, DemandObserverGuard, EntityDiagnostic,
+    EntityDiagnosticReporter, GcCandidate, GcCandidateObserver, GcCandidateReceiver,
+    GcCandidateSender, GenerationGenerator, NoopDemandObserver, NoopEntityDiagnosticReporter,
     NoopGcCandidateObserver, PendingSchedule, RecordFailureOutcome, RelationshipDemandUpdate,
     SourceDemandUpdate, UuidGenerationGenerator, ViewDemandUpdate, ViewPendingSchedule,
     gc_candidate_channel,
@@ -46,15 +46,15 @@ use crate::{
 };
 use std::{sync::Arc, time::Duration};
 
-/// Shared dependencies used to construct `Engine` and its default components.
+/// Shared dependencies used to construct `EntityManager` and its default components.
 #[derive(Clone)]
-pub struct EngineDeps {
+pub struct EntityManagerDeps {
     pub catalog: CompiledCatalogHandle,
     pub projects: Arc<dyn ProjectStore>,
     pub sources: Arc<dyn SourceEntityStore>,
     pub views: Arc<dyn ViewEntityStore>,
     pub observer: Arc<dyn DemandObserver>,
-    pub diagnostics: Arc<dyn EngineDiagnosticReporter>,
+    pub diagnostics: Arc<dyn EntityDiagnosticReporter>,
     pub gc_candidates: Arc<GcCandidateReceiver>,
     pub gc_observer: Arc<dyn GcCandidateObserver>,
     pub generations: Arc<dyn GenerationGenerator>,
@@ -66,7 +66,7 @@ pub struct EngineDeps {
     pub meter: Option<opentelemetry::metrics::Meter>,
 }
 
-impl EngineDeps {
+impl EntityManagerDeps {
     pub fn new(
         catalog: CompiledCatalogHandle,
         projects: Arc<dyn ProjectStore>,
@@ -80,7 +80,7 @@ impl EngineDeps {
             sources,
             views,
             observer: Arc::new(NoopDemandObserver),
-            diagnostics: Arc::new(NoopEngineDiagnosticReporter),
+            diagnostics: Arc::new(NoopEntityDiagnosticReporter),
             gc_observer: Arc::new(gc_tx),
             gc_candidates: gc_rx,
             generations: Arc::new(UuidGenerationGenerator),
@@ -100,17 +100,17 @@ impl EngineDeps {
     }
 }
 
-/// Builder for `Engine` allowing individual components to be overridden.
-pub struct EngineBuilder {
-    deps: EngineDeps,
+/// Builder for `EntityManager` allowing individual components to be overridden.
+pub struct EntityManagerBuilder {
+    deps: EntityManagerDeps,
     ingestor: Option<Arc<dyn ChangeIngestor>>,
     resolver: Option<Arc<dyn ResolutionCoordinator>>,
     refresher: Option<Arc<dyn RefreshCoordinator>>,
     gc: Option<Arc<dyn GarbageCollector>>,
 }
 
-impl EngineBuilder {
-    pub fn new(deps: EngineDeps) -> Self {
+impl EntityManagerBuilder {
+    pub fn new(deps: EntityManagerDeps) -> Self {
         Self {
             deps,
             ingestor: None,
@@ -140,7 +140,7 @@ impl EngineBuilder {
         self
     }
 
-    pub fn build(self) -> Engine {
+    pub fn build(self) -> EntityManager {
         let observer_hub = Arc::new(observer::DemandObserverHub::new(self.deps.observer.clone()));
         let observer: Arc<dyn DemandObserver> = observer_hub.clone();
 
@@ -192,9 +192,9 @@ impl EngineBuilder {
         });
 
         #[cfg(feature = "opentelemetry")]
-        let metrics = EngineMetrics::new(self.deps.meter.as_ref());
+        let metrics = EntityMetrics::new(self.deps.meter.as_ref());
         #[cfg(not(feature = "opentelemetry"))]
-        let metrics = EngineMetrics::disabled();
+        let metrics = EntityMetrics::disabled();
 
         let gc = self.gc.unwrap_or_else(|| {
             Arc::new(DefaultGarbageCollector::new(
@@ -210,7 +210,7 @@ impl EngineBuilder {
             ))
         });
 
-        Engine {
+        EntityManager {
             ingestor,
             resolver,
             refresher,
@@ -221,7 +221,7 @@ impl EngineBuilder {
 }
 
 /// Orchestrator facade routing external calls to single-responsibility domain components.
-pub struct Engine {
+pub struct EntityManager {
     ingestor: Arc<dyn ChangeIngestor>,
     resolver: Arc<dyn ResolutionCoordinator>,
     refresher: Arc<dyn RefreshCoordinator>,
@@ -229,13 +229,13 @@ pub struct Engine {
     observer_hub: Arc<observer::DemandObserverHub>,
 }
 
-impl Engine {
-    pub fn new(deps: EngineDeps) -> Self {
+impl EntityManager {
+    pub fn new(deps: EntityManagerDeps) -> Self {
         Self::builder(deps).build()
     }
 
-    pub fn builder(deps: EngineDeps) -> EngineBuilder {
-        EngineBuilder::new(deps)
+    pub fn builder(deps: EntityManagerDeps) -> EntityManagerBuilder {
+        EntityManagerBuilder::new(deps)
     }
 
     /// Attach a `DemandObserver` at runtime; the returned guard detaches it on drop.

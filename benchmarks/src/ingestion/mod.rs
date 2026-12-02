@@ -20,7 +20,7 @@ use crate::{
 };
 use backend::IngestionStores;
 use ripple_views::{
-    engine::{DEFAULT_COALESCER_MAX_TRACKED_KEYS, DEFAULT_COALESCER_MAX_WAVE_KEYS},
+    entities::{DEFAULT_COALESCER_MAX_TRACKED_KEYS, DEFAULT_COALESCER_MAX_WAVE_KEYS},
     model::{Change, ChangeMetadata, EntityRef},
 };
 use serde::Serialize;
@@ -331,7 +331,7 @@ fn materialize_calls(
 }
 
 async fn run_phase(
-    engine: &Arc<ripple_views::engine::Engine>,
+    engine: &Arc<ripple_views::entities::EntityManager>,
     mut ready: VecDeque<PreparedCall>,
     callers: usize,
 ) -> Result<Vec<CallObservation>> {

@@ -7,8 +7,8 @@ use ripple_views::{
         ReadBatchLimits,
     },
     config::{ConfigStoreError, InMemoryProjectStore, ProjectStore, ProjectViewError},
-    engine::{
-        DemandObserver, EngineDiagnostic, EngineDiagnosticReporter, SourceDemandUpdate,
+    entities::{
+        DemandObserver, EntityDiagnostic, EntityDiagnosticReporter, SourceDemandUpdate,
         ViewDemandUpdate,
     },
     model::{Project, WallTime},
@@ -410,11 +410,11 @@ impl ErrorRecordingProjectObserver {
     }
 }
 
-impl EngineDiagnosticReporter for ErrorRecordingProjectObserver {
-    fn report(&self, diagnostics: &[EngineDiagnostic]) {
+impl EntityDiagnosticReporter for ErrorRecordingProjectObserver {
+    fn report(&self, diagnostics: &[EntityDiagnostic]) {
         let mut guard = self.errors.lock().expect("project error lock");
         for diag in diagnostics {
-            if let EngineDiagnostic::ProjectView(err) = diag {
+            if let EntityDiagnostic::ProjectView(err) = diag {
                 guard.push(err.clone());
             }
         }

@@ -3,7 +3,7 @@
 use super::{
     demand::{DemandWriteError, DemandWriter, SourceDemandDelta, ViewDemandDelta},
     observer::{
-        DemandObserver, EngineDiagnostic, EngineDiagnosticReporter, GcCandidate,
+        DemandObserver, EntityDiagnostic, EntityDiagnosticReporter, GcCandidate,
         GcCandidateObserver, PendingSchedule, RecordFailureOutcome, RelationshipDemandUpdate,
         SourceDemandUpdate,
     },
@@ -104,7 +104,7 @@ pub trait ResolutionCoordinator: Send + Sync {
 pub struct ResolutionTargetPlan {
     pub source_deltas: HashMap<EntityRef, SourceDemandDelta>,
     pub view_deltas: HashMap<ViewEntityRef, ViewDemandDelta>,
-    pub diagnostics: Vec<EngineDiagnostic>,
+    pub diagnostics: Vec<EntityDiagnostic>,
     pub gc_candidates: Vec<GcCandidate>,
 }
 
@@ -121,7 +121,7 @@ pub fn plan_resolution_targets(
     for page in pages {
         let Some(rel) = catalog.relationship(&page.relationship_id) else {
             plan.diagnostics
-                .push(EngineDiagnostic::UnknownRelationshipInResolution {
+                .push(EntityDiagnostic::UnknownRelationshipInResolution {
                     source: page.source.clone(),
                     relationship_id: page.relationship_id.clone(),
                 });
@@ -139,7 +139,7 @@ pub fn plan_resolution_targets(
                             .errors()
                             .iter()
                             .cloned()
-                            .map(EngineDiagnostic::ProjectView),
+                            .map(EntityDiagnostic::ProjectView),
                     );
                 }
                 resolved_projects.insert(page.source.project_id.clone(), resolved);
@@ -236,7 +236,7 @@ pub struct DefaultResolutionCoordinator {
     sources: Arc<dyn SourceEntityStore>,
     demand_writer: DemandWriter,
     observer: Arc<dyn DemandObserver>,
-    diagnostics: Arc<dyn EngineDiagnosticReporter>,
+    diagnostics: Arc<dyn EntityDiagnosticReporter>,
     gc_observer: Arc<dyn GcCandidateObserver>,
     clock: Arc<dyn WallClock>,
     max_cas_retries: usize,
@@ -250,7 +250,7 @@ impl DefaultResolutionCoordinator {
         sources: Arc<dyn SourceEntityStore>,
         demand_writer: DemandWriter,
         observer: Arc<dyn DemandObserver>,
-        diagnostics: Arc<dyn EngineDiagnosticReporter>,
+        diagnostics: Arc<dyn EntityDiagnosticReporter>,
         gc_observer: Arc<dyn GcCandidateObserver>,
         clock: Arc<dyn WallClock>,
         max_cas_retries: usize,

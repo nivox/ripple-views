@@ -4,7 +4,7 @@ use ripple_views::{
         CatalogManager, CatalogStores, InMemoryProjectStore, InMemoryRelationshipStore,
         InMemorySourceTypeStore, InMemoryViewDefinitionStore,
     },
-    engine::{Engine, EngineDeps, ResolutionTargetPage},
+    entities::{EntityManager, EntityManagerDeps, ResolutionTargetPage},
     model::{
         Bounds, Change, ChangeMetadata, EntityRef, ManualSourceClock, ManualWallClock, Metadata,
         Project, ProjectViewConfig, SourceEntityState, SourceEntityType, SourceRelationship,
@@ -281,7 +281,7 @@ async fn steady_state_executes_zero_sqlite_scans() {
     let catalog = setup_catalog().await;
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
@@ -419,7 +419,7 @@ async fn overload_preemption_head_to_fill_past_in_flight_and_ties() {
     }
     views.write_many(&initial_views).await.unwrap();
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
@@ -514,7 +514,7 @@ async fn observer_channel_full_triggers_needs_rescan_recovery() {
     let catalog = setup_catalog().await;
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
@@ -578,7 +578,7 @@ async fn failure_state_cas_per_relationship_isolation_and_circuit_breaker() {
     let catalog = setup_catalog().await;
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
@@ -724,7 +724,7 @@ async fn capabilities_and_lease_drop_cleanup() {
     let catalog = setup_catalog().await;
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
@@ -787,7 +787,7 @@ async fn capabilities_and_lease_drop_cleanup() {
 #[test]
 fn pending_index_mutated_during_refill_prevents_resurrection() {
     use ripple_views::{
-        engine::PendingSchedule,
+        entities::PendingSchedule,
         tasks::{PendingIndex, SortKey},
     };
 
@@ -845,7 +845,7 @@ fn pending_index_mutated_during_refill_prevents_resurrection() {
 #[test]
 fn pending_index_in_flight_dirty_schedule_requeues_concurrent_demand() {
     use ripple_views::{
-        engine::PendingSchedule,
+        entities::PendingSchedule,
         tasks::{PendingIndex, SortKey},
     };
 
@@ -908,7 +908,7 @@ async fn concurrent_ingest_while_in_flight_is_not_stranded_without_reconcile() {
     let catalog = setup_catalog().await;
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
@@ -978,7 +978,7 @@ async fn abandoned_lease_does_not_reset_circuit_breaker() {
     let catalog = setup_catalog().await;
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
@@ -1100,7 +1100,7 @@ async fn demand_task_coordinator_trait_object_and_stats() {
     let catalog = setup_catalog().await;
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
@@ -1308,7 +1308,7 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
     };
     let projects = Arc::new(InMemoryProjectStore::new([project_migrating]));
 
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),
@@ -1469,7 +1469,7 @@ async fn parked_acquire_wakes_with_shutdown_error() {
     let views = Arc::new(db.view_builder().build().await.unwrap());
     let catalog = setup_catalog().await;
     let projects = Arc::new(InMemoryProjectStore::new([default_project()]));
-    let engine = Arc::new(Engine::new(EngineDeps::new(
+    let engine = Arc::new(EntityManager::new(EntityManagerDeps::new(
         catalog.handle(),
         projects.clone(),
         sources.clone(),

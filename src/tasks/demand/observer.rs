@@ -1,6 +1,6 @@
 //! Reusable non-blocking `DemandObserver` channel bridge for event-driven `DemandTaskCoordinator`s.
 
-use crate::engine::{DemandObserver, SourceDemandUpdate, ViewDemandUpdate};
+use crate::entities::{DemandObserver, SourceDemandUpdate, ViewDemandUpdate};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
