@@ -1282,8 +1282,13 @@ impl CoordinatorActor {
                         .into_iter()
                         .map(|r| (r.relationship_id, r.pending.is_some()))
                         .collect();
-                    self.source_index
-                        .apply_update(u.entity, group, u.pending, &rel_deltas);
+                    self.source_index.apply_update(
+                        u.entity,
+                        group,
+                        u.revision,
+                        u.pending,
+                        &rel_deltas,
+                    );
                 }
             }
             DemandEvent::Views(updates) => {
@@ -1295,7 +1300,7 @@ impl CoordinatorActor {
                         incarnation: u.entity.incarnation.clone(),
                     };
                     self.view_index
-                        .apply_update(u.entity, group, u.pending, &[]);
+                        .apply_update(u.entity, group, u.revision, u.pending, &[]);
                 }
             }
         }

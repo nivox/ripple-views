@@ -1,6 +1,6 @@
 //! Bounded-horizon in-memory `PendingIndex` with per-group secondary indexing.
 
-use crate::{entities::PendingSchedule, model::Timestamp};
+use crate::{entities::PendingSchedule, model::Timestamp, store::StoreRevision};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Debug,
@@ -32,6 +32,7 @@ struct ReadyEntry<G> {
     sort_key: SortKey,
     group: G,
     known_tags: Option<Vec<Arc<str>>>,
+    last_revision: Option<StoreRevision>,
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +43,7 @@ enum SlotState<G> {
         group: G,
         known_tags: Option<Vec<Arc<str>>>,
         dirty_schedule: Option<Option<SortKey>>,
+        last_revision: Option<StoreRevision>,
     },
 }
 
@@ -110,12 +112,13 @@ where
         self.has_overflow = true;
     }
 
-    /// Apply a live `DemandObserver` update for `key`.
+    /// Apply a live `DemandObserver` update for `key`, ignoring stale revisions.
     /// `rel_deltas` are `(relationship_id, is_pending)` changes for `key` (not necessarily exhaustive).
     pub fn apply_update(
         &mut self,
         key: K,
         group: G,
+        revision: StoreRevision,
         schedule: Option<PendingSchedule>,
         rel_deltas: &[(Arc<str>, bool)],
     ) {
@@ -125,21 +128,45 @@ where
             Some(SlotState::InFlight {
                 known_tags: in_flight_tags,
                 dirty_schedule,
+                last_revision,
                 ..
             }) => {
+                if last_revision.as_ref().is_some_and(|prev| &revision <= prev) {
+                    return;
+                }
+                *last_revision = Some(revision);
                 *dirty_schedule = Some(schedule.map(SortKey::from));
                 apply_rel_deltas(in_flight_tags, rel_deltas);
             }
-            Some(SlotState::Ready(_)) => {
+            Some(SlotState::Ready(entry)) => {
+                if entry
+                    .last_revision
+                    .as_ref()
+                    .is_some_and(|prev| &revision <= prev)
+                {
+                    return;
+                }
                 let mut prev_tags = self.remove_ready(&key).and_then(|e| e.known_tags);
                 if let Some(sched) = schedule {
                     apply_rel_deltas(&mut prev_tags, rel_deltas);
-                    self.insert_ready_bounded(key, group, SortKey::from(sched), prev_tags);
+                    self.insert_ready_bounded(
+                        key,
+                        group,
+                        SortKey::from(sched),
+                        prev_tags,
+                        Some(revision),
+                    );
                 }
             }
             None => {
                 if let Some(sched) = schedule {
-                    self.insert_ready_bounded(key, group, SortKey::from(sched), None);
+                    self.insert_ready_bounded(
+                        key,
+                        group,
+                        SortKey::from(sched),
+                        None,
+                        Some(revision),
+                    );
                 }
             }
         }
@@ -169,12 +196,12 @@ where
                 continue;
             }
             if self.ready_global.len() < self.max_ready {
-                self.insert_ready_raw(key, group, sk, None);
+                self.insert_ready_raw(key, group, sk, None, None);
             } else if let Some((max_sk, _)) = self.ready_global.last().cloned()
                 && sk < max_sk
             {
                 self.evict_newest_ready();
-                self.insert_ready_raw(key, group, sk, None);
+                self.insert_ready_raw(key, group, sk, None, None);
                 self.has_overflow = true;
             } else {
                 self.has_overflow = true;
@@ -267,6 +294,7 @@ where
                     group: entry.group,
                     known_tags: entry.known_tags,
                     dirty_schedule: None,
+                    last_revision: entry.last_revision,
                 },
             );
         }
@@ -297,15 +325,28 @@ where
             group,
             known_tags,
             dirty_schedule,
+            last_revision,
         }) = prev
         {
             match dirty_schedule {
                 Some(None) => {}
                 Some(Some(new_sk)) => {
-                    self.insert_ready_bounded(key.clone(), group, new_sk, known_tags);
+                    self.insert_ready_bounded(
+                        key.clone(),
+                        group,
+                        new_sk,
+                        known_tags,
+                        last_revision,
+                    );
                 }
                 None => {
-                    self.insert_ready_bounded(key.clone(), group, sort_key, known_tags);
+                    self.insert_ready_bounded(
+                        key.clone(),
+                        group,
+                        sort_key,
+                        known_tags,
+                        last_revision,
+                    );
                 }
             }
         }
@@ -319,28 +360,47 @@ where
             Some(SlotState::InFlight { .. }) => self.slots.remove(key),
             _ => return,
         };
-        let (prev_group, prev_tags, dirty_schedule) = match prev {
+        let (prev_group, prev_tags, dirty_schedule, last_revision) = match prev {
             Some(SlotState::InFlight {
                 group,
                 known_tags,
                 dirty_schedule,
+                last_revision,
                 ..
-            }) => (group, known_tags, dirty_schedule),
+            }) => (group, known_tags, dirty_schedule, last_revision),
             _ => return,
         };
         match requeue {
             Some((group, sk, tags)) => match dirty_schedule {
                 Some(None) => {}
                 Some(Some(dirty_sk)) => {
-                    self.insert_ready_bounded(key.clone(), group, dirty_sk, tags.or(prev_tags));
+                    self.insert_ready_bounded(
+                        key.clone(),
+                        group,
+                        dirty_sk,
+                        tags.or(prev_tags),
+                        last_revision,
+                    );
                 }
                 None => {
-                    self.insert_ready_bounded(key.clone(), group, sk, tags.or(prev_tags));
+                    self.insert_ready_bounded(
+                        key.clone(),
+                        group,
+                        sk,
+                        tags.or(prev_tags),
+                        last_revision,
+                    );
                 }
             },
             None => {
                 if let Some(Some(dirty_sk)) = dirty_schedule {
-                    self.insert_ready_bounded(key.clone(), prev_group, dirty_sk, None);
+                    self.insert_ready_bounded(
+                        key.clone(),
+                        prev_group,
+                        dirty_sk,
+                        None,
+                        last_revision,
+                    );
                 }
             }
         }
@@ -362,14 +422,15 @@ where
         group: G,
         sk: SortKey,
         known_tags: Option<Vec<Arc<str>>>,
+        last_revision: Option<StoreRevision>,
     ) {
         if self.ready_global.len() < self.max_ready {
-            self.insert_ready_raw(key, group, sk, known_tags);
+            self.insert_ready_raw(key, group, sk, known_tags, last_revision);
         } else if let Some((max_sk, _)) = self.ready_global.last().cloned()
             && sk < max_sk
         {
             self.evict_newest_ready();
-            self.insert_ready_raw(key, group, sk, known_tags);
+            self.insert_ready_raw(key, group, sk, known_tags, last_revision);
             self.has_overflow = true;
         } else {
             self.has_overflow = true;
@@ -388,6 +449,7 @@ where
         group: G,
         sk: SortKey,
         known_tags: Option<Vec<Arc<str>>>,
+        last_revision: Option<StoreRevision>,
     ) {
         self.ready_global.insert((sk, key.clone()));
         let group_set = self.ready_by_group.entry(group.clone()).or_default();
@@ -408,6 +470,7 @@ where
                 sort_key: sk,
                 group,
                 known_tags,
+                last_revision,
             }),
         );
     }
@@ -454,5 +517,49 @@ fn apply_rel_deltas(known_tags: &mut Option<Vec<Arc<str>>>, deltas: &[(Arc<str>,
         } else {
             tags.retain(|t| t != rel_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_stale_revisions_in_ready_and_in_flight() {
+        let mut index = PendingIndex::<u64, u64>::new(16, 4);
+        let rev1 = StoreRevision::new(1u64.to_be_bytes());
+        let rev2 = StoreRevision::new(2u64.to_be_bytes());
+
+        // Ready: rev2 arrives first, then stale rev1 (pending: None) arrives -> ignored.
+        index.apply_update(
+            10,
+            1,
+            rev2.clone(),
+            Some(PendingSchedule {
+                eligible_at: 50,
+                pending_since: 50,
+            }),
+            &[],
+        );
+        index.apply_update(10, 1, rev1.clone(), None, &[]);
+        let popped = index.pop_compatible_batch(100, 8, |_| true, |_| true);
+        assert_eq!(popped, Some((1, vec![10])));
+
+        // InFlight: rev3 arrives, then stale rev1 (pending: None) arrives -> ignored.
+        let rev3 = StoreRevision::new(3u64.to_be_bytes());
+        index.apply_update(
+            10,
+            1,
+            rev3,
+            Some(PendingSchedule {
+                eligible_at: 60,
+                pending_since: 60,
+            }),
+            &[],
+        );
+        index.apply_update(10, 1, rev1, None, &[]);
+        index.release_in_flight(&10, None);
+        let requeued = index.pop_compatible_batch(100, 8, |_| true, |_| true);
+        assert_eq!(requeued, Some((1, vec![10])));
     }
 }

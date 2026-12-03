@@ -2,10 +2,11 @@
 
 use crate::{
     config::ProjectViewError,
-    model::{EntityRef, Timestamp, ViewEntityRef},
+    model::{EntityRef, SourceEntityState, Timestamp, ViewEntityRef, ViewEntityState},
+    store::StoreRevision,
 };
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -46,6 +47,7 @@ pub struct RelationshipDemandUpdate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceDemandUpdate {
     pub entity: EntityRef,
+    pub revision: StoreRevision,
     pub pending: Option<PendingSchedule>,
     pub relationships: Vec<RelationshipDemandUpdate>,
 }
@@ -54,7 +56,111 @@ pub struct SourceDemandUpdate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewDemandUpdate {
     pub entity: ViewEntityRef,
+    pub revision: StoreRevision,
     pub pending: Option<PendingSchedule>,
+}
+
+impl SourceDemandUpdate {
+    pub(crate) fn from_diff(
+        entity: EntityRef,
+        prev: Option<&SourceEntityState>,
+        next: &SourceEntityState,
+        rel_ids: impl IntoIterator<Item = Arc<str>>,
+    ) -> Self {
+        let mut relationships = Vec::new();
+        for rel_id in rel_ids {
+            let prev_impact = prev.and_then(|s| s.impacts.get(&rel_id));
+            let next_impact = next.impacts.get(&rel_id);
+            if prev_impact != next_impact {
+                relationships.push(RelationshipDemandUpdate {
+                    relationship_id: rel_id,
+                    pending: next_impact.and_then(|impact| {
+                        Some(PendingSchedule {
+                            eligible_at: impact.eligible_at()?,
+                            pending_since: impact.pending_since()?,
+                        })
+                    }),
+                });
+            }
+        }
+        let pending = match (next.eligible_at(), next.pending_since()) {
+            (Some(eligible_at), Some(pending_since)) => Some(PendingSchedule {
+                eligible_at,
+                pending_since,
+            }),
+            _ => None,
+        };
+        Self {
+            entity,
+            revision: StoreRevision::new(Vec::new()),
+            pending,
+            relationships,
+        }
+    }
+
+    pub(crate) fn with_revision(mut self, revision: StoreRevision) -> Self {
+        self.revision = revision;
+        self
+    }
+
+    pub(crate) fn from_full_diff(
+        entity: EntityRef,
+        prev: &SourceEntityState,
+        next: &SourceEntityState,
+    ) -> Self {
+        let mut all_rels: BTreeSet<Arc<str>> = BTreeSet::new();
+        all_rels.extend(prev.impacts.keys().cloned());
+        all_rels.extend(next.impacts.keys().cloned());
+        Self::from_diff(entity, Some(prev), next, all_rels)
+    }
+
+    pub(crate) fn from_deleted(entity: EntityRef, prev: &SourceEntityState) -> Option<Self> {
+        if !prev.has_pending() {
+            return None;
+        }
+        let relationships = prev
+            .impacts
+            .iter()
+            .filter(|(_, impact)| impact.has_pending())
+            .map(|(rel_id, _)| RelationshipDemandUpdate {
+                relationship_id: rel_id.clone(),
+                pending: None,
+            })
+            .collect();
+        Some(Self {
+            entity,
+            revision: StoreRevision::new(Vec::new()),
+            pending: None,
+            relationships,
+        })
+    }
+}
+
+impl ViewDemandUpdate {
+    pub(crate) fn from_state(entity: ViewEntityRef, next: &ViewEntityState) -> Self {
+        let pending = next.pending_demand().map(|d| PendingSchedule {
+            eligible_at: d.effective_eligible_at(),
+            pending_since: d.bounds.earliest,
+        });
+        Self {
+            entity,
+            revision: StoreRevision::new(Vec::new()),
+            pending,
+        }
+    }
+
+    pub(crate) fn cleared(entity: ViewEntityRef) -> Self {
+        Self {
+            entity,
+            revision: StoreRevision::new(Vec::new()),
+            pending: None,
+        }
+    }
+
+    pub(crate) fn with_revision(mut self, revision: StoreRevision) -> Self {
+        self.revision = revision;
+        self
+    }
 }
 
 /// Receives batched notifications strictly after durable source/view writes commit.

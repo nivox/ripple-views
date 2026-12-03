@@ -21,7 +21,7 @@ use std::{
     collections::BTreeSet,
     path::Path,
     sync::{Arc, OnceLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::{
     sync::{Mutex, OwnedSemaphorePermit, Semaphore},
@@ -31,13 +31,6 @@ use tokio::{
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const READ_CHUNK_SIZE: usize = 256;
 const PADDED_READ_SHAPES: usize = 9; // 2^0 ..= 2^8 (1 ..= 256)
-
-fn now_nanos() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64
-}
 
 /// Encode an unsigned `Timestamp` as an order-preserving signed SQLite `INTEGER`.
 fn encode_ts(ts: Timestamp) -> i64 {
@@ -698,7 +691,7 @@ struct PreparedWrite<K> {
 
 enum PreparedWriteKind {
     Insert {
-        revision: [u8; 8],
+        revision: StoreRevision,
         payload: String,
         pending_since: Option<i64>,
         eligible_at: Option<i64>,
@@ -707,7 +700,7 @@ enum PreparedWriteKind {
     },
     Update {
         expected: StoreRevision,
-        revision: [u8; 8],
+        revision: StoreRevision,
         payload: String,
         pending_since: Option<i64>,
         eligible_at: Option<i64>,
@@ -716,6 +709,7 @@ enum PreparedWriteKind {
     },
     Delete {
         expected: StoreRevision,
+        revision: StoreRevision,
     },
     Conflict,
 }
@@ -728,33 +722,32 @@ fn prepare_write<K: Clone, E: Serialize, const N: usize>(
     let kind = match request {
         ConditionalWrite::Put { expected, state } => match expected {
             None => PreparedWriteKind::Insert {
-                revision: now_nanos().to_be_bytes(),
+                revision: StoreRevision::initial(),
                 payload: serde_json::to_string(state).map_err(StoreError::new)?,
                 pending_since: (table.pending_since)(state).map(encode_ts),
                 eligible_at: (table.eligible_at)(state).map(encode_ts),
                 failed: i64::from((table.has_failure)(state)),
                 settled_at: (table.settled_at)(state).map(|w| encode_ts(w.0)),
             },
-            Some(expected) => match <[u8; 8]>::try_from(expected.as_bytes()) {
-                Ok(bytes) => {
-                    let next = u64::from_be_bytes(bytes)
-                        .checked_add(1)
-                        .ok_or_else(|| StoreError::new("SQLite revision overflow"))?;
-                    PreparedWriteKind::Update {
-                        expected: expected.clone(),
-                        revision: next.to_be_bytes(),
-                        payload: serde_json::to_string(state).map_err(StoreError::new)?,
-                        pending_since: (table.pending_since)(state).map(encode_ts),
-                        eligible_at: (table.eligible_at)(state).map(encode_ts),
-                        failed: i64::from((table.has_failure)(state)),
-                        settled_at: (table.settled_at)(state).map(|w| encode_ts(w.0)),
-                    }
-                }
-                Err(_) => PreparedWriteKind::Conflict,
+            Some(expected) => match expected.next() {
+                Some(revision) => PreparedWriteKind::Update {
+                    expected: expected.clone(),
+                    revision,
+                    payload: serde_json::to_string(state).map_err(StoreError::new)?,
+                    pending_since: (table.pending_since)(state).map(encode_ts),
+                    eligible_at: (table.eligible_at)(state).map(encode_ts),
+                    failed: i64::from((table.has_failure)(state)),
+                    settled_at: (table.settled_at)(state).map(|w| encode_ts(w.0)),
+                },
+                None => PreparedWriteKind::Conflict,
             },
         },
-        ConditionalWrite::Delete { expected, .. } => PreparedWriteKind::Delete {
-            expected: expected.clone(),
+        ConditionalWrite::Delete { expected, .. } => match expected.next() {
+            Some(revision) => PreparedWriteKind::Delete {
+                expected: expected.clone(),
+                revision,
+            },
+            None => PreparedWriteKind::Conflict,
         },
     };
     Ok(PreparedWrite { key, kind })
@@ -768,7 +761,7 @@ impl<K> PreparedWrite<K> {
     ) -> Result<WriteOutcome, StoreError> {
         let key_parts = (table.key_parts)(&self.key);
         let sql = table.sql();
-        let changed = match &self.kind {
+        let (changed, revision) = match &self.kind {
             PreparedWriteKind::Insert {
                 revision,
                 payload,
@@ -776,19 +769,22 @@ impl<K> PreparedWrite<K> {
                 eligible_at,
                 failed,
                 settled_at,
-            } => conn.prepare_cached(&sql.insert).and_then(|mut stmt| {
-                let mut params: Vec<SqlValue<'_>> = key_parts
-                    .iter()
-                    .map(|s| SqlValue(ValueRef::from(*s)))
-                    .collect();
-                params.push(SqlValue(ValueRef::from(&revision[..])));
-                params.push(SqlValue(ValueRef::from(payload.as_str())));
-                params.push(SqlValue(opt_i64_value(*pending_since)));
-                params.push(SqlValue(opt_i64_value(*eligible_at)));
-                params.push(SqlValue(ValueRef::Integer(*failed)));
-                params.push(SqlValue(opt_i64_value(*settled_at)));
-                stmt.execute(params_from_iter(params))
-            }),
+            } => (
+                conn.prepare_cached(&sql.insert).and_then(|mut stmt| {
+                    let mut params: Vec<SqlValue<'_>> = key_parts
+                        .iter()
+                        .map(|s| SqlValue(ValueRef::from(*s)))
+                        .collect();
+                    params.push(SqlValue(ValueRef::from(revision.as_bytes())));
+                    params.push(SqlValue(ValueRef::from(payload.as_str())));
+                    params.push(SqlValue(opt_i64_value(*pending_since)));
+                    params.push(SqlValue(opt_i64_value(*eligible_at)));
+                    params.push(SqlValue(ValueRef::Integer(*failed)));
+                    params.push(SqlValue(opt_i64_value(*settled_at)));
+                    stmt.execute(params_from_iter(params))
+                }),
+                revision.clone(),
+            ),
             PreparedWriteKind::Update {
                 expected,
                 revision,
@@ -797,19 +793,22 @@ impl<K> PreparedWrite<K> {
                 eligible_at,
                 failed,
                 settled_at,
-            } => conn.prepare_cached(&sql.update).and_then(|mut stmt| {
-                let mut params = Vec::with_capacity(N + 7);
-                params.push(SqlValue(ValueRef::from(&revision[..])));
-                params.push(SqlValue(ValueRef::from(payload.as_str())));
-                params.push(SqlValue(opt_i64_value(*pending_since)));
-                params.push(SqlValue(opt_i64_value(*eligible_at)));
-                params.push(SqlValue(ValueRef::Integer(*failed)));
-                params.push(SqlValue(opt_i64_value(*settled_at)));
-                params.extend(key_parts.iter().map(|s| SqlValue(ValueRef::from(*s))));
-                params.push(SqlValue(ValueRef::from(expected.as_bytes())));
-                stmt.execute(params_from_iter(params))
-            }),
-            PreparedWriteKind::Delete { expected } => {
+            } => (
+                conn.prepare_cached(&sql.update).and_then(|mut stmt| {
+                    let mut params = Vec::with_capacity(N + 7);
+                    params.push(SqlValue(ValueRef::from(revision.as_bytes())));
+                    params.push(SqlValue(ValueRef::from(payload.as_str())));
+                    params.push(SqlValue(opt_i64_value(*pending_since)));
+                    params.push(SqlValue(opt_i64_value(*eligible_at)));
+                    params.push(SqlValue(ValueRef::Integer(*failed)));
+                    params.push(SqlValue(opt_i64_value(*settled_at)));
+                    params.extend(key_parts.iter().map(|s| SqlValue(ValueRef::from(*s))));
+                    params.push(SqlValue(ValueRef::from(expected.as_bytes())));
+                    stmt.execute(params_from_iter(params))
+                }),
+                revision.clone(),
+            ),
+            PreparedWriteKind::Delete { expected, revision } => (
                 conn.prepare_cached(&sql.delete).and_then(|mut stmt| {
                     let mut params: Vec<SqlValue<'_>> = key_parts
                         .iter()
@@ -817,15 +816,16 @@ impl<K> PreparedWrite<K> {
                         .collect();
                     params.push(SqlValue(ValueRef::from(expected.as_bytes())));
                     stmt.execute(params_from_iter(params))
-                })
-            }
+                }),
+                revision.clone(),
+            ),
             PreparedWriteKind::Conflict => return Ok(WriteOutcome::Conflict),
-        }
-        .map_err(StoreError::new)?;
+        };
+        let changed = changed.map_err(StoreError::new)?;
         Ok(if changed == 0 {
             WriteOutcome::Conflict
         } else {
-            WriteOutcome::Success
+            WriteOutcome::Success(revision)
         })
     }
 }
@@ -863,6 +863,7 @@ fn record_unresolved<K>(
         outcome
             .successes
             .drain(..)
+            .map(|(key, _)| key)
             .chain(skipped)
             .map(|key| (key, StoreError::new(error.clone()))),
     );
@@ -880,7 +881,7 @@ fn write_batch<K: Clone, E, const N: usize>(
     let mut items = prepared.into_iter();
     while let Some(item) = items.next() {
         match item.execute(&tx, table) {
-            Ok(WriteOutcome::Success) => outcome.successes.push(item.key),
+            Ok(WriteOutcome::Success(revision)) => outcome.successes.push((item.key, revision)),
             Ok(WriteOutcome::Conflict) => outcome.conflicts.push(item.key),
             Err(error) if tx.is_autocommit() => {
                 record_unresolved(

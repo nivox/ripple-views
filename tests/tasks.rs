@@ -793,10 +793,13 @@ fn pending_index_mutated_during_refill_prevents_resurrection() {
 
     let mut index: PendingIndex<u64, u64> = PendingIndex::new(10, 2);
     assert!(index.begin_refill());
-    index.apply_update(1, 1, None, &[]);
+    let r1 = StoreRevision::new(vec![1]);
+    let r2 = StoreRevision::new(vec![2]);
+    index.apply_update(1, 1, r1, None, &[]);
     index.apply_update(
         2,
         1,
+        r2,
         Some(PendingSchedule {
             eligible_at: 50,
             pending_since: 50,
@@ -853,6 +856,7 @@ fn pending_index_in_flight_dirty_schedule_requeues_concurrent_demand() {
     index.apply_update(
         1,
         1,
+        StoreRevision::new(vec![1]),
         Some(PendingSchedule {
             eligible_at: 100,
             pending_since: 100,
@@ -868,6 +872,7 @@ fn pending_index_in_flight_dirty_schedule_requeues_concurrent_demand() {
     index.apply_update(
         1,
         1,
+        StoreRevision::new(vec![2]),
         Some(PendingSchedule {
             eligible_at: 200,
             pending_since: 200,
@@ -884,7 +889,7 @@ fn pending_index_in_flight_dirty_schedule_requeues_concurrent_demand() {
         .unwrap();
     assert_eq!(repopped, vec![1]);
 
-    index.apply_update(1, 1, None, &[]);
+    index.apply_update(1, 1, StoreRevision::new(vec![3]), None, &[]);
     index.release_in_flight(
         &1,
         Some((

@@ -85,14 +85,8 @@ async fn shared_file_separates_roles_and_fences_replaced_and_recreated_records()
 
     let original = source("a");
     let view = view("a", 30);
-    assert_eq!(
-        source_store.write(&put(original.clone())).await.unwrap(),
-        WriteOutcome::Success
-    );
-    assert_eq!(
-        view_store.write(&put(view.clone())).await.unwrap(),
-        WriteOutcome::Success
-    );
+    assert!((source_store.write(&put(original.clone())).await.unwrap()).is_success());
+    assert!((view_store.write(&put(view.clone())).await.unwrap()).is_success());
     let first = source_store.read(&original.entity).await.unwrap().unwrap();
     assert_eq!(first.state, original);
     assert_eq!(first.revision.as_bytes().len(), 8);
@@ -111,15 +105,15 @@ async fn shared_file_separates_roles_and_fences_replaced_and_recreated_records()
             .unwrap(),
         WriteOutcome::Conflict
     );
-    assert_eq!(
-        sources
+    assert!(
+        (sources
             .write(&ConditionalWrite::Put {
                 expected: Some(first.revision.clone()),
                 state: replacement.clone(),
             })
             .await
-            .unwrap(),
-        WriteOutcome::Success
+            .unwrap())
+        .is_success()
     );
     let current = sources.read(&original.entity).await.unwrap().unwrap();
     assert_eq!(current.state, replacement);
@@ -136,15 +130,15 @@ async fn shared_file_separates_roles_and_fences_replaced_and_recreated_records()
         sources.write(&stale_delete).await.unwrap(),
         WriteOutcome::Conflict
     );
-    assert_eq!(
-        sources
+    assert!(
+        (sources
             .write(&ConditionalWrite::Delete {
                 entity: original.entity.clone(),
                 expected: current.revision.clone(),
             })
             .await
-            .unwrap(),
-        WriteOutcome::Success
+            .unwrap())
+        .is_success()
     );
     assert!(sources.read(&original.entity).await.unwrap().is_none());
 
@@ -152,10 +146,7 @@ async fn shared_file_separates_roles_and_fences_replaced_and_recreated_records()
     let db = SqliteEntityStore::open(&path).await.unwrap();
     let sources = db.source_builder().build().await.unwrap();
     let views = db.view_builder().build().await.unwrap();
-    assert_eq!(
-        sources.write(&put(original.clone())).await.unwrap(),
-        WriteOutcome::Success
-    );
+    assert!((sources.write(&put(original.clone())).await.unwrap()).is_success());
     assert_ne!(
         sources
             .read(&original.entity)
@@ -255,7 +246,8 @@ async fn bulk_writes_distinguish_statement_errors_from_transaction_rollback() {
         ])
         .await
         .unwrap();
-    assert_eq!(outcome.successes, [good.entity, removed.entity.clone()]);
+    let success_keys: Vec<_> = outcome.successes.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(success_keys, [good.entity, removed.entity.clone()]);
     assert_eq!(outcome.conflicts, std::slice::from_ref(&existing.entity));
     assert_eq!(outcome.store_errors.len(), 1);
     assert_eq!(outcome.store_errors[0].0, rejected.entity);
@@ -299,10 +291,7 @@ async fn bulk_writes_distinguish_statement_errors_from_transaction_rollback() {
             .is_err()
     );
     assert!(views.read(&duplicate.entity).await.unwrap().is_none());
-    assert_eq!(
-        views.write(&put(view("after", 4))).await.unwrap(),
-        WriteOutcome::Success
-    );
+    assert!((views.write(&put(view("after", 4))).await.unwrap()).is_success());
 }
 
 #[tokio::test]
@@ -373,15 +362,15 @@ async fn pending_age_indexes_track_conditional_updates_and_unsigned_times() {
         .unwrap()
         .revision;
     pending.impacts.clear();
-    assert_eq!(
-        sources
+    assert!(
+        (sources
             .write(&ConditionalWrite::Put {
                 expected: Some(expected),
                 state: pending.clone(),
             })
             .await
-            .unwrap(),
-        WriteOutcome::Success
+            .unwrap())
+        .is_success()
     );
     assert_eq!(source_age(), None);
 }
@@ -418,7 +407,7 @@ async fn a_locked_source_file_leaves_point_reads_and_a_separate_view_writer_avai
     .await
     .unwrap();
     assert!(source_read.unwrap().is_none());
-    assert_eq!(view_write.unwrap(), WriteOutcome::Success);
+    assert!(view_write.unwrap().is_success());
     source_tx.rollback().unwrap();
 }
 
@@ -449,10 +438,7 @@ async fn read_pool_size_validation_and_concurrent_reads() {
     assert_eq!(db.read_pool_size(), 4);
     let sources = db.source_builder().build().await.unwrap();
     let item = source("pooled-item");
-    assert_eq!(
-        sources.write(&put(item.clone())).await.unwrap(),
-        WriteOutcome::Success
-    );
+    assert!((sources.write(&put(item.clone())).await.unwrap()).is_success());
 
     let mut reads = Vec::new();
     for _ in 0..8 {
@@ -495,10 +481,7 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
             settled_at: WallTime(100),
         },
     };
-    assert_eq!(
-        views.write(&put(settled_view.clone())).await.unwrap(),
-        WriteOutcome::Success
-    );
+    assert!((views.write(&put(settled_view.clone())).await.unwrap()).is_success());
 
     let conn = Connection::open(&path).unwrap();
     let pending_views: i64 = conn
@@ -528,15 +511,15 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
         },
         &MetadataLimits::default(),
     ));
-    assert_eq!(
-        views
+    assert!(
+        (views
             .write(&ConditionalWrite::Put {
                 expected: Some(rev),
                 state: updated_view,
             })
             .await
-            .unwrap(),
-        WriteOutcome::Success
+            .unwrap())
+        .is_success()
     );
     let pending_views: i64 = conn
         .query_row(
@@ -567,10 +550,7 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
         },
     );
     src.settled_at = Some(WallTime(100));
-    assert_eq!(
-        sources.write(&put(src.clone())).await.unwrap(),
-        WriteOutcome::Success
-    );
+    assert!((sources.write(&put(src.clone())).await.unwrap()).is_success());
     let pending_sources: i64 = conn
         .query_row(
             "SELECT count(*) FROM source_entities INDEXED BY source_entities_by_eligibility
@@ -590,15 +570,15 @@ async fn settled_views_and_covered_sources_are_excluded_from_partial_pending_ind
         Metadata::new(),
         &MetadataLimits::default(),
     ));
-    assert_eq!(
-        sources
+    assert!(
+        (sources
             .write(&ConditionalWrite::Put {
                 expected: Some(rev),
                 state: src,
             })
             .await
-            .unwrap(),
-        WriteOutcome::Success
+            .unwrap())
+        .is_success()
     );
     let pending_since: Option<i64> = conn
         .query_row(
@@ -702,10 +682,7 @@ async fn corrupt_json_payload_returns_corrupt_record_error() {
     let sources = db.source_builder().build().await.unwrap();
 
     let s = source("corrupt-me");
-    assert_eq!(
-        sources.write(&put(s.clone())).await.unwrap(),
-        WriteOutcome::Success
-    );
+    assert!((sources.write(&put(s.clone())).await.unwrap()).is_success());
 
     let conn = Connection::open(&path).unwrap();
     conn.execute(

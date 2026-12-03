@@ -288,8 +288,8 @@ where
         self.calls.write.fetch_add(1, Relaxed);
         self.calls.write_items.fetch_add(1, Relaxed);
         let outcome = self.inner.write(request).await?;
-        match outcome {
-            WriteOutcome::Success => {
+        match &outcome {
+            WriteOutcome::Success(_) => {
                 self.calls.write_successes.fetch_add(1, Relaxed);
             }
             WriteOutcome::Conflict => {

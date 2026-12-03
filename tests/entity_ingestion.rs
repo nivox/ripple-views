@@ -596,15 +596,15 @@ async fn coverage_suppression_strict_inequality_and_noop_dedup() {
         })
         .await
         .unwrap();
+    let views = observer.take_views();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].entity, view_key);
     assert_eq!(
-        observer.take_views(),
-        vec![ViewDemandUpdate {
-            entity: view_key.clone(),
-            pending: Some(ViewPendingSchedule {
-                eligible_at: 17,
-                pending_since: 15,
-            }),
-        }]
+        views[0].pending,
+        Some(ViewPendingSchedule {
+            eligible_at: 17,
+            pending_since: 15,
+        })
     );
 
     // Duplicate t = 15 -> no-op, zero observer notifications

@@ -1,4 +1,4 @@
-use super::{SqliteEntityStore, now_nanos, run};
+use super::{SqliteEntityStore, run};
 use crate::{
     store::{
         ConditionalWrite, LifecycleTaskStore, StoreError, StoreRevision, Versioned, WriteOutcome,
@@ -116,9 +116,9 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                 let expected = expected.clone();
 
                 run(&self.db.writer, move |conn| {
-                    let changed = match expected {
+                    let (changed, revision) = match expected {
                         None => {
-                            let revision = now_nanos().to_be_bytes();
+                            let revision = StoreRevision::initial();
                             let mut stmt = conn
                                 .prepare_cached(
                                     "INSERT INTO lifecycle_tasks
@@ -127,26 +127,23 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                                      ON CONFLICT (kind, project_id, view_id, instance_id, incarnation) DO NOTHING",
                                 )
                                 .map_err(StoreError::new)?;
-                            stmt.execute(params![
+                            let changed = stmt.execute(params![
                                 key.kind.as_str(),
                                 key.project_id.as_ref(),
                                 key.view_id.as_ref(),
                                 key.instance_id.as_ref(),
                                 key.incarnation.as_ref(),
-                                &revision[..],
+                                revision.as_bytes(),
                                 status,
                                 payload,
                             ])
-                            .map_err(StoreError::new)?
+                            .map_err(StoreError::new)?;
+                            (changed, revision)
                         }
                         Some(exp) => {
-                            let Ok(bytes) = <[u8; 8]>::try_from(exp.as_bytes()) else {
+                            let Some(next_rev) = exp.next() else {
                                 return Ok(WriteOutcome::Conflict);
                             };
-                            let next_rev = u64::from_be_bytes(bytes)
-                                .checked_add(1)
-                                .ok_or_else(|| StoreError::new("SQLite revision overflow"))?
-                                .to_be_bytes();
                             let mut stmt = conn
                                 .prepare_cached(
                                     "UPDATE lifecycle_tasks
@@ -154,8 +151,8 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                                      WHERE kind = ? AND project_id = ? AND view_id = ? AND instance_id = ? AND incarnation = ? AND revision = ?",
                                 )
                                 .map_err(StoreError::new)?;
-                            stmt.execute(params![
-                                &next_rev[..],
+                            let changed = stmt.execute(params![
+                                next_rev.as_bytes(),
                                 status,
                                 payload,
                                 key.kind.as_str(),
@@ -165,11 +162,12 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                                 key.incarnation.as_ref(),
                                 exp.as_bytes(),
                             ])
-                            .map_err(StoreError::new)?
+                            .map_err(StoreError::new)?;
+                            (changed, next_rev)
                         }
                     };
                     if changed == 1 {
-                        Ok(WriteOutcome::Success)
+                        Ok(WriteOutcome::Success(revision))
                     } else {
                         Ok(WriteOutcome::Conflict)
                     }
@@ -187,6 +185,9 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                              WHERE kind = ? AND project_id = ? AND view_id = ? AND instance_id = ? AND incarnation = ? AND revision = ?",
                         )
                         .map_err(StoreError::new)?;
+                    let Some(next_rev) = expected.next() else {
+                        return Ok(WriteOutcome::Conflict);
+                    };
                     let changed = stmt
                         .execute(params![
                             key.kind.as_str(),
@@ -198,7 +199,7 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                         ])
                         .map_err(StoreError::new)?;
                     if changed == 1 {
-                        Ok(WriteOutcome::Success)
+                        Ok(WriteOutcome::Success(next_rev))
                     } else {
                         Ok(WriteOutcome::Conflict)
                     }

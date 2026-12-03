@@ -26,13 +26,22 @@ without reading or decoding `payload` JSON.
 
 Conditional writes (`write` and `write_many` with `ConditionalWrite<K, E>`)
 create only on absence (`expected: None`) and replace or delete only on a
-matching revision (`expected: Some(revision)`). `WriteOutcome::Success` confirms
-durability; `WriteOutcome::Conflict` confirms the precondition failed and no
-change was made. Store errors can leave the commit status uncertain.
+matching revision (`expected: Some(revision)`). `WriteOutcome::Success(revision)`
+confirms durability and returns the committed `StoreRevision`; `WriteOutcome::Conflict`
+confirms the precondition failed and no change was made. Store errors can leave
+the commit status uncertain.
+
+Revisions for a given key must be strictly monotonically increasing in `Ord`
+(lexicographical byte order) across committed mutations—including replacements
+and deletes, which must produce a revision strictly greater than `expected`, and
+a deleted key's revision must never match or precede a later record at the same
+key. `StoreRevision::initial` and `StoreRevision::next` provide the reference
+8-byte big-endian `u64` implementation.
 
 Adapters implement both bulk methods using backend batching. Each bulk write
-accepts at most one mutation per key. `BulkWriteOutcome<K>` groups keys into
-`successes`, `conflicts`, and `store_errors`. An outer error from `write_many`
+accepts at most one mutation per key. `BulkWriteOutcome<K>` groups results into
+`successes` (`Vec<(K, StoreRevision)>`), `conflicts`, and `store_errors`. An outer
+error from `write_many`
 guarantees that no item was attempted; once any item may have been attempted,
 the adapter returns a grouped outcome that preserves confirmed results and
 associates unresolved keys with their errors. Atomicity applies per record.
@@ -75,10 +84,11 @@ lowers B-tree fan-out, increases page splits on random-key inserts, and dirties
 more WAL pages under `synchronous=FULL`—which reduced write throughput in
 benchmarks without improving reads.
 
-Storage revisions are 8-byte `u64` tokens allocated with zero per-write SQL or
-atomics: `Put { expected: None }` (create) seeds the revision from wall-clock
-nanoseconds since `UNIX_EPOCH`, and `Put { expected: Some(rev) }` (update)
-increments `rev + 1` while checking `WHERE <pk> AND revision = ?expected`. This
+Storage revisions use the reference `StoreRevision::initial` / `StoreRevision::next`
+8-byte big-endian `u64` tokens allocated with zero per-write SQL or atomics:
+`Put { expected: None }` (create) seeds the revision from wall-clock nanoseconds
+since `UNIX_EPOCH`, and `Put { expected: Some(rev) }` / `Delete { expected: rev }`
+increment `rev + 1` while checking `WHERE <pk> AND revision = ?expected`. This
 removes any per-instance epoch state and assumes negligible wall-clock skew
 across delete/recreate cycles.
 

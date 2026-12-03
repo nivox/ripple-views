@@ -1,6 +1,7 @@
 //! Entity lifecycle management: ingestion, resolution, refresh, and garbage collection.
 
 pub mod coalescer;
+pub(crate) mod conditional_batch;
 pub mod demand;
 pub mod gc;
 pub mod ingest;

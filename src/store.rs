@@ -16,15 +16,40 @@ pub struct PendingEntry<K> {
 
 /// An opaque, backend-managed token scoped to a store and entity key.
 ///
-/// A successful replacement changes the token. A token from a deleted record
-/// must never match a later record at the same key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Revisions for a given key must be strictly monotonically increasing in `Ord`
+/// (lexicographical byte order) across committed mutations: a successful
+/// replacement or deletion must produce a revision strictly greater than its
+/// `expected` revision, and a deleted key's revision must never match or precede
+/// a later record at the same key.
+///
+/// See [`StoreRevision::initial`] and [`StoreRevision::next`] for the reference
+/// 8-byte big-endian `u64` implementation.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StoreRevision(Vec<u8>);
 
 impl StoreRevision {
     /// Wrap a backend's encoded revision.
     pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
         Self(bytes.into())
+    }
+
+    /// Reference initial revision seeded from wall-clock nanoseconds since `UNIX_EPOCH`
+    /// as an 8-byte big-endian `u64`.
+    pub fn initial() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64;
+        Self(nanos.to_be_bytes().to_vec())
+    }
+
+    /// Reference successor revision for an 8-byte big-endian `u64` token (`rev + 1`).
+    /// Returns `None` if the token is not 8 bytes or would overflow `u64::MAX`.
+    pub fn next(&self) -> Option<Self> {
+        let bytes: [u8; 8] = self.0.as_slice().try_into().ok()?;
+        let next = u64::from_be_bytes(bytes).checked_add(1)?;
+        Some(Self(next.to_be_bytes().to_vec()))
     }
 
     /// Access the encoded revision for a backend's conditional check.
@@ -57,12 +82,25 @@ pub enum ConditionalWrite<K, E> {
 }
 
 /// The result of a conditional write with a known outcome.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WriteOutcome {
-    /// The mutation is durable.
-    Success,
+    /// The mutation is durable at the returned revision.
+    Success(StoreRevision),
     /// The precondition failed and this write made no change.
     Conflict,
+}
+
+impl WriteOutcome {
+    pub fn is_success(&self) -> bool {
+        matches!(self, Self::Success(_))
+    }
+
+    pub fn revision(&self) -> Option<&StoreRevision> {
+        match self {
+            Self::Success(rev) => Some(rev),
+            Self::Conflict => None,
+        }
+    }
 }
 
 /// Broad classification of a store error for retry and batch-isolation policies.
@@ -110,7 +148,7 @@ impl StoreError {
 /// Independent outcomes grouped by result, with one entry per requested key.
 #[derive(Debug)]
 pub struct BulkWriteOutcome<K> {
-    pub successes: Vec<K>,
+    pub successes: Vec<(K, StoreRevision)>,
     pub conflicts: Vec<K>,
     /// Failures and unresolved writes, including potentially committed writes.
     pub store_errors: Vec<(K, StoreError)>,

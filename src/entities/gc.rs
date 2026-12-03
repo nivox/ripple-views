@@ -3,10 +3,10 @@
 //! CAS conflicts for live entities).
 
 use super::{
+    conditional_batch::{self, StateTransition},
     metrics::EntityMetrics,
     observer::{
-        DemandObserver, GcCandidate, GcCandidateReceiver, PendingSchedule,
-        RelationshipDemandUpdate, SourceDemandUpdate, ViewDemandUpdate,
+        DemandObserver, GcCandidate, GcCandidateReceiver, SourceDemandUpdate, ViewDemandUpdate,
     },
 };
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -202,136 +202,77 @@ impl DefaultGarbageCollector {
                 break;
             }
 
-            let read_results = self.sources.read_many(&pending_keys).await?;
-            let mut writes = Vec::new();
-            let mut delete_keys = HashSet::new();
-            let mut updates_by_key: HashMap<EntityRef, SourceDemandUpdate> = HashMap::new();
-
-            for (key, maybe_versioned) in read_results {
-                let Some(versioned) = maybe_versioned else {
-                    report.skipped_not_found += 1;
-                    continue;
-                };
-
-                let prev_state = versioned.state;
-                let mut next_state = prev_state.clone();
-                let resolved = resolved_projects.get(&key.project_id);
-
-                next_state.retain_continuations(
-                    |rel_id, cont| {
-                        catalog
-                            .expand(&cont.view_id, &cont.view_dependency_id, rel_id)
-                            .is_some()
-                            && resolved.is_some_and(|r| r.is_view_active(&cont.view_id))
-                    },
-                    now,
-                );
-
-                if next_state.impacts.is_empty() {
-                    if prev_state.has_pending() {
-                        let rels = prev_state
-                            .impacts
-                            .iter()
-                            .filter(|(_, impact)| impact.has_pending())
-                            .map(|(rel_id, _)| RelationshipDemandUpdate {
-                                relationship_id: rel_id.clone(),
-                                pending: None,
-                            })
-                            .collect();
-                        updates_by_key.insert(
-                            key.clone(),
-                            SourceDemandUpdate {
-                                entity: key.clone(),
-                                pending: None,
-                                relationships: rels,
-                            },
-                        );
-                    }
-                    delete_keys.insert(key.clone());
-                    writes.push(ConditionalWrite::Delete {
-                        entity: key,
-                        expected: versioned.revision,
-                    });
-                } else if next_state != prev_state {
-                    let mut all_rels: BTreeSet<Arc<str>> = BTreeSet::new();
-                    all_rels.extend(prev_state.impacts.keys().cloned());
-                    all_rels.extend(next_state.impacts.keys().cloned());
-                    let mut rel_updates = Vec::new();
-                    for rel_id in all_rels {
-                        let prev_impact = prev_state.impacts.get(&rel_id);
-                        let next_impact = next_state.impacts.get(&rel_id);
-                        if prev_impact != next_impact {
-                            rel_updates.push(RelationshipDemandUpdate {
-                                relationship_id: rel_id,
-                                pending: next_impact.and_then(|impact| {
-                                    Some(PendingSchedule {
-                                        eligible_at: impact.eligible_at()?,
-                                        pending_since: impact.pending_since()?,
-                                    })
-                                }),
-                            });
-                        }
-                    }
-                    let pending = match (next_state.eligible_at(), next_state.pending_since()) {
-                        (Some(eligible_at), Some(pending_since)) => Some(PendingSchedule {
-                            eligible_at,
-                            pending_since,
-                        }),
-                        _ => None,
+            let step = conditional_batch::attempt_write_once(
+                &*self.sources,
+                &pending_keys,
+                |key, current| {
+                    let Some(prev_state) = current else {
+                        report.skipped_not_found += 1;
+                        return StateTransition::Unchanged;
                     };
-                    updates_by_key.insert(
-                        key.clone(),
-                        SourceDemandUpdate {
-                            entity: key.clone(),
-                            pending,
-                            relationships: rel_updates,
+
+                    let mut next_state = prev_state.clone();
+                    let resolved = resolved_projects.get(&key.project_id);
+
+                    next_state.retain_continuations(
+                        |rel_id, cont| {
+                            catalog
+                                .expand(&cont.view_id, &cont.view_dependency_id, rel_id)
+                                .is_some()
+                                && resolved.is_some_and(|r| r.is_view_active(&cont.view_id))
                         },
+                        now,
                     );
-                    writes.push(ConditionalWrite::Put {
-                        expected: Some(versioned.revision),
-                        state: next_state,
-                    });
-                } else if prev_state.has_pending() {
-                    report.skipped_pending += 1;
-                } else {
-                    report.skipped_not_expired += 1;
-                }
-            }
 
-            if writes.is_empty() {
-                break;
-            }
-
-            let outcome = self.sources.write_many(&writes).await?;
-            if !outcome.successes.is_empty() {
-                let mut confirmed = Vec::new();
-                for key in &outcome.successes {
-                    if delete_keys.contains(key) {
-                        report.evicted += 1;
+                    if next_state.impacts.is_empty() {
+                        StateTransition::Delete {
+                            committed: SourceDemandUpdate::from_deleted(key.clone(), &prev_state),
+                        }
+                    } else if next_state != prev_state {
+                        let update = SourceDemandUpdate::from_full_diff(
+                            key.clone(),
+                            &prev_state,
+                            &next_state,
+                        );
+                        StateTransition::Put {
+                            state: next_state,
+                            committed: Some(update),
+                        }
                     } else {
-                        report.pruned += 1;
+                        if prev_state.has_pending() {
+                            report.skipped_pending += 1;
+                        } else {
+                            report.skipped_not_expired += 1;
+                        }
+                        StateTransition::Unchanged
                     }
-                    if let Some(update) = updates_by_key.remove(key) {
-                        confirmed.push(update);
-                    }
-                }
-                if !confirmed.is_empty() {
-                    self.observer.on_sources_updated(&confirmed);
-                }
+                },
+            )
+            .await
+            .map_err(|err| GcError::Store(err.error))?;
+
+            report.evicted += step.succeeded_deletes;
+            report.pruned += step.successes.len() - step.succeeded_deletes;
+            if !step.committed.is_empty() {
+                let updates: Vec<SourceDemandUpdate> = step
+                    .committed
+                    .into_iter()
+                    .map(|(rev, u)| u.with_revision(rev))
+                    .collect();
+                self.observer.on_sources_updated(&updates);
             }
 
-            if let Some((_, err)) = outcome.store_errors.into_iter().next() {
+            if let Some((_, err)) = step.store_errors.into_iter().next() {
                 return Err(GcError::Store(err));
             }
-
-            if outcome.conflicts.is_empty() {
+            if step.conflicts.is_empty() {
                 break;
             }
             if attempt == self.max_cas_retries {
-                report.conflicts += outcome.conflicts.len();
+                report.conflicts += step.conflicts.len();
                 break;
             }
-            pending_keys = outcome.conflicts;
+            pending_keys = step.conflicts;
         }
 
         Ok(report)
@@ -350,71 +291,64 @@ impl DefaultGarbageCollector {
                 break;
             }
 
-            let read_results = self.views.read_many(&pending_keys).await?;
-            let mut writes = Vec::new();
-            let mut updates_by_key: HashMap<ViewEntityRef, ViewDemandUpdate> = HashMap::new();
+            let step = conditional_batch::attempt_write_once(
+                &*self.views,
+                &pending_keys,
+                |key, current| {
+                    let Some(state) = current else {
+                        report.skipped_not_found += 1;
+                        return StateTransition::Unchanged;
+                    };
 
-            for (key, maybe_versioned) in read_results {
-                let Some(versioned) = maybe_versioned else {
-                    report.skipped_not_found += 1;
-                    continue;
-                };
+                    let is_retired = catalog.view(&key.view_id).is_none()
+                        || resolved_projects.get(&key.project_id).is_none_or(|r| {
+                            !r.is_incarnation_tracked(
+                                &key.view_id,
+                                &key.instance_id,
+                                &key.incarnation,
+                            )
+                        });
 
-                let is_retired = catalog.view(&key.view_id).is_none()
-                    || resolved_projects.get(&key.project_id).is_none_or(|r| {
-                        !r.is_incarnation_tracked(&key.view_id, &key.instance_id, &key.incarnation)
-                    });
-
-                if is_retired {
-                    if versioned.state.has_pending() {
-                        updates_by_key.insert(
-                            key.clone(),
-                            ViewDemandUpdate {
-                                entity: key.clone(),
-                                pending: None,
-                            },
-                        );
+                    if is_retired {
+                        StateTransition::Delete {
+                            committed: state
+                                .has_pending()
+                                .then(|| ViewDemandUpdate::cleared(key.clone())),
+                        }
+                    } else {
+                        if state.has_pending() {
+                            report.skipped_pending += 1;
+                        } else {
+                            report.skipped_not_expired += 1;
+                        }
+                        StateTransition::Unchanged
                     }
-                    writes.push(ConditionalWrite::Delete {
-                        entity: key,
-                        expected: versioned.revision,
-                    });
-                } else if versioned.state.has_pending() {
-                    report.skipped_pending += 1;
-                } else {
-                    report.skipped_not_expired += 1;
-                }
-            }
+                },
+            )
+            .await
+            .map_err(|err| GcError::Store(err.error))?;
 
-            if writes.is_empty() {
-                break;
-            }
-
-            let outcome = self.views.write_many(&writes).await?;
-            if !outcome.successes.is_empty() {
-                report.evicted += outcome.successes.len();
-                let confirmed: Vec<ViewDemandUpdate> = outcome
-                    .successes
-                    .iter()
-                    .filter_map(|k| updates_by_key.remove(k))
+            report.evicted += step.succeeded_deletes;
+            if !step.committed.is_empty() {
+                let updates: Vec<ViewDemandUpdate> = step
+                    .committed
+                    .into_iter()
+                    .map(|(rev, u)| u.with_revision(rev))
                     .collect();
-                if !confirmed.is_empty() {
-                    self.observer.on_views_updated(&confirmed);
-                }
+                self.observer.on_views_updated(&updates);
             }
 
-            if let Some((_, err)) = outcome.store_errors.into_iter().next() {
+            if let Some((_, err)) = step.store_errors.into_iter().next() {
                 return Err(GcError::Store(err));
             }
-
-            if outcome.conflicts.is_empty() {
+            if step.conflicts.is_empty() {
                 break;
             }
             if attempt == self.max_cas_retries {
-                report.conflicts += outcome.conflicts.len();
+                report.conflicts += step.conflicts.len();
                 break;
             }
-            pending_keys = outcome.conflicts;
+            pending_keys = step.conflicts;
         }
 
         Ok(report)

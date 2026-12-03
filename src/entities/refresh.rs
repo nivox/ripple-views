@@ -1,16 +1,17 @@
 //! View refresh settlement protocol: exclusive coverage watermarks and generation fencing.
 
 use super::{
+    conditional_batch::{self, StateTransition},
     demand::DemandWriteError,
     observer::{
         DemandObserver, EntityDiagnostic, EntityDiagnosticReporter, GcCandidate,
-        GcCandidateObserver, PendingSchedule, RecordFailureOutcome, ViewDemandUpdate,
+        GcCandidateObserver, RecordFailureOutcome, ViewDemandUpdate,
     },
 };
 use crate::{
     config::CompiledCatalogHandle,
-    model::{Timestamp, ViewEntityRef, ViewEntityState, ViewStatus, WallClock},
-    store::{ConditionalWrite, StoreError, Versioned, ViewEntityStore},
+    model::{Timestamp, ViewEntityRef, ViewStatus, WallClock},
+    store::ViewEntityStore,
 };
 use async_trait::async_trait;
 use std::{collections::HashMap, sync::Arc};
@@ -120,23 +121,25 @@ impl RefreshCoordinator for DefaultRefreshCoordinator {
         }
 
         let mut outcomes = vec![ViewRefreshSettleOutcome::NotFound; completions.len()];
-        let mut pending_keys: Vec<ViewEntityRef> = Vec::new();
         let mut diagnostics = Vec::new();
         let mut gc_candidates = Vec::new();
-
-        for (key, indices) in &indices_by_key {
-            if catalog.view(&key.view_id).is_none() {
-                for &idx in indices {
-                    outcomes[idx] = ViewRefreshSettleOutcome::RetiredView;
+        let pending_keys: Vec<ViewEntityRef> = indices_by_key
+            .iter()
+            .filter_map(|(key, indices)| {
+                if catalog.view(&key.view_id).is_none() {
+                    for &idx in indices {
+                        outcomes[idx] = ViewRefreshSettleOutcome::RetiredView;
+                    }
+                    diagnostics.push(EntityDiagnostic::UnknownViewInRefreshSettlement {
+                        entity: key.clone(),
+                    });
+                    gc_candidates.push(GcCandidate::View(key.clone()));
+                    None
+                } else {
+                    Some(key.clone())
                 }
-                diagnostics.push(EntityDiagnostic::UnknownViewInRefreshSettlement {
-                    entity: key.clone(),
-                });
-                gc_candidates.push(GcCandidate::View(key.clone()));
-            } else {
-                pending_keys.push(key.clone());
-            }
-        }
+            })
+            .collect();
 
         if !diagnostics.is_empty() {
             self.diagnostics.report(&diagnostics);
@@ -145,53 +148,25 @@ impl RefreshCoordinator for DefaultRefreshCoordinator {
             self.gc_observer.report_candidates(&gc_candidates);
         }
 
-        let mut store_errors: Vec<(ViewEntityRef, StoreError)> = Vec::new();
-
-        for attempt in 0..=self.max_cas_retries {
-            if pending_keys.is_empty() {
-                break;
-            }
-
-            let read_results = match self.views.read_many(&pending_keys).await {
-                Ok(results) => results,
-                Err(err) => {
-                    let msg = err.to_string();
-                    store_errors.push((pending_keys[0].clone(), err));
-                    for key in pending_keys.into_iter().skip(1) {
-                        store_errors.push((key, StoreError::new(msg.clone())));
-                    }
-                    return Err(RefreshError(DemandWriteError {
-                        store_errors,
-                        cas_exhausted: Vec::new(),
-                    }));
-                }
-            };
-
-            let mut existing_by_key: HashMap<ViewEntityRef, Option<Versioned<ViewEntityState>>> =
-                HashMap::with_capacity(read_results.len());
-            for (key, value) in read_results {
-                existing_by_key.insert(key, value);
-            }
-
-            let mut writes: Vec<ConditionalWrite<ViewEntityRef, ViewEntityState>> = Vec::new();
-            let mut updates_by_key: HashMap<ViewEntityRef, ViewDemandUpdate> = HashMap::new();
-
-            for key in &pending_keys {
-                let Some(versioned) = existing_by_key.remove(key).flatten() else {
+        let batch_outcome = conditional_batch::attempt_write_with_retries(
+            &*self.views,
+            pending_keys,
+            self.max_cas_retries,
+            |key, current| {
+                let Some(prev_state) = current else {
                     for &idx in &indices_by_key[key] {
                         outcomes[idx] = ViewRefreshSettleOutcome::NotFound;
                     }
-                    continue;
+                    return StateTransition::Unchanged;
                 };
 
                 let Some(compiled_view) = catalog.view(&key.view_id) else {
                     for &idx in &indices_by_key[key] {
                         outcomes[idx] = ViewRefreshSettleOutcome::RetiredView;
                     }
-                    continue;
+                    return StateTransition::Unchanged;
                 };
 
-                let prev_state = versioned.state;
                 let mut next_state = prev_state.clone();
                 let mut any_matched_generation = false;
 
@@ -227,85 +202,28 @@ impl RefreshCoordinator for DefaultRefreshCoordinator {
                 }
 
                 if next_state == prev_state {
-                    continue;
+                    return StateTransition::Unchanged;
                 }
 
-                let pending = next_state.pending_demand().map(|d| PendingSchedule {
-                    eligible_at: d.effective_eligible_at(),
-                    pending_since: d.bounds.earliest,
-                });
-
-                updates_by_key.insert(
-                    key.clone(),
-                    ViewDemandUpdate {
-                        entity: key.clone(),
-                        pending,
-                    },
-                );
-                writes.push(ConditionalWrite::Put {
-                    expected: Some(versioned.revision),
+                let update = ViewDemandUpdate::from_state(key.clone(), &next_state);
+                StateTransition::Put {
                     state: next_state,
-                });
-            }
-
-            if writes.is_empty() {
-                break;
-            }
-
-            let outcome = match self.views.write_many(&writes).await {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    let msg = err.to_string();
-                    let mut iter = writes.into_iter().map(|w| match w {
-                        ConditionalWrite::Put { state, .. } => state.entity,
-                        ConditionalWrite::Delete { entity, .. } => entity,
-                    });
-                    if let Some(first) = iter.next() {
-                        store_errors.push((first, err));
-                        for key in iter {
-                            store_errors.push((key, StoreError::new(msg.clone())));
-                        }
-                    }
-                    return Err(RefreshError(DemandWriteError {
-                        store_errors,
-                        cas_exhausted: Vec::new(),
-                    }));
+                    committed: Some(update),
                 }
-            };
+            },
+        )
+        .await;
 
-            if !outcome.successes.is_empty() {
-                let confirmed: Vec<ViewDemandUpdate> = outcome
-                    .successes
-                    .iter()
-                    .filter_map(|k| updates_by_key.remove(k))
-                    .collect();
-                if !confirmed.is_empty() {
-                    self.observer.on_views_updated(&confirmed);
-                }
-            }
-
-            store_errors.extend(outcome.store_errors);
-
-            if outcome.conflicts.is_empty() {
-                break;
-            }
-            if attempt == self.max_cas_retries {
-                return Err(RefreshError(DemandWriteError {
-                    store_errors,
-                    cas_exhausted: outcome.conflicts,
-                }));
-            }
-            pending_keys = outcome.conflicts;
+        if !batch_outcome.committed.is_empty() {
+            let updates: Vec<ViewDemandUpdate> = batch_outcome
+                .committed
+                .iter()
+                .map(|(rev, u)| u.clone().with_revision(rev.clone()))
+                .collect();
+            self.observer.on_views_updated(&updates);
         }
-
-        if store_errors.is_empty() {
-            Ok(outcomes)
-        } else {
-            Err(RefreshError(DemandWriteError {
-                store_errors,
-                cas_exhausted: Vec::new(),
-            }))
-        }
+        batch_outcome.into_demand_write_result()?;
+        Ok(outcomes)
     }
 
     async fn record_view_refresh_failures(
@@ -325,47 +243,20 @@ impl RefreshCoordinator for DefaultRefreshCoordinator {
         }
 
         let mut outcomes = vec![RecordFailureOutcome::NotFound; failures.len()];
-        let mut pending_keys: Vec<ViewEntityRef> = indices_by_key.keys().cloned().collect();
-        let mut store_errors: Vec<(ViewEntityRef, StoreError)> = Vec::new();
+        let pending_keys: Vec<ViewEntityRef> = indices_by_key.keys().cloned().collect();
 
-        for attempt in 0..=self.max_cas_retries {
-            if pending_keys.is_empty() {
-                break;
-            }
-
-            let read_results = match self.views.read_many(&pending_keys).await {
-                Ok(results) => results,
-                Err(err) => {
-                    let msg = err.to_string();
-                    store_errors.push((pending_keys[0].clone(), err));
-                    for key in pending_keys.into_iter().skip(1) {
-                        store_errors.push((key, StoreError::new(msg.clone())));
-                    }
-                    return Err(RefreshError(DemandWriteError {
-                        store_errors,
-                        cas_exhausted: Vec::new(),
-                    }));
-                }
-            };
-
-            let mut existing_by_key: HashMap<ViewEntityRef, Option<Versioned<ViewEntityState>>> =
-                HashMap::with_capacity(read_results.len());
-            for (key, value) in read_results {
-                existing_by_key.insert(key, value);
-            }
-
-            let mut writes: Vec<ConditionalWrite<ViewEntityRef, ViewEntityState>> = Vec::new();
-            let mut updates_by_key: HashMap<ViewEntityRef, ViewDemandUpdate> = HashMap::new();
-
-            for key in &pending_keys {
-                let Some(versioned) = existing_by_key.remove(key).flatten() else {
+        let batch_outcome = conditional_batch::attempt_write_with_retries(
+            &*self.views,
+            pending_keys,
+            self.max_cas_retries,
+            |key, current| {
+                let Some(prev_state) = current else {
                     for &idx in &indices_by_key[key] {
                         outcomes[idx] = RecordFailureOutcome::NotFound;
                     }
-                    continue;
+                    return StateTransition::Unchanged;
                 };
 
-                let prev_state = versioned.state;
                 let mut next_state = prev_state.clone();
 
                 for &idx in &indices_by_key[key] {
@@ -386,83 +277,27 @@ impl RefreshCoordinator for DefaultRefreshCoordinator {
                 }
 
                 if next_state == prev_state {
-                    continue;
+                    return StateTransition::Unchanged;
                 }
 
-                let pending = next_state.pending_demand().map(|d| PendingSchedule {
-                    eligible_at: d.effective_eligible_at(),
-                    pending_since: d.bounds.earliest,
-                });
-                updates_by_key.insert(
-                    key.clone(),
-                    ViewDemandUpdate {
-                        entity: key.clone(),
-                        pending,
-                    },
-                );
-                writes.push(ConditionalWrite::Put {
-                    expected: Some(versioned.revision),
+                let update = ViewDemandUpdate::from_state(key.clone(), &next_state);
+                StateTransition::Put {
                     state: next_state,
-                });
-            }
-
-            if writes.is_empty() {
-                break;
-            }
-
-            let outcome = match self.views.write_many(&writes).await {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    let msg = err.to_string();
-                    let mut iter = writes.into_iter().map(|w| match w {
-                        ConditionalWrite::Put { state, .. } => state.entity,
-                        ConditionalWrite::Delete { entity, .. } => entity,
-                    });
-                    if let Some(first) = iter.next() {
-                        store_errors.push((first, err));
-                        for key in iter {
-                            store_errors.push((key, StoreError::new(msg.clone())));
-                        }
-                    }
-                    return Err(RefreshError(DemandWriteError {
-                        store_errors,
-                        cas_exhausted: Vec::new(),
-                    }));
+                    committed: Some(update),
                 }
-            };
+            },
+        )
+        .await;
 
-            if !outcome.successes.is_empty() {
-                let confirmed: Vec<ViewDemandUpdate> = outcome
-                    .successes
-                    .iter()
-                    .filter_map(|k| updates_by_key.remove(k))
-                    .collect();
-                if !confirmed.is_empty() {
-                    self.observer.on_views_updated(&confirmed);
-                }
-            }
-
-            store_errors.extend(outcome.store_errors);
-
-            if outcome.conflicts.is_empty() {
-                break;
-            }
-            if attempt == self.max_cas_retries {
-                return Err(RefreshError(DemandWriteError {
-                    store_errors,
-                    cas_exhausted: outcome.conflicts,
-                }));
-            }
-            pending_keys = outcome.conflicts;
+        if !batch_outcome.committed.is_empty() {
+            let updates: Vec<ViewDemandUpdate> = batch_outcome
+                .committed
+                .iter()
+                .map(|(rev, u)| u.clone().with_revision(rev.clone()))
+                .collect();
+            self.observer.on_views_updated(&updates);
         }
-
-        if store_errors.is_empty() {
-            Ok(outcomes)
-        } else {
-            Err(RefreshError(DemandWriteError {
-                store_errors,
-                cas_exhausted: Vec::new(),
-            }))
-        }
+        batch_outcome.into_demand_write_result()?;
+        Ok(outcomes)
     }
 }

@@ -2,10 +2,8 @@
 
 use super::{
     coalescer::{CoalescerConfig, KeyedCoalescer, WaveHandle},
-    observer::{
-        DemandObserver, GenerationGenerator, PendingSchedule, RelationshipDemandUpdate,
-        SourceDemandUpdate, ViewDemandUpdate,
-    },
+    conditional_batch::{self, StateTransition},
+    observer::{DemandObserver, GenerationGenerator, SourceDemandUpdate, ViewDemandUpdate},
 };
 use crate::{
     model::{
@@ -13,11 +11,13 @@ use crate::{
         RefreshTiming, SourceEntityState, ViewEntityRef, ViewEntityState, ViewStatus,
     },
     store::{
-        ConditionalWrite, SourceEntityStore, StoreError, StoreErrorKind, Versioned, ViewEntityStore,
+        EntityStateStore, SourceEntityStore, StoreError, StoreErrorKind, StoreRevision,
+        ViewEntityStore,
     },
 };
 use std::{
     collections::{BTreeMap, HashMap},
+    hash::Hash,
     sync::Arc,
 };
 
@@ -272,498 +272,234 @@ impl DemandWriter {
 }
 
 impl DemandWriterInner {
-    async fn execute_source_wave(
+    fn plan_source_demand_write(
         &self,
-        deltas: HashMap<EntityRef, SourceDemandDelta>,
-        mut handle: WaveHandle<EntityRef, SourceDemandDelta, KeyDemandFailure>,
-    ) {
-        let mut pending_keys: Vec<EntityRef> = deltas.keys().cloned().collect();
+        key: &EntityRef,
+        delta: &SourceDemandDelta,
+        current: Option<SourceEntityState>,
+    ) -> StateTransition<SourceEntityState, SourceDemandUpdate> {
+        let mut next_state = current.clone().unwrap_or_else(|| SourceEntityState {
+            entity: key.clone(),
+            generation: self.generations.next_generation(),
+            metadata: Metadata::new(),
+            impacts: BTreeMap::new(),
+            settled_at: None,
+        });
+
+        let mut any_applied = false;
+        for (rel_id, continuations) in &delta.impacts {
+            for (continuation, bounds) in continuations {
+                if next_state.apply_demand(
+                    rel_id.clone(),
+                    continuation.clone(),
+                    *bounds,
+                    Metadata::new(),
+                    &self.metadata_limits,
+                ) {
+                    any_applied = true;
+                }
+            }
+        }
+        if any_applied && !delta.metadata.is_empty() {
+            next_state
+                .metadata
+                .merge(delta.metadata.clone(), &self.metadata_limits);
+            if let Some(min_earliest) = next_state.pending_since() {
+                next_state.metadata.prune_before(min_earliest);
+            }
+        }
+
+        if current.as_ref() == Some(&next_state) {
+            return StateTransition::Unchanged;
+        }
+
+        let update = SourceDemandUpdate::from_diff(
+            key.clone(),
+            current.as_ref(),
+            &next_state,
+            delta.impacts.keys().cloned(),
+        );
+
+        StateTransition::Put {
+            state: next_state,
+            committed: Some(update),
+        }
+    }
+
+    fn plan_view_demand_write(
+        &self,
+        key: &ViewEntityRef,
+        delta: &ViewDemandDelta,
+        current: Option<ViewEntityState>,
+    ) -> StateTransition<ViewEntityState, ViewDemandUpdate> {
+        let next_state = match current {
+            Some(prev) => {
+                let mut next = prev.clone();
+                next.apply_demand(
+                    delta.bounds,
+                    delta.metadata.clone(),
+                    &delta.timing,
+                    &self.metadata_limits,
+                );
+                if next == prev {
+                    return StateTransition::Unchanged;
+                }
+                next
+            }
+            None => {
+                let mut md = Metadata::new();
+                if !delta.metadata.is_empty() {
+                    md.merge(delta.metadata.clone(), &self.metadata_limits);
+                    md.prune_before(delta.bounds.earliest);
+                }
+                ViewEntityState {
+                    entity: key.clone(),
+                    generation: self.generations.next_generation(),
+                    status: ViewStatus::Pending {
+                        demand: RefreshDemand::new(delta.bounds, md, &delta.timing),
+                        coverage: None,
+                    },
+                }
+            }
+        };
+
+        let update = ViewDemandUpdate::from_state(key.clone(), &next_state);
+        StateTransition::Put {
+            state: next_state,
+            committed: Some(update),
+        }
+    }
+
+    async fn execute_wave<K, S, D, M, Store, Plan, Notify>(
+        &self,
+        store: &Store,
+        deltas: HashMap<K, D>,
+        mut handle: WaveHandle<K, D, KeyDemandFailure>,
+        mut plan_write: Plan,
+        mut notify: Notify,
+    ) where
+        K: Eq + Hash + Clone + Send + Sync + 'static,
+        D: Send + 'static,
+        Store: EntityStateStore<K, S> + ?Sized,
+        Plan: FnMut(&K, &D, Option<S>) -> StateTransition<S, M>,
+        Notify: FnMut(Vec<(StoreRevision, M)>),
+    {
+        let mut pending_keys: Vec<K> = deltas.keys().cloned().collect();
 
         for attempt in 0..=self.max_cas_retries {
             if pending_keys.is_empty() {
                 break;
             }
-
-            let read_results = match self.sources.read_many(&pending_keys).await {
-                Ok(results) => results,
-                Err(err) => {
-                    handle.complete_all_err(KeyDemandFailure::Store(err.kind(), err.to_string()));
-                    return;
-                }
-            };
-
-            let mut existing_by_key: HashMap<EntityRef, Option<Versioned<SourceEntityState>>> =
-                HashMap::with_capacity(read_results.len());
-            for (key, value) in read_results {
-                existing_by_key.insert(key, value);
-            }
-
-            let mut writes: Vec<ConditionalWrite<EntityRef, SourceEntityState>> = Vec::new();
-            let mut updates_by_key: HashMap<EntityRef, SourceDemandUpdate> = HashMap::new();
-            let mut no_op_keys: Vec<EntityRef> = Vec::new();
-
-            for key in &pending_keys {
-                let delta = &deltas[key];
-                let existing = existing_by_key.remove(key).flatten();
-
-                let (expected, prev_state, mut next_state) = match existing {
-                    Some(versioned) => {
-                        let next = versioned.state.clone();
-                        (Some(versioned.revision), Some(versioned.state), next)
+            match conditional_batch::attempt_write_once(store, &pending_keys, |key, current| {
+                plan_write(key, &deltas[key], current)
+            })
+            .await
+            {
+                Ok(step) => {
+                    if !step.no_ops.is_empty() {
+                        handle.complete_ok(step.no_ops);
                     }
-                    None => {
-                        let fresh = SourceEntityState {
-                            entity: key.clone(),
-                            generation: self.generations.next_generation(),
-                            metadata: Metadata::new(),
-                            impacts: BTreeMap::new(),
-                            settled_at: None,
-                        };
-                        (None, None, fresh)
+                    if !step.committed.is_empty() {
+                        notify(step.committed);
                     }
-                };
-
-                let mut any_applied = false;
-                for (rel_id, continuations) in &delta.impacts {
-                    for (continuation, bounds) in continuations {
-                        if next_state.apply_demand(
-                            rel_id.clone(),
-                            continuation.clone(),
-                            *bounds,
-                            Metadata::new(),
-                            &self.metadata_limits,
-                        ) {
-                            any_applied = true;
-                        }
+                    if !step.successes.is_empty() {
+                        handle.complete_ok(step.successes.into_iter().map(|(k, _)| k));
                     }
-                }
-                if any_applied && !delta.metadata.is_empty() {
-                    next_state
-                        .metadata
-                        .merge(delta.metadata.clone(), &self.metadata_limits);
-                    if let Some(min_earliest) = next_state.pending_since() {
-                        next_state.metadata.prune_before(min_earliest);
-                    }
-                }
-
-                if let Some(prev) = &prev_state
-                    && &next_state == prev
-                {
-                    no_op_keys.push(key.clone());
-                    continue;
-                }
-
-                let mut rel_updates = Vec::new();
-                for rel_id in delta.impacts.keys() {
-                    let prev_impact = prev_state.as_ref().and_then(|s| s.impacts.get(rel_id));
-                    let next_impact = next_state.impacts.get(rel_id);
-                    if prev_impact != next_impact {
-                        rel_updates.push(RelationshipDemandUpdate {
-                            relationship_id: rel_id.clone(),
-                            pending: next_impact.and_then(|impact| {
-                                Some(PendingSchedule {
-                                    eligible_at: impact.eligible_at()?,
-                                    pending_since: impact.pending_since()?,
-                                })
+                    if !step.store_errors.is_empty() {
+                        handle.complete_err(
+                            step.store_errors.into_iter().map(|(k, e)| {
+                                (k, KeyDemandFailure::Store(e.kind(), e.to_string()))
                             }),
-                        });
+                        );
                     }
+                    if step.conflicts.is_empty() {
+                        break;
+                    }
+                    if attempt == self.max_cas_retries {
+                        handle.complete_err(
+                            step.conflicts
+                                .into_iter()
+                                .map(|k| (k, KeyDemandFailure::CasExhausted)),
+                        );
+                        return;
+                    }
+                    pending_keys = step.conflicts;
                 }
-
-                let pending = match (next_state.eligible_at(), next_state.pending_since()) {
-                    (Some(eligible_at), Some(pending_since)) => Some(PendingSchedule {
-                        eligible_at,
-                        pending_since,
-                    }),
-                    _ => None,
-                };
-                updates_by_key.insert(
-                    key.clone(),
-                    SourceDemandUpdate {
-                        entity: key.clone(),
-                        pending,
-                        relationships: rel_updates,
-                    },
-                );
-                writes.push(ConditionalWrite::Put {
-                    expected,
-                    state: next_state,
-                });
-            }
-
-            if !no_op_keys.is_empty() {
-                handle.complete_ok(no_op_keys);
-            }
-
-            if writes.is_empty() {
-                break;
-            }
-
-            let outcome = match self.sources.write_many(&writes).await {
-                Ok(outcome) => outcome,
                 Err(err) => {
-                    handle.complete_all_err(KeyDemandFailure::Store(err.kind(), err.to_string()));
+                    handle.complete_all_err(KeyDemandFailure::Store(
+                        err.error.kind(),
+                        err.error.to_string(),
+                    ));
                     return;
                 }
-            };
-
-            if !outcome.successes.is_empty() {
-                let confirmed: Vec<SourceDemandUpdate> = outcome
-                    .successes
-                    .iter()
-                    .filter_map(|k| updates_by_key.remove(k))
-                    .collect();
-                if !confirmed.is_empty() {
-                    self.observer.on_sources_updated(&confirmed);
-                }
-                handle.complete_ok(outcome.successes);
             }
-
-            if !outcome.store_errors.is_empty() {
-                handle.complete_err(
-                    outcome
-                        .store_errors
-                        .into_iter()
-                        .map(|(k, e)| (k, KeyDemandFailure::Store(e.kind(), e.to_string()))),
-                );
-            }
-
-            if outcome.conflicts.is_empty() {
-                break;
-            }
-            if attempt == self.max_cas_retries {
-                handle.complete_err(
-                    outcome
-                        .conflicts
-                        .into_iter()
-                        .map(|k| (k, KeyDemandFailure::CasExhausted)),
-                );
-                return;
-            }
-            pending_keys = outcome.conflicts;
         }
+    }
+
+    async fn execute_source_wave(
+        &self,
+        deltas: HashMap<EntityRef, SourceDemandDelta>,
+        handle: WaveHandle<EntityRef, SourceDemandDelta, KeyDemandFailure>,
+    ) {
+        self.execute_wave(
+            &*self.sources,
+            deltas,
+            handle,
+            |key, delta, current| self.plan_source_demand_write(key, delta, current),
+            |updates| {
+                let updates: Vec<SourceDemandUpdate> = updates
+                    .into_iter()
+                    .map(|(rev, u)| u.with_revision(rev))
+                    .collect();
+                self.observer.on_sources_updated(&updates);
+            },
+        )
+        .await;
     }
 
     async fn execute_view_wave(
         &self,
         deltas: HashMap<ViewEntityRef, ViewDemandDelta>,
-        mut handle: WaveHandle<ViewEntityRef, ViewDemandDelta, KeyDemandFailure>,
+        handle: WaveHandle<ViewEntityRef, ViewDemandDelta, KeyDemandFailure>,
     ) {
-        let mut pending_keys: Vec<ViewEntityRef> = deltas.keys().cloned().collect();
-
-        for attempt in 0..=self.max_cas_retries {
-            if pending_keys.is_empty() {
-                break;
-            }
-
-            let read_results = match self.views.read_many(&pending_keys).await {
-                Ok(results) => results,
-                Err(err) => {
-                    handle.complete_all_err(KeyDemandFailure::Store(err.kind(), err.to_string()));
-                    return;
-                }
-            };
-
-            let mut existing_by_key: HashMap<ViewEntityRef, Option<Versioned<ViewEntityState>>> =
-                HashMap::with_capacity(read_results.len());
-            for (key, value) in read_results {
-                existing_by_key.insert(key, value);
-            }
-
-            let mut writes: Vec<ConditionalWrite<ViewEntityRef, ViewEntityState>> = Vec::new();
-            let mut updates_by_key: HashMap<ViewEntityRef, ViewDemandUpdate> = HashMap::new();
-            let mut no_op_keys: Vec<ViewEntityRef> = Vec::new();
-
-            for key in &pending_keys {
-                let delta = &deltas[key];
-                let existing = existing_by_key.remove(key).flatten();
-
-                let (expected, next_state) = match existing {
-                    Some(versioned) => {
-                        let mut next = versioned.state.clone();
-                        next.apply_demand(
-                            delta.bounds,
-                            delta.metadata.clone(),
-                            &delta.timing,
-                            &self.metadata_limits,
-                        );
-                        if next == versioned.state {
-                            no_op_keys.push(key.clone());
-                            continue;
-                        }
-                        (Some(versioned.revision), next)
-                    }
-                    None => {
-                        let mut md = Metadata::new();
-                        if !delta.metadata.is_empty() {
-                            md.merge(delta.metadata.clone(), &self.metadata_limits);
-                            md.prune_before(delta.bounds.earliest);
-                        }
-                        let fresh = ViewEntityState {
-                            entity: key.clone(),
-                            generation: self.generations.next_generation(),
-                            status: ViewStatus::Pending {
-                                demand: RefreshDemand::new(delta.bounds, md, &delta.timing),
-                                coverage: None,
-                            },
-                        };
-                        (None, fresh)
-                    }
-                };
-
-                let pending = next_state.pending_demand().map(|d| PendingSchedule {
-                    eligible_at: d.effective_eligible_at(),
-                    pending_since: d.bounds.earliest,
-                });
-
-                updates_by_key.insert(
-                    key.clone(),
-                    ViewDemandUpdate {
-                        entity: key.clone(),
-                        pending,
-                    },
-                );
-                writes.push(ConditionalWrite::Put {
-                    expected,
-                    state: next_state,
-                });
-            }
-
-            if !no_op_keys.is_empty() {
-                handle.complete_ok(no_op_keys);
-            }
-
-            if writes.is_empty() {
-                break;
-            }
-
-            let outcome = match self.views.write_many(&writes).await {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    handle.complete_all_err(KeyDemandFailure::Store(err.kind(), err.to_string()));
-                    return;
-                }
-            };
-
-            if !outcome.successes.is_empty() {
-                let confirmed: Vec<ViewDemandUpdate> = outcome
-                    .successes
-                    .iter()
-                    .filter_map(|k| updates_by_key.remove(k))
+        self.execute_wave(
+            &*self.views,
+            deltas,
+            handle,
+            |key, delta, current| self.plan_view_demand_write(key, delta, current),
+            |updates| {
+                let updates: Vec<ViewDemandUpdate> = updates
+                    .into_iter()
+                    .map(|(rev, u)| u.with_revision(rev))
                     .collect();
-                if !confirmed.is_empty() {
-                    self.observer.on_views_updated(&confirmed);
-                }
-                handle.complete_ok(outcome.successes);
-            }
-
-            if !outcome.store_errors.is_empty() {
-                handle.complete_err(
-                    outcome
-                        .store_errors
-                        .into_iter()
-                        .map(|(k, e)| (k, KeyDemandFailure::Store(e.kind(), e.to_string()))),
-                );
-            }
-
-            if outcome.conflicts.is_empty() {
-                break;
-            }
-            if attempt == self.max_cas_retries {
-                handle.complete_err(
-                    outcome
-                        .conflicts
-                        .into_iter()
-                        .map(|k| (k, KeyDemandFailure::CasExhausted)),
-                );
-                return;
-            }
-            pending_keys = outcome.conflicts;
-        }
+                self.observer.on_views_updated(&updates);
+            },
+        )
+        .await;
     }
 
     async fn apply_source_demands_direct(
         &self,
         deltas: HashMap<EntityRef, SourceDemandDelta>,
     ) -> Result<(), DemandWriteError<EntityRef>> {
-        let mut pending_keys: Vec<EntityRef> = deltas.keys().cloned().collect();
-        let mut store_errors: Vec<(EntityRef, StoreError)> = Vec::new();
+        let keys: Vec<EntityRef> = deltas.keys().cloned().collect();
+        let outcome = conditional_batch::attempt_write_with_retries(
+            &*self.sources,
+            keys,
+            self.max_cas_retries,
+            |key, current| self.plan_source_demand_write(key, &deltas[key], current),
+        )
+        .await;
 
-        for attempt in 0..=self.max_cas_retries {
-            if pending_keys.is_empty() {
-                break;
-            }
-
-            let read_results = match self.sources.read_many(&pending_keys).await {
-                Ok(results) => results,
-                Err(err) => {
-                    let msg = err.to_string();
-                    store_errors.push((pending_keys[0].clone(), err));
-                    for key in pending_keys.into_iter().skip(1) {
-                        store_errors.push((key, StoreError::new(msg.clone())));
-                    }
-                    return Err(DemandWriteError {
-                        store_errors,
-                        cas_exhausted: Vec::new(),
-                    });
-                }
-            };
-
-            let mut existing_by_key: HashMap<EntityRef, Option<Versioned<SourceEntityState>>> =
-                HashMap::with_capacity(read_results.len());
-            for (key, value) in read_results {
-                existing_by_key.insert(key, value);
-            }
-
-            let mut writes: Vec<ConditionalWrite<EntityRef, SourceEntityState>> = Vec::new();
-            let mut updates_by_key: HashMap<EntityRef, SourceDemandUpdate> = HashMap::new();
-
-            for key in &pending_keys {
-                let delta = &deltas[key];
-                let existing = existing_by_key.remove(key).flatten();
-
-                let (expected, prev_state, mut next_state) = match existing {
-                    Some(versioned) => {
-                        let next = versioned.state.clone();
-                        (Some(versioned.revision), Some(versioned.state), next)
-                    }
-                    None => {
-                        let fresh = SourceEntityState {
-                            entity: key.clone(),
-                            generation: self.generations.next_generation(),
-                            metadata: Metadata::new(),
-                            impacts: BTreeMap::new(),
-                            settled_at: None,
-                        };
-                        (None, None, fresh)
-                    }
-                };
-
-                let mut any_applied = false;
-                for (rel_id, continuations) in &delta.impacts {
-                    for (continuation, bounds) in continuations {
-                        if next_state.apply_demand(
-                            rel_id.clone(),
-                            continuation.clone(),
-                            *bounds,
-                            Metadata::new(),
-                            &self.metadata_limits,
-                        ) {
-                            any_applied = true;
-                        }
-                    }
-                }
-                if any_applied && !delta.metadata.is_empty() {
-                    next_state
-                        .metadata
-                        .merge(delta.metadata.clone(), &self.metadata_limits);
-                    if let Some(min_earliest) = next_state.pending_since() {
-                        next_state.metadata.prune_before(min_earliest);
-                    }
-                }
-
-                if let Some(prev) = &prev_state
-                    && &next_state == prev
-                {
-                    continue;
-                }
-
-                let mut rel_updates = Vec::new();
-                for rel_id in delta.impacts.keys() {
-                    let prev_impact = prev_state.as_ref().and_then(|s| s.impacts.get(rel_id));
-                    let next_impact = next_state.impacts.get(rel_id);
-                    if prev_impact != next_impact {
-                        rel_updates.push(RelationshipDemandUpdate {
-                            relationship_id: rel_id.clone(),
-                            pending: next_impact.and_then(|impact| {
-                                Some(PendingSchedule {
-                                    eligible_at: impact.eligible_at()?,
-                                    pending_since: impact.pending_since()?,
-                                })
-                            }),
-                        });
-                    }
-                }
-
-                let pending = match (next_state.eligible_at(), next_state.pending_since()) {
-                    (Some(eligible_at), Some(pending_since)) => Some(PendingSchedule {
-                        eligible_at,
-                        pending_since,
-                    }),
-                    _ => None,
-                };
-                updates_by_key.insert(
-                    key.clone(),
-                    SourceDemandUpdate {
-                        entity: key.clone(),
-                        pending,
-                        relationships: rel_updates,
-                    },
-                );
-                writes.push(ConditionalWrite::Put {
-                    expected,
-                    state: next_state,
-                });
-            }
-
-            if writes.is_empty() {
-                break;
-            }
-
-            let outcome = match self.sources.write_many(&writes).await {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    let msg = err.to_string();
-                    let mut iter = writes.into_iter().map(|w| match w {
-                        ConditionalWrite::Put { state, .. } => state.entity,
-                        ConditionalWrite::Delete { entity, .. } => entity,
-                    });
-                    if let Some(first) = iter.next() {
-                        store_errors.push((first, err));
-                        for key in iter {
-                            store_errors.push((key, StoreError::new(msg.clone())));
-                        }
-                    }
-                    return Err(DemandWriteError {
-                        store_errors,
-                        cas_exhausted: Vec::new(),
-                    });
-                }
-            };
-
-            if !outcome.successes.is_empty() {
-                let confirmed: Vec<SourceDemandUpdate> = outcome
-                    .successes
-                    .iter()
-                    .filter_map(|k| updates_by_key.remove(k))
-                    .collect();
-                if !confirmed.is_empty() {
-                    self.observer.on_sources_updated(&confirmed);
-                }
-            }
-
-            store_errors.extend(outcome.store_errors);
-
-            if outcome.conflicts.is_empty() {
-                break;
-            }
-            if attempt == self.max_cas_retries {
-                return Err(DemandWriteError {
-                    store_errors,
-                    cas_exhausted: outcome.conflicts,
-                });
-            }
-            pending_keys = outcome.conflicts;
+        if !outcome.committed.is_empty() {
+            let updates: Vec<SourceDemandUpdate> = outcome
+                .committed
+                .iter()
+                .map(|(rev, u)| u.clone().with_revision(rev.clone()))
+                .collect();
+            self.observer.on_sources_updated(&updates);
         }
-
-        if store_errors.is_empty() {
-            Ok(())
-        } else {
-            Err(DemandWriteError {
-                store_errors,
-                cas_exhausted: Vec::new(),
-            })
-        }
+        outcome.into_demand_write_result()
     }
 
     /// Durably merge view refresh demand deltas into `ViewEntityStore`, retrying CAS conflicts
@@ -776,149 +512,23 @@ impl DemandWriterInner {
             return Ok(());
         }
 
-        let mut pending_keys: Vec<ViewEntityRef> = deltas.keys().cloned().collect();
-        let mut store_errors: Vec<(ViewEntityRef, StoreError)> = Vec::new();
+        let keys: Vec<ViewEntityRef> = deltas.keys().cloned().collect();
+        let outcome = conditional_batch::attempt_write_with_retries(
+            &*self.views,
+            keys,
+            self.max_cas_retries,
+            |key, current| self.plan_view_demand_write(key, &deltas[key], current),
+        )
+        .await;
 
-        for attempt in 0..=self.max_cas_retries {
-            if pending_keys.is_empty() {
-                break;
-            }
-
-            let read_results = match self.views.read_many(&pending_keys).await {
-                Ok(results) => results,
-                Err(err) => {
-                    let msg = err.to_string();
-                    store_errors.push((pending_keys[0].clone(), err));
-                    for key in pending_keys.into_iter().skip(1) {
-                        store_errors.push((key, StoreError::new(msg.clone())));
-                    }
-                    return Err(DemandWriteError {
-                        store_errors,
-                        cas_exhausted: Vec::new(),
-                    });
-                }
-            };
-
-            let mut existing_by_key: HashMap<ViewEntityRef, Option<Versioned<ViewEntityState>>> =
-                HashMap::with_capacity(read_results.len());
-            for (key, value) in read_results {
-                existing_by_key.insert(key, value);
-            }
-
-            let mut writes: Vec<ConditionalWrite<ViewEntityRef, ViewEntityState>> = Vec::new();
-            let mut updates_by_key: HashMap<ViewEntityRef, ViewDemandUpdate> = HashMap::new();
-
-            for key in &pending_keys {
-                let delta = &deltas[key];
-                let existing = existing_by_key.remove(key).flatten();
-
-                let (expected, next_state) = match existing {
-                    Some(versioned) => {
-                        let mut next = versioned.state.clone();
-                        next.apply_demand(
-                            delta.bounds,
-                            delta.metadata.clone(),
-                            &delta.timing,
-                            &self.metadata_limits,
-                        );
-                        if next == versioned.state {
-                            continue;
-                        }
-                        (Some(versioned.revision), next)
-                    }
-                    None => {
-                        let mut md = Metadata::new();
-                        if !delta.metadata.is_empty() {
-                            md.merge(delta.metadata.clone(), &self.metadata_limits);
-                            md.prune_before(delta.bounds.earliest);
-                        }
-                        let fresh = ViewEntityState {
-                            entity: key.clone(),
-                            generation: self.generations.next_generation(),
-                            status: ViewStatus::Pending {
-                                demand: RefreshDemand::new(delta.bounds, md, &delta.timing),
-                                coverage: None,
-                            },
-                        };
-                        (None, fresh)
-                    }
-                };
-
-                let pending = next_state.pending_demand().map(|d| PendingSchedule {
-                    eligible_at: d.effective_eligible_at(),
-                    pending_since: d.bounds.earliest,
-                });
-
-                updates_by_key.insert(
-                    key.clone(),
-                    ViewDemandUpdate {
-                        entity: key.clone(),
-                        pending,
-                    },
-                );
-                writes.push(ConditionalWrite::Put {
-                    expected,
-                    state: next_state,
-                });
-            }
-
-            if writes.is_empty() {
-                break;
-            }
-
-            let outcome = match self.views.write_many(&writes).await {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    let msg = err.to_string();
-                    let mut iter = writes.into_iter().map(|w| match w {
-                        ConditionalWrite::Put { state, .. } => state.entity,
-                        ConditionalWrite::Delete { entity, .. } => entity,
-                    });
-                    if let Some(first) = iter.next() {
-                        store_errors.push((first, err));
-                        for key in iter {
-                            store_errors.push((key, StoreError::new(msg.clone())));
-                        }
-                    }
-                    return Err(DemandWriteError {
-                        store_errors,
-                        cas_exhausted: Vec::new(),
-                    });
-                }
-            };
-
-            if !outcome.successes.is_empty() {
-                let confirmed: Vec<ViewDemandUpdate> = outcome
-                    .successes
-                    .iter()
-                    .filter_map(|k| updates_by_key.remove(k))
-                    .collect();
-                if !confirmed.is_empty() {
-                    self.observer.on_views_updated(&confirmed);
-                }
-            }
-
-            store_errors.extend(outcome.store_errors);
-
-            if outcome.conflicts.is_empty() {
-                break;
-            }
-            if attempt == self.max_cas_retries {
-                return Err(DemandWriteError {
-                    store_errors,
-                    cas_exhausted: outcome.conflicts,
-                });
-            }
-            pending_keys = outcome.conflicts;
+        if !outcome.committed.is_empty() {
+            let updates: Vec<ViewDemandUpdate> = outcome
+                .committed
+                .iter()
+                .map(|(rev, u)| u.clone().with_revision(rev.clone()))
+                .collect();
+            self.observer.on_views_updated(&updates);
         }
-
-        if store_errors.is_empty() {
-            Ok(())
-        } else {
-            Err(DemandWriteError {
-                store_errors,
-                cas_exhausted: Vec::new(),
-            })
-        }
+        outcome.into_demand_write_result()
     }
 }

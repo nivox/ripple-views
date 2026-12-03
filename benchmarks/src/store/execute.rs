@@ -238,7 +238,7 @@ pub(super) async fn execute<E: Fixture>(
             let outcomes = write(store, &requests, bulk).await?;
             let finished = Instant::now();
             for (item, outcome) in observations.iter_mut().zip(outcomes) {
-                if outcome != WriteOutcome::Success {
+                if !outcome.is_success() {
                     return Err(invalid("distinct create unexpectedly conflicted"));
                 }
                 item.attempts = 1;
@@ -284,7 +284,7 @@ pub(super) async fn execute<E: Fixture>(
                     let item = &mut observations[index];
                     item.attempts += 1;
                     match outcome {
-                        WriteOutcome::Success => item.finished = finished,
+                        WriteOutcome::Success(_) => item.finished = finished,
                         WriteOutcome::Conflict => {
                             item.conflicts += 1;
                             item.forced_conflict =
@@ -354,11 +354,18 @@ async fn write<E: Fixture>(
     }
     let mut by_key = BTreeMap::new();
     for (keys, outcome) in [
-        (result.successes, WriteOutcome::Success),
+        (
+            result
+                .successes
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect::<Vec<_>>(),
+            WriteOutcome::Success(ripple_views::store::StoreRevision::new(Vec::new())),
+        ),
         (result.conflicts, WriteOutcome::Conflict),
     ] {
         for key in keys {
-            if by_key.insert(key, outcome).is_some() {
+            if by_key.insert(key, outcome.clone()).is_some() {
                 return Err(invalid("bulk write returned a duplicate key"));
             }
         }

@@ -147,7 +147,7 @@ impl EntityStateStore<EntityRef, SourceEntityState> for Probe {
         if key.entity_id == "hold" {
             self.write_gate.hold().await;
         }
-        Ok(WriteOutcome::Success)
+        Ok(WriteOutcome::Success(StoreRevision::initial()))
     }
 
     async fn scan_settled(
@@ -195,7 +195,9 @@ impl EntityStateStore<EntityRef, SourceEntityState> for Probe {
                     .store_errors
                     .push((key.clone(), StoreError::new("uncertain commit"))),
                 "missing-outcome" => {}
-                _ => result.successes.push(key.clone()),
+                _ => result
+                    .successes
+                    .push((key.clone(), StoreRevision::initial())),
             }
         }
         Ok(result)
@@ -250,10 +252,11 @@ async fn writes_combine_disjoint_requests_defer_overlaps_and_drain_cancelled_cal
     enqueue(shutdown.as_mut()).await;
     assert!(store.write(&insert("closed")).await.is_err());
     probe.write_gate.release.notify_one();
-    assert_eq!(held.await.unwrap(), WriteOutcome::Success);
+    assert!(held.await.unwrap().is_success());
     let first = first_reply.await.unwrap();
     assert!(first.is_success());
-    assert_eq!(first.successes, [key("b"), key("a")]);
+    let first_keys: Vec<_> = first.successes.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(first_keys, [key("b"), key("a")]);
     assert!(repeated_reply.await.unwrap().is_success());
     shutdown.await.unwrap();
 
@@ -290,7 +293,7 @@ async fn oversized_write_many_bypasses_the_pipeline_directly() {
     assert_eq!(outcome.successes.len(), 3);
 
     probe.write_gate.release.notify_one();
-    assert_eq!(held.await.unwrap(), WriteOutcome::Success);
+    assert!(held.await.unwrap().is_success());
     store.shutdown().await.unwrap();
 
     assert_eq!(
@@ -317,13 +320,16 @@ async fn writes_support_multiple_in_flight_batches() {
     probe.write_gate.entered.notified().await;
 
     // Second executor is free, so this write completes while the first is held.
-    assert_eq!(
-        store.write(&insert("concurrent")).await.unwrap(),
-        WriteOutcome::Success
+    assert!(
+        store
+            .write(&insert("concurrent"))
+            .await
+            .unwrap()
+            .is_success()
     );
 
     probe.write_gate.release.notify_one();
-    assert_eq!(held.await.unwrap(), WriteOutcome::Success);
+    assert!(held.await.unwrap().is_success());
     store.shutdown().await.unwrap();
 }
 
@@ -360,10 +366,11 @@ async fn writes_route_grouped_errors_and_preserve_the_outer_error_boundary() {
     enqueue(outer_reply.as_mut()).await;
     enqueue(sibling_reply.as_mut()).await;
     probe.write_gate.release.notify_one();
-    assert_eq!(held.await.unwrap(), WriteOutcome::Success);
+    assert!(held.await.unwrap().is_success());
 
     let good = good_reply.await.unwrap();
-    assert_eq!(good.successes, [key("good")]);
+    let good_keys: Vec<_> = good.successes.into_iter().map(|(k, _)| k).collect();
+    assert_eq!(good_keys, [key("good")]);
     assert_eq!(good.conflicts, [key("conflict")]);
     let bad = bad_reply.await.unwrap();
     assert_eq!(bad.store_errors.len(), 1);
@@ -419,10 +426,7 @@ async fn reads_route_unordered_duplicates_and_split_failed_caller_groups() {
     enqueue(rejected.as_mut()).await;
     enqueue(sibling.as_mut()).await;
 
-    assert_eq!(
-        store.write(&insert("direct")).await.unwrap(),
-        WriteOutcome::Success
-    );
+    assert!(store.write(&insert("direct")).await.unwrap().is_success());
     probe.read_gate.release.notify_one();
     assert!(held.await.unwrap().is_none());
     let results = many.await.unwrap();
@@ -708,7 +712,7 @@ async fn batched_view_store_preserves_sqlite_cas_across_both_lanes() {
         expected: None,
         state: state.clone(),
     };
-    assert_eq!(views.write(&put).await.unwrap(), WriteOutcome::Success);
+    assert!(views.write(&put).await.unwrap().is_success());
     assert_eq!(views.write(&put).await.unwrap(), WriteOutcome::Conflict);
     let current = views
         .read_many(std::slice::from_ref(&state.entity))

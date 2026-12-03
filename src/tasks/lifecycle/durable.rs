@@ -181,7 +181,7 @@ impl DurableLifecycleTaskCoordinator {
                         state: next.clone(),
                     };
                     match self.store.write(&req).await? {
-                        WriteOutcome::Success => {
+                        WriteOutcome::Success(_) => {
                             self.sync_mirror_put(key, next, false);
                             self.notify.notify_waiters();
                             return Ok(result);
@@ -198,7 +198,7 @@ impl DurableLifecycleTaskCoordinator {
                         expected: expected_rev,
                     };
                     match self.store.write(&req).await? {
-                        WriteOutcome::Success => {
+                        WriteOutcome::Success(_) => {
                             self.sync_mirror_delete(key);
                             self.notify.notify_waiters();
                             return Ok(result);

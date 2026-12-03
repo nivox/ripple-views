@@ -104,14 +104,14 @@ fn route<K: Ord>(
         });
     }
 
-    for key in result.successes {
+    for (key, revision) in result.successes {
         let (caller, visited) = seen.get_mut(&key)?;
         if std::mem::replace(visited, true) {
             return None;
         }
         match &mut outcomes[*caller] {
-            CallerOutcome::Point(slot) => *slot = Some(Ok(WriteOutcome::Success)),
-            CallerOutcome::Bulk(bulk) => bulk.successes.push(key),
+            CallerOutcome::Point(slot) => *slot = Some(Ok(WriteOutcome::Success(revision))),
+            CallerOutcome::Bulk(bulk) => bulk.successes.push((key, revision)),
         }
     }
     for key in result.conflicts {
