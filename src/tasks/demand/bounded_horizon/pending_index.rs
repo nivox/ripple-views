@@ -241,6 +241,19 @@ where
         &mut self,
         now: Timestamp,
         max_batch_size: usize,
+        group_allowed: impl FnMut(&G) -> bool,
+        tags_allowed: impl FnMut(Option<&[Arc<str>]>) -> bool,
+    ) -> Option<(G, Vec<K>)> {
+        let (group, chosen_keys) =
+            self.select_compatible_batch(now, max_batch_size, group_allowed, tags_allowed)?;
+        self.transition_to_in_flight(&chosen_keys);
+        Some((group, chosen_keys))
+    }
+
+    fn select_compatible_batch(
+        &self,
+        now: Timestamp,
+        max_batch_size: usize,
         mut group_allowed: impl FnMut(&G) -> bool,
         mut tags_allowed: impl FnMut(Option<&[Arc<str>]>) -> bool,
     ) -> Option<(G, Vec<K>)> {
@@ -248,9 +261,7 @@ where
             return None;
         }
 
-        let mut chosen_group: Option<G> = None;
         let mut chosen_keys: Vec<K> = Vec::new();
-
         for (head_sk, group) in &self.group_heads {
             if head_sk.eligible_at > now {
                 break;
@@ -277,13 +288,14 @@ where
                 }
             }
             if !chosen_keys.is_empty() {
-                chosen_group = Some(group.clone());
-                break;
+                return Some((group.clone(), chosen_keys));
             }
         }
+        None
+    }
 
-        let group = chosen_group?;
-        for key in &chosen_keys {
+    fn transition_to_in_flight(&mut self, keys: &[K]) {
+        for key in keys {
             let entry = self
                 .remove_ready(key)
                 .expect("chosen key must be present in Ready");
@@ -298,7 +310,6 @@ where
                 },
             );
         }
-        Some((group, chosen_keys))
     }
 
     /// Earliest `eligible_at` among `Ready` groups satisfying `group_allowed`.

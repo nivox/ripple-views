@@ -6,9 +6,11 @@ use super::{
     lease::{RefreshWorkItem, ResolutionCapabilities, ResolutionWorkItem},
 };
 use crate::{
-    config::{CompiledCatalogHandle, ProjectStore},
+    config::{CompiledCatalog, CompiledCatalogHandle, ProjectStore, ResolvedProject},
     entities::PendingSchedule,
-    model::{EntityRef, ImpactContinuation, SourceClock, ViewEntityRef},
+    model::{
+        EntityRef, ImpactContinuation, SourceClock, SourceEntityState, Timestamp, ViewEntityRef,
+    },
     store::{SourceEntityStore, ViewEntityStore},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -107,123 +109,27 @@ impl WorkHydrator {
                 rejected.push(RejectedResolutionItem::NotPending { entity: key });
                 continue;
             };
-            let state = versioned.state;
-            let known_rels: Vec<Arc<str>> = state
-                .impacts
-                .iter()
-                .filter(|(_, imp)| imp.has_pending())
-                .map(|(rel_id, _)| rel_id.clone())
-                .collect();
-
-            if known_rels.is_empty() {
-                rejected.push(RejectedResolutionItem::NotPending { entity: key });
-                continue;
-            }
-
-            let mut eligible_matches: Vec<(
-                PendingSchedule,
-                Arc<str>,
-                BTreeMap<ImpactContinuation, _>,
-                u32,
-            )> = Vec::new();
-            let mut other_min_sk: Option<PendingSchedule> = None;
-
-            for (rel_id, impact) in &state.impacts {
-                if !impact.has_pending() {
-                    continue;
-                }
-                let Some(elig) = impact.eligible_at() else {
-                    continue;
-                };
-                let Some(ps) = impact.pending_since() else {
-                    continue;
-                };
-                let sk = PendingSchedule {
-                    eligible_at: elig,
-                    pending_since: ps,
-                };
-
-                let matches_cap = caps
-                    .relationship_ids
-                    .as_ref()
-                    .is_none_or(|allowed| allowed.contains(rel_id));
-
-                if matches_cap && elig <= now {
-                    let active_conts: BTreeMap<_, _> = impact
-                        .pending
-                        .iter()
-                        .filter(|(c, _)| {
-                            resolved_project
-                                .as_ref()
-                                .is_some_and(|rp| rp.is_view_active(&c.view_id))
-                                && catalog
-                                    .expand(&c.view_id, &c.view_dependency_id, rel_id)
-                                    .is_some()
-                        })
-                        .map(|(c, b)| (c.clone(), *b))
-                        .collect();
-                    if !active_conts.is_empty() {
-                        let failures = impact
-                            .failure
-                            .as_ref()
-                            .map_or(0, |f| f.consecutive_failures);
-                        eligible_matches.push((sk, rel_id.clone(), active_conts, failures));
-                        continue;
-                    }
-                }
-
-                other_min_sk = Some(min_schedule(other_min_sk, sk));
-            }
-
-            if let Some((sk, rel_id, continuations, consecutive_failures)) = eligible_matches
-                .into_iter()
-                .min_by(|a, b| cmp_schedule(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)))
-            {
-                let mut next_other_schedule = other_min_sk;
-                for (other_rel, impact) in &state.impacts {
-                    if other_rel != &rel_id
-                        && impact.has_pending()
-                        && let (Some(e), Some(p)) = (impact.eligible_at(), impact.pending_since())
+            match evaluate_source_entity(
+                key,
+                versioned.state,
+                &catalog,
+                resolved_project.as_ref(),
+                caps,
+                now,
+            ) {
+                SourceEntityEval::Eligible {
+                    relationship_id,
+                    item,
+                } => {
+                    if earliest_rel
+                        .as_ref()
+                        .is_none_or(|(best_sk, _)| cmp_schedule(&item.schedule, best_sk).is_lt())
                     {
-                        next_other_schedule = Some(min_schedule(
-                            next_other_schedule,
-                            PendingSchedule {
-                                eligible_at: e,
-                                pending_since: p,
-                            },
-                        ));
+                        earliest_rel = Some((item.schedule, relationship_id.clone()));
                     }
+                    by_rel.entry(relationship_id).or_default().push(item);
                 }
-                let work_item = ResolutionWorkItem {
-                    entity: key,
-                    captured_generation: state.generation,
-                    continuations,
-                    metadata: state.metadata,
-                    consecutive_failures,
-                };
-                if earliest_rel
-                    .as_ref()
-                    .is_none_or(|(best_sk, _)| cmp_schedule(&sk, best_sk).is_lt())
-                {
-                    earliest_rel = Some((sk, rel_id.clone()));
-                }
-                by_rel
-                    .entry(rel_id)
-                    .or_default()
-                    .push(HydratedResolutionItem {
-                        work_item,
-                        schedule: sk,
-                        next_other_schedule,
-                        known_relationships: known_rels,
-                    });
-            } else if let Some(schedule) = other_min_sk {
-                rejected.push(RejectedResolutionItem::Deferred {
-                    entity: key,
-                    schedule,
-                    known_relationships: known_rels,
-                });
-            } else {
-                rejected.push(RejectedResolutionItem::NotPending { entity: key });
+                SourceEntityEval::Rejected(rej) => rejected.push(rej),
             }
         }
 
@@ -327,6 +233,138 @@ impl WorkHydrator {
             rejected,
         })
     }
+}
+
+enum SourceEntityEval {
+    Eligible {
+        relationship_id: Arc<str>,
+        item: HydratedResolutionItem,
+    },
+    Rejected(RejectedResolutionItem),
+}
+
+fn evaluate_source_entity(
+    key: EntityRef,
+    state: SourceEntityState,
+    catalog: &CompiledCatalog,
+    resolved_project: Option<&ResolvedProject<'_>>,
+    caps: &ResolutionCapabilities,
+    now: Timestamp,
+) -> SourceEntityEval {
+    let known_rels: Vec<Arc<str>> = state
+        .impacts
+        .iter()
+        .filter(|(_, imp)| imp.has_pending())
+        .map(|(rel_id, _)| rel_id.clone())
+        .collect();
+
+    if known_rels.is_empty() {
+        return SourceEntityEval::Rejected(RejectedResolutionItem::NotPending { entity: key });
+    }
+
+    let mut eligible_matches: Vec<(
+        PendingSchedule,
+        Arc<str>,
+        BTreeMap<ImpactContinuation, _>,
+        u32,
+    )> = Vec::new();
+    let mut other_min_sk: Option<PendingSchedule> = None;
+
+    for (rel_id, impact) in &state.impacts {
+        if !impact.has_pending() {
+            continue;
+        }
+        let (Some(elig), Some(ps)) = (impact.eligible_at(), impact.pending_since()) else {
+            continue;
+        };
+        let sk = PendingSchedule {
+            eligible_at: elig,
+            pending_since: ps,
+        };
+
+        let matches_cap = caps
+            .relationship_ids
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(rel_id));
+
+        if matches_cap && elig <= now {
+            let active_conts: BTreeMap<_, _> = impact
+                .pending
+                .iter()
+                .filter(|(c, _)| {
+                    resolved_project.is_some_and(|rp| rp.is_view_active(&c.view_id))
+                        && catalog
+                            .expand(&c.view_id, &c.view_dependency_id, rel_id)
+                            .is_some()
+                })
+                .map(|(c, b)| (c.clone(), *b))
+                .collect();
+            if !active_conts.is_empty() {
+                let failures = impact
+                    .failure
+                    .as_ref()
+                    .map_or(0, |f| f.consecutive_failures);
+                eligible_matches.push((sk, rel_id.clone(), active_conts, failures));
+                continue;
+            }
+        }
+
+        other_min_sk = Some(min_schedule(other_min_sk, sk));
+    }
+
+    if let Some((sk, rel_id, continuations, consecutive_failures)) = eligible_matches
+        .into_iter()
+        .min_by(|a, b| cmp_schedule(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)))
+    {
+        let next_other_schedule = min_other_relationship_schedule(&state, &rel_id, other_min_sk);
+        let work_item = ResolutionWorkItem {
+            entity: key,
+            captured_generation: state.generation,
+            continuations,
+            metadata: state.metadata,
+            consecutive_failures,
+        };
+        return SourceEntityEval::Eligible {
+            relationship_id: rel_id,
+            item: HydratedResolutionItem {
+                work_item,
+                schedule: sk,
+                next_other_schedule,
+                known_relationships: known_rels,
+            },
+        };
+    }
+
+    match other_min_sk {
+        Some(schedule) => SourceEntityEval::Rejected(RejectedResolutionItem::Deferred {
+            entity: key,
+            schedule,
+            known_relationships: known_rels,
+        }),
+        None => SourceEntityEval::Rejected(RejectedResolutionItem::NotPending { entity: key }),
+    }
+}
+
+fn min_other_relationship_schedule(
+    state: &SourceEntityState,
+    excluded_rel: &str,
+    mut min_sk: Option<PendingSchedule>,
+) -> Option<PendingSchedule> {
+    for (other_rel, impact) in &state.impacts {
+        if other_rel.as_ref() != excluded_rel
+            && impact.has_pending()
+            && let (Some(e), Some(p)) = (impact.eligible_at(), impact.pending_since())
+        {
+            min_sk = Some(min_schedule(
+                min_sk,
+                PendingSchedule {
+                    eligible_at: e,
+                    pending_since: p,
+                },
+            ));
+        }
+    }
+    min_sk
 }
 
 fn cmp_schedule(a: &PendingSchedule, b: &PendingSchedule) -> std::cmp::Ordering {
