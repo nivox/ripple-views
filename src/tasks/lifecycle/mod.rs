@@ -4,6 +4,7 @@
 pub mod durable;
 pub mod in_memory;
 pub mod lease;
+mod state;
 
 use crate::{model::WallTime, store::StoreError};
 use async_trait::async_trait;

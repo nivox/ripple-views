@@ -3,10 +3,16 @@
 use super::{
     HeartbeatOutcome, LifecycleCapabilities, LifecycleClaim, LifecycleCoordinatorStats,
     LifecycleError, LifecycleLeaseToken, LifecycleTask, LifecycleTaskCoordinator, LifecycleTaskKey,
-    LifecycleTaskRecord, LifecycleTaskState, SubmitPolicy,
+    LifecycleTaskRecord, SubmitPolicy,
+    state::{
+        AbandonOutcome, LifecycleTransition, apply_abandon, apply_cancel, apply_claim,
+        apply_complete, apply_fail, apply_heartbeat, apply_reattach, apply_submit,
+        count_record_states, duration_to_ms, group_from_key, is_terminal,
+        select_next_pending_candidate, token_matches, wait_for_wakeup,
+    },
 };
 use crate::{
-    model::{MAX_FAILURE_ERROR_LEN, WallClock, WallTime},
+    model::{WallClock, WallTime},
     tasks::{
         circuit_breaker::{CircuitBreakerConfig, GroupCircuitBreaker},
         retry::RetryPolicy,
@@ -75,59 +81,29 @@ impl InMemoryLifecycleTaskCoordinator {
             notify: Arc::new(Notify::new()),
         }
     }
-}
 
-fn duration_to_ms(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn task_matches_caps(task: &LifecycleTask, caps: &LifecycleCapabilities) -> bool {
-    if task.is_initialize() && !caps.allow_initialize {
-        return false;
-    }
-    if task.is_backfill() && !caps.allow_backfill {
-        return false;
-    }
-    if task.is_reclaim() && !caps.allow_reclaim {
-        return false;
-    }
-    if let Some(projects) = &caps.project_ids
-        && !projects.contains(task.project_id())
+    fn with_leased_record<F, R>(
+        &self,
+        token: &LifecycleLeaseToken,
+        f: F,
+    ) -> Result<R, LifecycleError>
+    where
+        F: FnOnce(&mut LifecycleState, &mut LifecycleTaskRecord, WallTime) -> R,
     {
-        return false;
-    }
-    if let Some(views) = &caps.view_ids
-        && !views.contains(task.view_id())
-    {
-        return false;
-    }
-    true
-}
-
-fn group_from_key(key: &LifecycleTaskKey) -> (Arc<str>, Arc<str>) {
-    (key.project_id.clone(), key.view_id.clone())
-}
-
-fn token_matches(record: &LifecycleTaskRecord, token: &LifecycleLeaseToken) -> bool {
-    matches!(
-        &record.state,
-        LifecycleTaskState::Running { worker_id, lease_id, .. }
-            if record.run_id == token.run_id
-                && record.attempt == token.attempt
-                && worker_id == &token.worker_id
-                && lease_id == &token.lease_id
-    )
-}
-
-fn truncate_error(mut msg: String) -> String {
-    if msg.len() > MAX_FAILURE_ERROR_LEN {
-        let mut end = MAX_FAILURE_ERROR_LEN;
-        while !msg.is_char_boundary(end) {
-            end -= 1;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rec = guard
+            .records
+            .remove(&token.key)
+            .ok_or(LifecycleError::LeaseLost)?;
+        if !token_matches(&rec, token) {
+            guard.records.insert(token.key.clone(), rec);
+            return Err(LifecycleError::LeaseLost);
         }
-        msg.truncate(end);
+        let now = self.clock.now();
+        let result = f(&mut guard, &mut rec, now);
+        guard.records.insert(token.key.clone(), rec);
+        Ok(result)
     }
-    msg
 }
 
 #[async_trait]
@@ -143,81 +119,13 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         }
         let key = task.key();
         let now = self.clock.now();
-        let run_id = match guard.records.get_mut(&key) {
-            None => {
-                guard.records.insert(
-                    key,
-                    LifecycleTaskRecord {
-                        task,
-                        state: LifecycleTaskState::Pending { eligible_at: now },
-                        run_id: 1,
-                        attempt: 0,
-                        created_at: now,
-                        updated_at: now,
-                        consecutive_failures: 0,
-                        last_error: None,
-                        checkpoint: None,
-                    },
-                );
-                1
+        let prev = guard.records.get(&key).cloned();
+        let run_id = match apply_submit(prev, &task, policy, now) {
+            LifecycleTransition::Noop(run_id) => return Ok(run_id),
+            LifecycleTransition::Write { next, result } => {
+                guard.records.insert(key, next);
+                result
             }
-            Some(rec) => match &mut rec.state {
-                LifecycleTaskState::Pending { eligible_at } => match policy {
-                    SubmitPolicy::Idempotent => return Ok(rec.run_id),
-                    SubmitPolicy::Supersede | SubmitPolicy::Repeat => {
-                        rec.task = task;
-                        *eligible_at = now;
-                        rec.updated_at = now;
-                        rec.consecutive_failures = 0;
-                        rec.last_error = None;
-                        rec.checkpoint = None;
-                        rec.run_id
-                    }
-                },
-                LifecycleTaskState::Running {
-                    cancel_requested,
-                    rerun_requested,
-                    ..
-                } => match policy {
-                    SubmitPolicy::Idempotent => return Ok(rec.run_id),
-                    SubmitPolicy::Supersede => {
-                        *cancel_requested = true;
-                        *rerun_requested = true;
-                        rec.task = task;
-                        rec.updated_at = now;
-                        rec.run_id
-                    }
-                    SubmitPolicy::Repeat => {
-                        *rerun_requested = true;
-                        rec.task = task;
-                        rec.updated_at = now;
-                        rec.run_id
-                    }
-                },
-                LifecycleTaskState::Completed { .. } => match policy {
-                    SubmitPolicy::Idempotent => return Ok(rec.run_id),
-                    SubmitPolicy::Supersede | SubmitPolicy::Repeat => {
-                        rec.run_id += 1;
-                        rec.task = task;
-                        rec.state = LifecycleTaskState::Pending { eligible_at: now };
-                        rec.updated_at = now;
-                        rec.consecutive_failures = 0;
-                        rec.last_error = None;
-                        rec.checkpoint = None;
-                        rec.run_id
-                    }
-                },
-                LifecycleTaskState::Cancelled { .. } => {
-                    rec.run_id += 1;
-                    rec.task = task;
-                    rec.state = LifecycleTaskState::Pending { eligible_at: now };
-                    rec.updated_at = now;
-                    rec.consecutive_failures = 0;
-                    rec.last_error = None;
-                    rec.checkpoint = None;
-                    rec.run_id
-                }
-            },
         };
         drop(guard);
         self.notify.notify_waiters();
@@ -227,28 +135,16 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
     async fn cancel(&self, key: &LifecycleTaskKey) -> Result<(), LifecycleError> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.clock.now();
-        let mut cancelled_pending = false;
-        if let Some(rec) = guard.records.get_mut(key) {
-            match &mut rec.state {
-                LifecycleTaskState::Pending { .. } => {
-                    rec.state = LifecycleTaskState::Cancelled { cancelled_at: now };
-                    rec.updated_at = now;
-                    cancelled_pending = true;
-                }
-                LifecycleTaskState::Running {
-                    cancel_requested,
-                    rerun_requested,
-                    ..
-                } => {
-                    *cancel_requested = true;
-                    *rerun_requested = false;
-                    rec.updated_at = now;
-                }
-                LifecycleTaskState::Completed { .. } | LifecycleTaskState::Cancelled { .. } => {}
+        let prev = guard.records.get(key).cloned();
+        if let LifecycleTransition::Write {
+            next,
+            result: cancelled_pending,
+        } = apply_cancel(prev, now)
+        {
+            guard.records.insert(key.clone(), next);
+            if cancelled_pending {
+                guard.cancelled_tasks += 1;
             }
-        }
-        if cancelled_pending {
-            guard.cancelled_tasks += 1;
         }
         drop(guard);
         self.notify.notify_waiters();
@@ -269,93 +165,31 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
                     return Err(LifecycleError::Shutdown);
                 }
                 let now_wall = self.clock.now();
-                let now_inst = Instant::now();
+                let selection = select_next_pending_candidate(
+                    guard.records.iter(),
+                    &caps,
+                    &guard.breakers,
+                    now_wall,
+                    Instant::now(),
+                );
 
-                let mut best: Option<(WallTime, WallTime, LifecycleTaskKey)> = None;
-                let mut earliest_future: Option<WallTime> = None;
-
-                for (key, rec) in &guard.records {
-                    let LifecycleTaskState::Pending { eligible_at } = rec.state else {
-                        continue;
-                    };
-                    if !task_matches_caps(&rec.task, &caps) {
-                        continue;
-                    }
-                    let group = group_from_key(key);
-                    if guard.breakers.is_open(&group, now_inst) {
-                        continue;
-                    }
-                    if eligible_at <= now_wall {
-                        let rank = (eligible_at, rec.created_at);
-                        let is_better = match &best {
-                            None => true,
-                            Some((b_elig, b_created, b_key)) => {
-                                (rank, key) < ((*b_elig, *b_created), b_key)
-                            }
-                        };
-                        if is_better {
-                            best = Some((eligible_at, rec.created_at, key.clone()));
-                        }
-                    } else {
-                        earliest_future = Some(
-                            earliest_future
-                                .map_or(eligible_at, |prev| WallTime(prev.0.min(eligible_at.0))),
-                        );
-                    }
-                }
-
-                if let Some((_, _, key)) = best {
-                    let rec = guard.records.get_mut(&key).expect("best key exists");
-                    rec.attempt += 1;
+                if let Some(key) = selection.best_key {
+                    let prev = guard.records.remove(&key);
                     let lease_id = Uuid::new_v4().to_string();
-                    let lease_expires_at = WallTime(now_wall.0.saturating_add(lease_ttl_ms));
-                    rec.state = LifecycleTaskState::Running {
-                        worker_id: worker_id.clone(),
-                        lease_id: lease_id.clone(),
-                        assigned_at: now_wall,
-                        last_heartbeat_at: now_wall,
-                        lease_expires_at,
-                        cancel_requested: false,
-                        rerun_requested: false,
-                    };
-                    rec.updated_at = now_wall;
-                    return Ok(LifecycleClaim {
-                        token: LifecycleLeaseToken {
-                            key,
-                            worker_id,
-                            run_id: rec.run_id,
-                            attempt: rec.attempt,
-                            lease_id,
-                        },
-                        task: rec.task.clone(),
-                        lease_expires_at,
-                        consecutive_failures: rec.consecutive_failures,
-                        checkpoint: rec.checkpoint.clone(),
-                    });
+                    if let LifecycleTransition::Write {
+                        next,
+                        result: Some(claim),
+                    } = apply_claim(prev, &key, &worker_id, &lease_id, lease_ttl_ms, now_wall)
+                    {
+                        guard.records.insert(key, next);
+                        return Ok(claim);
+                    }
                 }
 
-                let mut deadline: Option<Instant> = None;
-                if let Some(ts) = earliest_future {
-                    let wait_ms = ts.0.saturating_sub(now_wall.0);
-                    deadline = Some(now_inst + Duration::from_millis(wait_ms));
-                }
-                if let Some(rec) = guard.breakers.next_recovery(now_inst) {
-                    deadline = Some(deadline.map_or(rec, |prev| prev.min(rec)));
-                }
-                deadline
+                selection.wake_deadline
             };
 
-            match wake_deadline {
-                Some(deadline) => {
-                    tokio::select! {
-                        _ = notified => {}
-                        _ = tokio::time::sleep_until(deadline) => {}
-                    }
-                }
-                None => {
-                    notified.await;
-                }
-            }
+            wait_for_wakeup(notified, wake_deadline).await;
         }
     }
 
@@ -364,32 +198,8 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         token: &LifecycleLeaseToken,
     ) -> Result<LifecycleClaim, LifecycleError> {
         let lease_ttl_ms = duration_to_ms(self.config.lease_ttl);
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let rec = guard
-            .records
-            .get_mut(&token.key)
-            .ok_or(LifecycleError::LeaseLost)?;
-        if !token_matches(rec, token) {
-            return Err(LifecycleError::LeaseLost);
-        }
-        let now = self.clock.now();
-        let lease_expires_at = WallTime(now.0.saturating_add(lease_ttl_ms));
-        if let LifecycleTaskState::Running {
-            last_heartbeat_at,
-            lease_expires_at: exp,
-            ..
-        } = &mut rec.state
-        {
-            *last_heartbeat_at = now;
-            *exp = lease_expires_at;
-        }
-        rec.updated_at = now;
-        Ok(LifecycleClaim {
-            token: token.clone(),
-            task: rec.task.clone(),
-            lease_expires_at,
-            consecutive_failures: rec.consecutive_failures,
-            checkpoint: rec.checkpoint.clone(),
+        self.with_leased_record(token, |_guard, rec, now| {
+            apply_reattach(rec, token, lease_ttl_ms, now)
         })
     }
 
@@ -399,37 +209,8 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         checkpoint: Option<serde_json::Value>,
     ) -> Result<HeartbeatOutcome, LifecycleError> {
         let lease_ttl_ms = duration_to_ms(self.config.lease_ttl);
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let rec = guard
-            .records
-            .get_mut(&token.key)
-            .ok_or(LifecycleError::LeaseLost)?;
-        if !token_matches(rec, token) {
-            return Err(LifecycleError::LeaseLost);
-        }
-        let now = self.clock.now();
-        let lease_expires_at = WallTime(now.0.saturating_add(lease_ttl_ms));
-        let cancel_requested = if let LifecycleTaskState::Running {
-            last_heartbeat_at,
-            lease_expires_at: exp,
-            cancel_requested,
-            ..
-        } = &mut rec.state
-        {
-            *last_heartbeat_at = now;
-            *exp = lease_expires_at;
-            *cancel_requested
-        } else {
-            false
-        };
-        if let Some(cp) = checkpoint {
-            rec.checkpoint = Some(cp);
-        }
-        rec.updated_at = now;
-        Ok(if cancel_requested {
-            HeartbeatOutcome::CancelRequested { lease_expires_at }
-        } else {
-            HeartbeatOutcome::Renewed { lease_expires_at }
+        self.with_leased_record(token, |_guard, rec, now| {
+            apply_heartbeat(rec, checkpoint.as_ref(), lease_ttl_ms, now)
         })
     }
 
@@ -438,39 +219,12 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         token: &LifecycleLeaseToken,
         output: Option<serde_json::Value>,
     ) -> Result<(), LifecycleError> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let rec = guard
-            .records
-            .get_mut(&token.key)
-            .ok_or(LifecycleError::LeaseLost)?;
-        if !token_matches(rec, token) {
-            return Err(LifecycleError::LeaseLost);
-        }
-        let now = self.clock.now();
-        let rerun_requested = matches!(
-            rec.state,
-            LifecycleTaskState::Running {
-                rerun_requested: true,
-                ..
+        self.with_leased_record(token, |guard, rec, now| {
+            if apply_complete(rec, output.as_ref(), now) {
+                guard.completed_tasks += 1;
             }
-        );
-        if rerun_requested {
-            rec.run_id += 1;
-            rec.state = LifecycleTaskState::Pending { eligible_at: now };
-            rec.updated_at = now;
-            rec.consecutive_failures = 0;
-            rec.last_error = None;
-            rec.checkpoint = None;
-        } else {
-            rec.state = LifecycleTaskState::Completed {
-                completed_at: now,
-                output,
-            };
-            rec.updated_at = now;
-            guard.completed_tasks += 1;
-        }
-        guard.breakers.record_success(&group_from_key(&token.key));
-        drop(guard);
+            guard.breakers.record_success(&group_from_key(&token.key));
+        })?;
         self.notify.notify_waiters();
         Ok(())
     }
@@ -481,87 +235,29 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         last_error: Option<String>,
         checkpoint: Option<serde_json::Value>,
     ) -> Result<(), LifecycleError> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let rec = guard
-            .records
-            .get_mut(&token.key)
-            .ok_or(LifecycleError::LeaseLost)?;
-        if !token_matches(rec, token) {
-            return Err(LifecycleError::LeaseLost);
-        }
-        let now = self.clock.now();
-        let rerun_requested = matches!(
-            rec.state,
-            LifecycleTaskState::Running {
-                rerun_requested: true,
-                ..
-            }
-        );
-        if rerun_requested {
-            rec.run_id += 1;
-            rec.state = LifecycleTaskState::Pending { eligible_at: now };
-            rec.updated_at = now;
-            rec.consecutive_failures = 0;
-            rec.last_error = None;
-            rec.checkpoint = None;
-        } else {
-            let next_failures = rec.consecutive_failures.saturating_add(1);
-            let backoff_ms =
-                duration_to_ms(self.config.retry_policy.compute_backoff(next_failures));
-            let eligible_at = WallTime(now.0.saturating_add(backoff_ms.max(1)));
-            rec.state = LifecycleTaskState::Pending { eligible_at };
-            rec.updated_at = now;
-            rec.consecutive_failures = next_failures;
-            rec.last_error = last_error.map(truncate_error);
-            if let Some(cp) = checkpoint {
-                rec.checkpoint = Some(cp);
-            }
-        }
-        guard
-            .breakers
-            .record_failure(group_from_key(&token.key), Instant::now());
-        guard.failed_tasks += 1;
-        drop(guard);
+        let retry_policy = self.config.retry_policy;
+        self.with_leased_record(token, |guard, rec, now| {
+            apply_fail(
+                rec,
+                retry_policy,
+                last_error.as_deref(),
+                checkpoint.as_ref(),
+                now,
+            );
+            guard
+                .breakers
+                .record_failure(group_from_key(&token.key), Instant::now());
+            guard.failed_tasks += 1;
+        })?;
         self.notify.notify_waiters();
         Ok(())
     }
 
     async fn abandon(&self, token: &LifecycleLeaseToken) -> Result<(), LifecycleError> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let rec = guard
-            .records
-            .get_mut(&token.key)
-            .ok_or(LifecycleError::LeaseLost)?;
-        if !token_matches(rec, token) {
-            return Err(LifecycleError::LeaseLost);
-        }
-        let now = self.clock.now();
-        let (cancel_requested, rerun_requested) = match rec.state {
-            LifecycleTaskState::Running {
-                cancel_requested,
-                rerun_requested,
-                ..
-            } => (cancel_requested, rerun_requested),
-            _ => (false, false),
-        };
-        if rerun_requested {
-            rec.run_id += 1;
-            rec.state = LifecycleTaskState::Pending { eligible_at: now };
-            rec.updated_at = now;
-            rec.consecutive_failures = 0;
-            rec.last_error = None;
-            rec.checkpoint = None;
-            guard.abandoned_tasks += 1;
-        } else if cancel_requested {
-            rec.state = LifecycleTaskState::Cancelled { cancelled_at: now };
-            rec.updated_at = now;
-            guard.cancelled_tasks += 1;
-        } else {
-            rec.state = LifecycleTaskState::Pending { eligible_at: now };
-            rec.updated_at = now;
-            guard.abandoned_tasks += 1;
-        }
-        drop(guard);
+        self.with_leased_record(token, |guard, rec, now| match apply_abandon(rec, now) {
+            AbandonOutcome::Cancelled => guard.cancelled_tasks += 1,
+            AbandonOutcome::Abandoned => guard.abandoned_tasks += 1,
+        })?;
         self.notify.notify_waiters();
         Ok(())
     }
@@ -579,12 +275,7 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         Ok(guard
             .records
             .values()
-            .filter(|r| {
-                matches!(
-                    r.state,
-                    LifecycleTaskState::Completed { .. } | LifecycleTaskState::Cancelled { .. }
-                )
-            })
+            .filter(|r| is_terminal(&r.state))
             .cloned()
             .collect())
     }
@@ -595,13 +286,10 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         run_id: u64,
     ) -> Result<bool, LifecycleError> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let should_remove = guard.records.get(key).is_some_and(|r| {
-            r.run_id == run_id
-                && matches!(
-                    r.state,
-                    LifecycleTaskState::Completed { .. } | LifecycleTaskState::Cancelled { .. }
-                )
-        });
+        let should_remove = guard
+            .records
+            .get(key)
+            .is_some_and(|r| r.run_id == run_id && is_terminal(&r.state));
         if should_remove {
             guard.records.remove(key);
             Ok(true)
@@ -616,22 +304,11 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
 
     async fn stats(&self) -> Result<LifecycleCoordinatorStats, LifecycleError> {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut pending_tasks = 0;
-        let mut in_flight_tasks = 0;
-        let mut unacked_terminal_tasks = 0;
-        for rec in guard.records.values() {
-            match rec.state {
-                LifecycleTaskState::Pending { .. } => pending_tasks += 1,
-                LifecycleTaskState::Running { .. } => in_flight_tasks += 1,
-                LifecycleTaskState::Completed { .. } | LifecycleTaskState::Cancelled { .. } => {
-                    unacked_terminal_tasks += 1
-                }
-            }
-        }
+        let counts = count_record_states(guard.records.values());
         Ok(LifecycleCoordinatorStats {
-            pending_tasks,
-            in_flight_tasks,
-            unacked_terminal_tasks,
+            pending_tasks: counts.pending,
+            in_flight_tasks: counts.in_flight,
+            unacked_terminal_tasks: counts.unacked_terminal,
             completed_tasks: guard.completed_tasks,
             cancelled_tasks: guard.cancelled_tasks,
             failed_tasks: guard.failed_tasks,

@@ -5,10 +5,16 @@ use super::{
     HeartbeatOutcome, LifecycleCapabilities, LifecycleClaim, LifecycleCoordinatorStats,
     LifecycleError, LifecycleLeaseToken, LifecycleTask, LifecycleTaskCoordinator, LifecycleTaskKey,
     LifecycleTaskRecord, LifecycleTaskState, SubmitPolicy,
+    state::{
+        AbandonOutcome, LifecycleTransition, apply_abandon, apply_cancel, apply_claim,
+        apply_complete, apply_fail, apply_heartbeat, apply_lease_expiry, apply_reattach,
+        apply_submit, count_record_states, duration_to_ms, group_from_key, is_terminal,
+        select_next_pending_candidate, token_matches, wait_for_wakeup,
+    },
 };
 use crate::{
-    model::{MAX_FAILURE_ERROR_LEN, WallClock, WallTime},
-    store::{ConditionalWrite, LifecycleTaskStore, StoreError, WriteOutcome},
+    model::{WallClock, WallTime},
+    store::{ConditionalWrite, LifecycleTaskStore, StoreError, StoreRevision, WriteOutcome},
     tasks::{
         circuit_breaker::{CircuitBreakerConfig, GroupCircuitBreaker},
         retry::RetryPolicy,
@@ -60,6 +66,8 @@ struct TrackedRecord {
 
 struct CoordinatorState {
     records: HashMap<LifecycleTaskKey, TrackedRecord>,
+    /// Highest `StoreRevision` observed per key (including deletes) to fence out-of-order mirror updates.
+    last_revisions: HashMap<LifecycleTaskKey, StoreRevision>,
     breakers: GroupCircuitBreaker<(Arc<str>, Arc<str>)>,
     completed_tasks: u64,
     cancelled_tasks: u64,
@@ -94,8 +102,10 @@ impl DurableLifecycleTaskCoordinator {
         let grace_deadline = WallTime(startup_now.0.saturating_add(grace_ms));
 
         let mut records = HashMap::with_capacity(all.len());
+        let mut last_revisions = HashMap::with_capacity(all.len());
         for versioned in all {
             let record = versioned.state;
+            let revision = versioned.revision;
             let key = record.task.key();
             let effective_expiry = match &record.state {
                 LifecycleTaskState::Running {
@@ -103,6 +113,7 @@ impl DurableLifecycleTaskCoordinator {
                 } => Some(WallTime(lease_expires_at.0.max(grace_deadline.0))),
                 _ => None,
             };
+            last_revisions.insert(key.clone(), revision.clone());
             records.insert(
                 key,
                 TrackedRecord {
@@ -114,6 +125,7 @@ impl DurableLifecycleTaskCoordinator {
 
         let state = Arc::new(Mutex::new(CoordinatorState {
             records,
+            last_revisions,
             breakers: GroupCircuitBreaker::new(config.circuit_breaker),
             completed_tasks: 0,
             cancelled_tasks: 0,
@@ -181,8 +193,8 @@ impl DurableLifecycleTaskCoordinator {
                         state: next.clone(),
                     };
                     match self.store.write(&req).await? {
-                        WriteOutcome::Success(_) => {
-                            self.sync_mirror_put(key, next, false);
+                        WriteOutcome::Success(new_rev) => {
+                            self.sync_mirror_put(key, next, new_rev, false);
                             self.notify.notify_waiters();
                             return Ok(result);
                         }
@@ -198,8 +210,8 @@ impl DurableLifecycleTaskCoordinator {
                         expected: expected_rev,
                     };
                     match self.store.write(&req).await? {
-                        WriteOutcome::Success(_) => {
-                            self.sync_mirror_delete(key);
+                        WriteOutcome::Success(new_rev) => {
+                            self.sync_mirror_delete(key, new_rev);
                             self.notify.notify_waiters();
                             return Ok(result);
                         }
@@ -213,13 +225,42 @@ impl DurableLifecycleTaskCoordinator {
         )))
     }
 
+    async fn cas_update_leased<F, R>(
+        &self,
+        token: &LifecycleLeaseToken,
+        mut f: F,
+    ) -> Result<R, LifecycleError>
+    where
+        F: FnMut(&mut LifecycleTaskRecord, WallTime) -> R,
+    {
+        self.cas_update(&token.key, |prev, now| {
+            let Some(mut rec) = prev else {
+                return Err(LifecycleError::LeaseLost);
+            };
+            if !token_matches(&rec, token) {
+                return Err(LifecycleError::LeaseLost);
+            }
+            let result = f(&mut rec, now);
+            Ok(CasDecision::Write { next: rec, result })
+        })
+        .await
+    }
+
     fn sync_mirror_put(
         &self,
         key: &LifecycleTaskKey,
         record: LifecycleTaskRecord,
+        revision: StoreRevision,
         preserve_grace: bool,
     ) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard
+            .last_revisions
+            .get(key)
+            .is_some_and(|prev| &revision <= prev)
+        {
+            return;
+        }
         let effective_expiry = match &record.state {
             LifecycleTaskState::Running {
                 lease_expires_at, ..
@@ -237,6 +278,7 @@ impl DurableLifecycleTaskCoordinator {
             }
             _ => None,
         };
+        guard.last_revisions.insert(key.clone(), revision.clone());
         guard.records.insert(
             key.clone(),
             TrackedRecord {
@@ -246,8 +288,16 @@ impl DurableLifecycleTaskCoordinator {
         );
     }
 
-    fn sync_mirror_delete(&self, key: &LifecycleTaskKey) {
+    fn sync_mirror_delete(&self, key: &LifecycleTaskKey, revision: StoreRevision) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard
+            .last_revisions
+            .get(key)
+            .is_some_and(|prev| &revision <= prev)
+        {
+            return;
+        }
+        guard.last_revisions.insert(key.clone(), revision);
         guard.records.remove(key);
     }
 
@@ -280,35 +330,14 @@ impl DurableLifecycleTaskCoordinator {
                     let Some(mut rec) = prev else {
                         return Ok(CasDecision::Noop(false));
                     };
-                    let LifecycleTaskState::Running {
-                        rerun_requested, ..
-                    } = &rec.state
-                    else {
-                        return Ok(CasDecision::Noop(false));
-                    };
-                    if *rerun_requested {
-                        rec.run_id += 1;
-                        rec.state = LifecycleTaskState::Pending { eligible_at: now };
-                        rec.updated_at = now;
-                        rec.consecutive_failures = 0;
-                        rec.last_error = None;
-                        rec.checkpoint = None;
+                    if apply_lease_expiry(&mut rec, retry_policy, now) {
+                        Ok(CasDecision::Write {
+                            next: rec,
+                            result: true,
+                        })
                     } else {
-                        let next_failures = rec.consecutive_failures.saturating_add(1);
-                        let backoff_ms =
-                            duration_to_ms(retry_policy.compute_backoff(next_failures));
-                        let eligible_at = WallTime(now.0.saturating_add(backoff_ms.max(1)));
-                        rec.state = LifecycleTaskState::Pending { eligible_at };
-                        rec.updated_at = now;
-                        rec.consecutive_failures = next_failures;
-                        if rec.last_error.is_none() {
-                            rec.last_error = Some("lease expired".to_string());
-                        }
+                        Ok(CasDecision::Noop(false))
                     }
-                    Ok(CasDecision::Write {
-                        next: rec,
-                        result: true,
-                    })
                 })
                 .await;
 
@@ -323,6 +352,10 @@ impl DurableLifecycleTaskCoordinator {
     }
 }
 
+/// Decision returned by a CAS mutation closure on `LifecycleTaskStore`.
+///
+/// Type parameters:
+/// - `R`: Return value yielded once the CAS operation commits or short-circuits as a no-op.
 #[allow(clippy::large_enum_variant)]
 enum CasDecision<R> {
     Noop(R),
@@ -335,57 +368,13 @@ enum CasDecision<R> {
     },
 }
 
-fn duration_to_ms(d: Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
-fn group_from_key(key: &LifecycleTaskKey) -> (Arc<str>, Arc<str>) {
-    (key.project_id.clone(), key.view_id.clone())
-}
-
-fn task_matches_caps(task: &LifecycleTask, caps: &LifecycleCapabilities) -> bool {
-    if task.is_initialize() && !caps.allow_initialize {
-        return false;
-    }
-    if task.is_backfill() && !caps.allow_backfill {
-        return false;
-    }
-    if task.is_reclaim() && !caps.allow_reclaim {
-        return false;
-    }
-    if let Some(projects) = &caps.project_ids
-        && !projects.contains(task.project_id())
-    {
-        return false;
-    }
-    if let Some(views) = &caps.view_ids
-        && !views.contains(task.view_id())
-    {
-        return false;
-    }
-    true
-}
-
-fn truncate_error(mut msg: String) -> String {
-    if msg.len() > MAX_FAILURE_ERROR_LEN {
-        let mut end = MAX_FAILURE_ERROR_LEN;
-        while !msg.is_char_boundary(end) {
-            end -= 1;
+impl<R> From<LifecycleTransition<R>> for CasDecision<R> {
+    fn from(transition: LifecycleTransition<R>) -> Self {
+        match transition {
+            LifecycleTransition::Noop(result) => Self::Noop(result),
+            LifecycleTransition::Write { next, result } => Self::Write { next, result },
         }
-        msg.truncate(end);
     }
-    msg
-}
-
-fn token_matches(record: &LifecycleTaskRecord, token: &LifecycleLeaseToken) -> bool {
-    matches!(
-        &record.state,
-        LifecycleTaskState::Running { worker_id, lease_id, .. }
-            if record.run_id == token.run_id
-                && record.attempt == token.attempt
-                && worker_id == &token.worker_id
-                && lease_id == &token.lease_id
-    )
 }
 
 async fn reaper_loop(
@@ -452,140 +441,16 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
             }
         }
         let key = task.key();
-        self.cas_update(&key, |prev, now| match prev {
-            None => {
-                let rec = LifecycleTaskRecord {
-                    task: task.clone(),
-                    state: LifecycleTaskState::Pending { eligible_at: now },
-                    run_id: 1,
-                    attempt: 0,
-                    created_at: now,
-                    updated_at: now,
-                    consecutive_failures: 0,
-                    last_error: None,
-                    checkpoint: None,
-                };
-                Ok(CasDecision::Write {
-                    next: rec,
-                    result: 1,
-                })
-            }
-            Some(mut rec) => match &mut rec.state {
-                LifecycleTaskState::Pending { eligible_at } => match policy {
-                    SubmitPolicy::Idempotent => Ok(CasDecision::Noop(rec.run_id)),
-                    SubmitPolicy::Supersede | SubmitPolicy::Repeat => {
-                        let run_id = rec.run_id;
-                        rec.task = task.clone();
-                        *eligible_at = now;
-                        rec.updated_at = now;
-                        rec.consecutive_failures = 0;
-                        rec.last_error = None;
-                        rec.checkpoint = None;
-                        Ok(CasDecision::Write {
-                            next: rec,
-                            result: run_id,
-                        })
-                    }
-                },
-                LifecycleTaskState::Running {
-                    cancel_requested,
-                    rerun_requested,
-                    ..
-                } => match policy {
-                    SubmitPolicy::Idempotent => Ok(CasDecision::Noop(rec.run_id)),
-                    SubmitPolicy::Supersede => {
-                        let run_id = rec.run_id;
-                        *cancel_requested = true;
-                        *rerun_requested = true;
-                        rec.task = task.clone();
-                        rec.updated_at = now;
-                        Ok(CasDecision::Write {
-                            next: rec,
-                            result: run_id,
-                        })
-                    }
-                    SubmitPolicy::Repeat => {
-                        let run_id = rec.run_id;
-                        *rerun_requested = true;
-                        rec.task = task.clone();
-                        rec.updated_at = now;
-                        Ok(CasDecision::Write {
-                            next: rec,
-                            result: run_id,
-                        })
-                    }
-                },
-                LifecycleTaskState::Completed { .. } => match policy {
-                    SubmitPolicy::Idempotent => Ok(CasDecision::Noop(rec.run_id)),
-                    SubmitPolicy::Supersede | SubmitPolicy::Repeat => {
-                        let next_run = rec.run_id + 1;
-                        rec.task = task.clone();
-                        rec.run_id = next_run;
-                        rec.state = LifecycleTaskState::Pending { eligible_at: now };
-                        rec.updated_at = now;
-                        rec.consecutive_failures = 0;
-                        rec.last_error = None;
-                        rec.checkpoint = None;
-                        Ok(CasDecision::Write {
-                            next: rec,
-                            result: next_run,
-                        })
-                    }
-                },
-                LifecycleTaskState::Cancelled { .. } => {
-                    let next_run = rec.run_id + 1;
-                    rec.task = task.clone();
-                    rec.run_id = next_run;
-                    rec.state = LifecycleTaskState::Pending { eligible_at: now };
-                    rec.updated_at = now;
-                    rec.consecutive_failures = 0;
-                    rec.last_error = None;
-                    rec.checkpoint = None;
-                    Ok(CasDecision::Write {
-                        next: rec,
-                        result: next_run,
-                    })
-                }
-            },
+        self.cas_update(&key, |prev, now| {
+            Ok(apply_submit(prev, &task, policy, now).into())
         })
         .await
     }
 
     async fn cancel(&self, key: &LifecycleTaskKey) -> Result<(), LifecycleError> {
-        let mut cancelled_pending = false;
-        self.cas_update(key, |prev, now| {
-            let Some(mut rec) = prev else {
-                return Ok(CasDecision::Noop(()));
-            };
-            match &mut rec.state {
-                LifecycleTaskState::Pending { .. } => {
-                    rec.state = LifecycleTaskState::Cancelled { cancelled_at: now };
-                    rec.updated_at = now;
-                    cancelled_pending = true;
-                    Ok(CasDecision::Write {
-                        next: rec,
-                        result: (),
-                    })
-                }
-                LifecycleTaskState::Running {
-                    cancel_requested,
-                    rerun_requested,
-                    ..
-                } => {
-                    *cancel_requested = true;
-                    *rerun_requested = false;
-                    rec.updated_at = now;
-                    Ok(CasDecision::Write {
-                        next: rec,
-                        result: (),
-                    })
-                }
-                LifecycleTaskState::Completed { .. } | LifecycleTaskState::Cancelled { .. } => {
-                    Ok(CasDecision::Noop(()))
-                }
-            }
-        })
-        .await?;
+        let cancelled_pending = self
+            .cas_update(key, |prev, now| Ok(apply_cancel(prev, now).into()))
+            .await?;
 
         if cancelled_pending {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -602,101 +467,28 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
         let lease_ttl_ms = duration_to_ms(self.config.lease_ttl);
         loop {
             let notified = self.notify.notified();
-            let (candidate_key, wake_deadline) = {
+            let selection = {
                 let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.shutdown {
                     return Err(LifecycleError::Shutdown);
                 }
-                let now_wall = self.clock.now();
-                let now_inst = Instant::now();
-
-                let mut best: Option<(WallTime, WallTime, LifecycleTaskKey)> = None;
-                let mut earliest_future: Option<WallTime> = None;
-
-                for (key, tracked) in &guard.records {
-                    let LifecycleTaskState::Pending { eligible_at } = tracked.record.state else {
-                        continue;
-                    };
-                    if !task_matches_caps(&tracked.record.task, &caps) {
-                        continue;
-                    }
-                    let group = group_from_key(key);
-                    if guard.breakers.is_open(&group, now_inst) {
-                        continue;
-                    }
-                    if eligible_at <= now_wall {
-                        let rank = (eligible_at, tracked.record.created_at);
-                        let is_better = match &best {
-                            None => true,
-                            Some((b_elig, b_created, b_key)) => {
-                                (rank, key) < ((*b_elig, *b_created), b_key)
-                            }
-                        };
-                        if is_better {
-                            best = Some((eligible_at, tracked.record.created_at, key.clone()));
-                        }
-                    } else {
-                        earliest_future = Some(
-                            earliest_future
-                                .map_or(eligible_at, |prev| WallTime(prev.0.min(eligible_at.0))),
-                        );
-                    }
-                }
-
-                let mut deadline: Option<Instant> = None;
-                if let Some(ts) = earliest_future {
-                    let wait_ms = ts.0.saturating_sub(now_wall.0);
-                    deadline = Some(now_inst + Duration::from_millis(wait_ms));
-                }
-                if let Some(rec) = guard.breakers.next_recovery(now_inst) {
-                    deadline = Some(deadline.map_or(rec, |prev| prev.min(rec)));
-                }
-                (best.map(|(_, _, k)| k), deadline)
+                select_next_pending_candidate(
+                    guard.records.iter().map(|(k, t)| (k, &t.record)),
+                    &caps,
+                    &guard.breakers,
+                    self.clock.now(),
+                    Instant::now(),
+                )
             };
 
-            if let Some(key) = candidate_key {
-                let w_id = worker_id.clone();
+            if let Some(key) = selection.best_key {
                 let lease_id = Uuid::new_v4().to_string();
                 let claimed = self
                     .cas_update(&key, |prev, now| {
-                        let Some(mut rec) = prev else {
-                            return Ok(CasDecision::Noop(None));
-                        };
-                        let LifecycleTaskState::Pending { eligible_at } = rec.state else {
-                            return Ok(CasDecision::Noop(None));
-                        };
-                        if eligible_at > now {
-                            return Ok(CasDecision::Noop(None));
-                        }
-                        rec.attempt += 1;
-                        let lease_expires_at = WallTime(now.0.saturating_add(lease_ttl_ms));
-                        rec.state = LifecycleTaskState::Running {
-                            worker_id: w_id.clone(),
-                            lease_id: lease_id.clone(),
-                            assigned_at: now,
-                            last_heartbeat_at: now,
-                            lease_expires_at,
-                            cancel_requested: false,
-                            rerun_requested: false,
-                        };
-                        rec.updated_at = now;
-                        let claim = LifecycleClaim {
-                            token: LifecycleLeaseToken {
-                                key: key.clone(),
-                                worker_id: w_id.clone(),
-                                run_id: rec.run_id,
-                                attempt: rec.attempt,
-                                lease_id: lease_id.clone(),
-                            },
-                            task: rec.task.clone(),
-                            lease_expires_at,
-                            consecutive_failures: rec.consecutive_failures,
-                            checkpoint: rec.checkpoint.clone(),
-                        };
-                        Ok(CasDecision::Write {
-                            next: rec,
-                            result: Some(claim),
-                        })
+                        Ok(
+                            apply_claim(prev, &key, &worker_id, &lease_id, lease_ttl_ms, now)
+                                .into(),
+                        )
                     })
                     .await?;
 
@@ -706,17 +498,7 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
                 continue;
             }
 
-            match wake_deadline {
-                Some(deadline) => {
-                    tokio::select! {
-                        _ = notified => {}
-                        _ = tokio::time::sleep_until(deadline) => {}
-                    }
-                }
-                None => {
-                    notified.await;
-                }
-            }
+            wait_for_wakeup(notified, selection.wake_deadline).await;
         }
     }
 
@@ -725,35 +507,8 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
         token: &LifecycleLeaseToken,
     ) -> Result<LifecycleClaim, LifecycleError> {
         let lease_ttl_ms = duration_to_ms(self.config.lease_ttl);
-        self.cas_update(&token.key, |prev, now| {
-            let Some(mut rec) = prev else {
-                return Err(LifecycleError::LeaseLost);
-            };
-            if !token_matches(&rec, token) {
-                return Err(LifecycleError::LeaseLost);
-            }
-            let lease_expires_at = WallTime(now.0.saturating_add(lease_ttl_ms));
-            if let LifecycleTaskState::Running {
-                last_heartbeat_at,
-                lease_expires_at: exp,
-                ..
-            } = &mut rec.state
-            {
-                *last_heartbeat_at = now;
-                *exp = lease_expires_at;
-            }
-            rec.updated_at = now;
-            let claim = LifecycleClaim {
-                token: token.clone(),
-                task: rec.task.clone(),
-                lease_expires_at,
-                consecutive_failures: rec.consecutive_failures,
-                checkpoint: rec.checkpoint.clone(),
-            };
-            Ok(CasDecision::Write {
-                next: rec,
-                result: claim,
-            })
+        self.cas_update_leased(token, |rec, now| {
+            apply_reattach(rec, token, lease_ttl_ms, now)
         })
         .await
     }
@@ -765,40 +520,8 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
     ) -> Result<HeartbeatOutcome, LifecycleError> {
         self.validate_checkpoint(&checkpoint)?;
         let lease_ttl_ms = duration_to_ms(self.config.lease_ttl);
-        self.cas_update(&token.key, |prev, now| {
-            let Some(mut rec) = prev else {
-                return Err(LifecycleError::LeaseLost);
-            };
-            if !token_matches(&rec, token) {
-                return Err(LifecycleError::LeaseLost);
-            }
-            let lease_expires_at = WallTime(now.0.saturating_add(lease_ttl_ms));
-            let cancel_requested = if let LifecycleTaskState::Running {
-                last_heartbeat_at,
-                lease_expires_at: exp,
-                cancel_requested,
-                ..
-            } = &mut rec.state
-            {
-                *last_heartbeat_at = now;
-                *exp = lease_expires_at;
-                *cancel_requested
-            } else {
-                false
-            };
-            if let Some(cp) = &checkpoint {
-                rec.checkpoint = Some(cp.clone());
-            }
-            rec.updated_at = now;
-            let outcome = if cancel_requested {
-                HeartbeatOutcome::CancelRequested { lease_expires_at }
-            } else {
-                HeartbeatOutcome::Renewed { lease_expires_at }
-            };
-            Ok(CasDecision::Write {
-                next: rec,
-                result: outcome,
-            })
+        self.cas_update_leased(token, |rec, now| {
+            apply_heartbeat(rec, checkpoint.as_ref(), lease_ttl_ms, now)
         })
         .await
     }
@@ -808,42 +531,9 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
         token: &LifecycleLeaseToken,
         output: Option<serde_json::Value>,
     ) -> Result<(), LifecycleError> {
-        let mut completed_run = false;
-        self.cas_update(&token.key, |prev, now| {
-            let Some(mut rec) = prev else {
-                return Err(LifecycleError::LeaseLost);
-            };
-            if !token_matches(&rec, token) {
-                return Err(LifecycleError::LeaseLost);
-            }
-            let rerun_requested = matches!(
-                rec.state,
-                LifecycleTaskState::Running {
-                    rerun_requested: true,
-                    ..
-                }
-            );
-            if rerun_requested {
-                rec.run_id += 1;
-                rec.state = LifecycleTaskState::Pending { eligible_at: now };
-                rec.updated_at = now;
-                rec.consecutive_failures = 0;
-                rec.last_error = None;
-                rec.checkpoint = None;
-            } else {
-                rec.state = LifecycleTaskState::Completed {
-                    completed_at: now,
-                    output: output.clone(),
-                };
-                rec.updated_at = now;
-                completed_run = true;
-            }
-            Ok(CasDecision::Write {
-                next: rec,
-                result: (),
-            })
-        })
-        .await?;
+        let completed_run = self
+            .cas_update_leased(token, |rec, now| apply_complete(rec, output.as_ref(), now))
+            .await?;
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.breakers.record_success(&group_from_key(&token.key));
@@ -861,45 +551,14 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
     ) -> Result<(), LifecycleError> {
         self.validate_checkpoint(&checkpoint)?;
         let retry_policy = self.config.retry_policy;
-        let truncated_err = last_error.map(truncate_error);
-
-        self.cas_update(&token.key, |prev, now| {
-            let Some(mut rec) = prev else {
-                return Err(LifecycleError::LeaseLost);
-            };
-            if !token_matches(&rec, token) {
-                return Err(LifecycleError::LeaseLost);
-            }
-            let rerun_requested = matches!(
-                rec.state,
-                LifecycleTaskState::Running {
-                    rerun_requested: true,
-                    ..
-                }
+        self.cas_update_leased(token, |rec, now| {
+            apply_fail(
+                rec,
+                retry_policy,
+                last_error.as_deref(),
+                checkpoint.as_ref(),
+                now,
             );
-            if rerun_requested {
-                rec.run_id += 1;
-                rec.state = LifecycleTaskState::Pending { eligible_at: now };
-                rec.updated_at = now;
-                rec.consecutive_failures = 0;
-                rec.last_error = None;
-                rec.checkpoint = None;
-            } else {
-                let next_failures = rec.consecutive_failures.saturating_add(1);
-                let backoff_ms = duration_to_ms(retry_policy.compute_backoff(next_failures));
-                let eligible_at = WallTime(now.0.saturating_add(backoff_ms.max(1)));
-                rec.state = LifecycleTaskState::Pending { eligible_at };
-                rec.updated_at = now;
-                rec.consecutive_failures = next_failures;
-                rec.last_error = truncated_err.clone();
-                if let Some(cp) = &checkpoint {
-                    rec.checkpoint = Some(cp.clone());
-                }
-            }
-            Ok(CasDecision::Write {
-                next: rec,
-                result: (),
-            })
         })
         .await?;
 
@@ -912,49 +571,12 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
     }
 
     async fn abandon(&self, token: &LifecycleLeaseToken) -> Result<(), LifecycleError> {
-        let mut was_cancelled = false;
-        self.cas_update(&token.key, |prev, now| {
-            let Some(mut rec) = prev else {
-                return Err(LifecycleError::LeaseLost);
-            };
-            if !token_matches(&rec, token) {
-                return Err(LifecycleError::LeaseLost);
-            }
-            let (cancel_requested, rerun_requested) = match rec.state {
-                LifecycleTaskState::Running {
-                    cancel_requested,
-                    rerun_requested,
-                    ..
-                } => (cancel_requested, rerun_requested),
-                _ => (false, false),
-            };
-            if rerun_requested {
-                rec.run_id += 1;
-                rec.state = LifecycleTaskState::Pending { eligible_at: now };
-                rec.updated_at = now;
-                rec.consecutive_failures = 0;
-                rec.last_error = None;
-                rec.checkpoint = None;
-            } else if cancel_requested {
-                rec.state = LifecycleTaskState::Cancelled { cancelled_at: now };
-                rec.updated_at = now;
-                was_cancelled = true;
-            } else {
-                rec.state = LifecycleTaskState::Pending { eligible_at: now };
-                rec.updated_at = now;
-            }
-            Ok(CasDecision::Write {
-                next: rec,
-                result: (),
-            })
-        })
-        .await?;
+        let outcome = self.cas_update_leased(token, apply_abandon).await?;
 
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if was_cancelled {
-            guard.cancelled_tasks += 1;
-        } else {
-            guard.abandoned_tasks += 1;
+        match outcome {
+            AbandonOutcome::Cancelled => guard.cancelled_tasks += 1,
+            AbandonOutcome::Abandoned => guard.abandoned_tasks += 1,
         }
         Ok(())
     }
@@ -971,12 +593,7 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
         Ok(all
             .into_iter()
             .map(|v| v.state)
-            .filter(|r| {
-                matches!(
-                    r.state,
-                    LifecycleTaskState::Completed { .. } | LifecycleTaskState::Cancelled { .. }
-                )
-            })
+            .filter(|r| is_terminal(&r.state))
             .collect())
     }
 
@@ -989,11 +606,7 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
             let Some(rec) = prev else {
                 return Ok(CasDecision::Noop(false));
             };
-            let is_terminal = matches!(
-                rec.state,
-                LifecycleTaskState::Completed { .. } | LifecycleTaskState::Cancelled { .. }
-            );
-            if is_terminal && rec.run_id == run_id {
+            if is_terminal(&rec.state) && rec.run_id == run_id {
                 Ok(CasDecision::Delete { result: true })
             } else {
                 Ok(CasDecision::Noop(false))
@@ -1008,22 +621,11 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
 
     async fn stats(&self) -> Result<LifecycleCoordinatorStats, LifecycleError> {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut pending_tasks = 0;
-        let mut in_flight_tasks = 0;
-        let mut unacked_terminal_tasks = 0;
-        for tracked in guard.records.values() {
-            match tracked.record.state {
-                LifecycleTaskState::Pending { .. } => pending_tasks += 1,
-                LifecycleTaskState::Running { .. } => in_flight_tasks += 1,
-                LifecycleTaskState::Completed { .. } | LifecycleTaskState::Cancelled { .. } => {
-                    unacked_terminal_tasks += 1
-                }
-            }
-        }
+        let counts = count_record_states(guard.records.values().map(|t| &t.record));
         Ok(LifecycleCoordinatorStats {
-            pending_tasks,
-            in_flight_tasks,
-            unacked_terminal_tasks,
+            pending_tasks: counts.pending,
+            in_flight_tasks: counts.in_flight,
+            unacked_terminal_tasks: counts.unacked_terminal,
             completed_tasks: guard.completed_tasks,
             cancelled_tasks: guard.cancelled_tasks,
             failed_tasks: guard.failed_tasks,
@@ -1043,5 +645,83 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
             let _ = join.await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::ManualWallClock, sqlite::SqliteEntityStore};
+
+    fn sample_record(run_id: u64, now: WallTime) -> LifecycleTaskRecord {
+        LifecycleTaskRecord {
+            task: LifecycleTask::InitializeViewIncarnation {
+                project_id: "p1".into(),
+                view_id: "v1".into(),
+                instance_id: "main".into(),
+                incarnation: "inc1".into(),
+            },
+            state: LifecycleTaskState::Pending { eligible_at: now },
+            run_id,
+            attempt: 0,
+            created_at: now,
+            updated_at: now,
+            consecutive_failures: 0,
+            last_error: None,
+            checkpoint: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn mirror_fencing_ignores_stale_put_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = SqliteEntityStore::open(&dir.path().join("lifecycle.sqlite"))
+            .await
+            .unwrap();
+        let store = Arc::new(db.lifecycle_builder().build().await.unwrap());
+        let clock = Arc::new(ManualWallClock::new(WallTime(1_000)));
+        let coord =
+            DurableLifecycleTaskCoordinator::start(store, clock, DurableLifecycleConfig::default())
+                .await
+                .unwrap();
+
+        let rec1 = sample_record(1, WallTime(1_000));
+        let rec2 = sample_record(2, WallTime(2_000));
+        let key = rec1.task.key();
+
+        let rev1 = StoreRevision::new(1u64.to_be_bytes());
+        let rev2 = rev1.next().unwrap();
+        let rev3 = rev2.next().unwrap();
+
+        // Newer put wins; stale or equal put is ignored.
+        coord.sync_mirror_put(&key, rec2.clone(), rev2.clone(), false);
+        coord.sync_mirror_put(&key, rec1.clone(), rev1.clone(), false);
+        coord.sync_mirror_put(&key, rec1.clone(), rev2.clone(), false);
+        {
+            let guard = coord.state.lock().unwrap();
+            let tracked = guard.records.get(&key).unwrap();
+            assert_eq!(tracked.record.run_id, 2);
+            assert_eq!(guard.last_revisions.get(&key), Some(&rev2));
+        }
+
+        // Delete at rev3 removes the record; stale put at rev2 must not resurrect it.
+        coord.sync_mirror_delete(&key, rev3.clone());
+        coord.sync_mirror_put(&key, rec2.clone(), rev2, false);
+        {
+            let guard = coord.state.lock().unwrap();
+            assert!(!guard.records.contains_key(&key));
+            assert_eq!(guard.last_revisions.get(&key), Some(&rev3));
+        }
+
+        // Newer put at rev4 succeeds; stale delete at rev3 must not remove it.
+        let rev4 = rev3.next().unwrap();
+        coord.sync_mirror_put(&key, rec2, rev4.clone(), false);
+        coord.sync_mirror_delete(&key, rev3);
+        {
+            let guard = coord.state.lock().unwrap();
+            assert_eq!(guard.last_revisions.get(&key), Some(&rev4));
+        }
+
+        coord.shutdown().await.unwrap();
     }
 }
