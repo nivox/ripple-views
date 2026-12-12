@@ -3,7 +3,10 @@
 use super::{
     coalescer::{CoalescerConfig, KeyedCoalescer, WaveHandle},
     conditional_batch::{self, StateTransition},
-    observer::{DemandObserver, GenerationGenerator, SourceDemandUpdate, ViewDemandUpdate},
+    observer::{
+        DemandObserver, GenerationGenerator, NoopDemandObserver, SourceDemandUpdate,
+        UuidGenerationGenerator, ViewDemandUpdate,
+    },
 };
 use crate::{
     model::{
@@ -140,42 +143,65 @@ struct DemandWriterInner {
     max_cas_retries: usize,
 }
 
-impl DemandWriter {
-    pub fn new(
-        sources: Arc<dyn SourceEntityStore>,
-        views: Arc<dyn ViewEntityStore>,
-        observer: Arc<dyn DemandObserver>,
-        generations: Arc<dyn GenerationGenerator>,
-        metadata_limits: MetadataLimits,
-        max_cas_retries: usize,
-    ) -> Self {
-        Self::with_coalescing(
+/// Builder for `DemandWriter` with sensible defaults for optional collaborators and config.
+pub struct DemandWriterBuilder {
+    sources: Arc<dyn SourceEntityStore>,
+    views: Arc<dyn ViewEntityStore>,
+    observer: Arc<dyn DemandObserver>,
+    generations: Arc<dyn GenerationGenerator>,
+    metadata_limits: MetadataLimits,
+    max_cas_retries: usize,
+    coalescing: CoalescerConfig,
+}
+
+impl DemandWriterBuilder {
+    pub fn new(sources: Arc<dyn SourceEntityStore>, views: Arc<dyn ViewEntityStore>) -> Self {
+        Self {
             sources,
             views,
-            observer,
-            generations,
-            metadata_limits,
-            max_cas_retries,
-            CoalescerConfig::default(),
-        )
+            observer: Arc::new(NoopDemandObserver),
+            generations: Arc::new(UuidGenerationGenerator),
+            metadata_limits: MetadataLimits::default(),
+            max_cas_retries: DEFAULT_MAX_CAS_RETRIES,
+            coalescing: CoalescerConfig::default(),
+        }
     }
 
-    pub fn with_coalescing(
-        sources: Arc<dyn SourceEntityStore>,
-        views: Arc<dyn ViewEntityStore>,
-        observer: Arc<dyn DemandObserver>,
-        generations: Arc<dyn GenerationGenerator>,
-        metadata_limits: MetadataLimits,
-        max_cas_retries: usize,
-        coalescing: CoalescerConfig,
-    ) -> Self {
+    pub fn with_observer(mut self, observer: Arc<dyn DemandObserver>) -> Self {
+        self.observer = observer;
+        self
+    }
+
+    pub fn with_generations(mut self, generations: Arc<dyn GenerationGenerator>) -> Self {
+        self.generations = generations;
+        self
+    }
+
+    pub fn with_metadata_limits(mut self, metadata_limits: MetadataLimits) -> Self {
+        self.metadata_limits = metadata_limits;
+        self
+    }
+
+    pub fn with_max_cas_retries(mut self, max_cas_retries: usize) -> Self {
+        self.max_cas_retries = max_cas_retries;
+        self
+    }
+
+    pub fn with_coalescing(mut self, coalescing: CoalescerConfig) -> Self {
+        self.coalescing = coalescing;
+        self
+    }
+
+    pub fn build(self) -> DemandWriter {
+        let metadata_limits = self.metadata_limits;
+        let coalescing = self.coalescing;
         let inner = Arc::new(DemandWriterInner {
-            sources,
-            views,
-            observer,
-            generations,
+            sources: self.sources,
+            views: self.views,
+            observer: self.observer,
+            generations: self.generations,
             metadata_limits,
-            max_cas_retries,
+            max_cas_retries: self.max_cas_retries,
         });
 
         let (source_coalescer, view_coalescer) = if coalescing.enabled {
@@ -221,11 +247,24 @@ impl DemandWriter {
             (None, None)
         };
 
-        Self {
+        DemandWriter {
             inner,
             source_coalescer,
             view_coalescer,
         }
+    }
+}
+
+impl DemandWriter {
+    pub fn new(sources: Arc<dyn SourceEntityStore>, views: Arc<dyn ViewEntityStore>) -> Self {
+        Self::builder(sources, views).build()
+    }
+
+    pub fn builder(
+        sources: Arc<dyn SourceEntityStore>,
+        views: Arc<dyn ViewEntityStore>,
+    ) -> DemandWriterBuilder {
+        DemandWriterBuilder::new(sources, views)
     }
 
     /// Durably merge source demand deltas into `SourceEntityStore`, retrying CAS conflicts

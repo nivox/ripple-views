@@ -16,8 +16,9 @@ pub use demand::{
     },
     hydrator::WorkHydrator,
     lease::{
-        EntityLeaseDriver, RefreshCapabilities, RefreshLease, RefreshLeaseBackend, RefreshWorkItem,
-        ResolutionCapabilities, ResolutionLease, ResolutionLeaseBackend, ResolutionWorkItem,
+        EntityLeaseDriver, RefreshCapabilities, RefreshLease, RefreshLeaseBackend,
+        RefreshLeaseTarget, RefreshWorkItem, ResolutionCapabilities, ResolutionLease,
+        ResolutionLeaseBackend, ResolutionWorkItem,
     },
     observer::CoordinatorDemandObserver,
 };

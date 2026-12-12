@@ -11,8 +11,8 @@ use super::{
     DemandTaskCoordinatorStats,
     hydrator::{HydratedResolutionItem, RejectedRefreshItem, RejectedResolutionItem, WorkHydrator},
     lease::{
-        EntityLeaseDriver, RefreshCapabilities, RefreshLease, ResolutionCapabilities,
-        ResolutionLease,
+        EntityLeaseDriver, RefreshCapabilities, RefreshLease, RefreshLeaseTarget,
+        ResolutionCapabilities, ResolutionLease,
     },
     observer::coordinator_observer_channel,
 };
@@ -367,11 +367,13 @@ impl DemandTaskCoordinator for BoundedHorizonCoordinator {
                     cmd_tx: self.cmd_tx.clone(),
                 });
                 return Ok(RefreshLease::new(
-                    group.project_id,
-                    group.view_id,
-                    group.instance_id,
-                    group.incarnation,
-                    destination,
+                    RefreshLeaseTarget {
+                        project_id: group.project_id,
+                        view_id: group.view_id,
+                        instance_id: group.instance_id,
+                        incarnation: group.incarnation,
+                        destination,
+                    },
                     hydrated.chosen,
                     backend,
                 ));

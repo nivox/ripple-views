@@ -4,14 +4,16 @@
 
 use super::{
     conditional_batch::{self, StateTransition},
+    demand::DEFAULT_MAX_CAS_RETRIES,
     metrics::EntityMetrics,
     observer::{
-        DemandObserver, GcCandidate, GcCandidateReceiver, SourceDemandUpdate, ViewDemandUpdate,
+        DemandObserver, GcCandidate, GcCandidateReceiver, NoopDemandObserver, SourceDemandUpdate,
+        ViewDemandUpdate,
     },
 };
 use crate::{
     config::{CompiledCatalogHandle, ConfigStoreError, ProjectStore},
-    model::{EntityRef, ViewEntityRef, WallClock, WallTime},
+    model::{EntityRef, SystemWallClock, ViewEntityRef, WallClock, WallTime},
     store::{ConditionalWrite, SourceEntityStore, StoreError, ViewEntityStore},
 };
 use async_trait::async_trait;
@@ -115,29 +117,44 @@ pub struct DefaultGarbageCollector {
 }
 
 impl DefaultGarbageCollector {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         catalog: CompiledCatalogHandle,
         projects: Arc<dyn ProjectStore>,
         sources: Arc<dyn SourceEntityStore>,
         views: Arc<dyn ViewEntityStore>,
-        observer: Arc<dyn DemandObserver>,
         candidates: Arc<GcCandidateReceiver>,
-        clock: Arc<dyn WallClock>,
-        max_cas_retries: usize,
-        metrics: EntityMetrics,
     ) -> Self {
         Self {
             catalog,
             projects,
             sources,
             views,
-            observer,
+            observer: Arc::new(NoopDemandObserver),
             candidates,
-            clock,
-            max_cas_retries,
-            metrics,
+            clock: Arc::new(SystemWallClock),
+            max_cas_retries: DEFAULT_MAX_CAS_RETRIES,
+            metrics: EntityMetrics::disabled(),
         }
+    }
+
+    pub fn with_observer(mut self, observer: Arc<dyn DemandObserver>) -> Self {
+        self.observer = observer;
+        self
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn with_max_cas_retries(mut self, max_cas_retries: usize) -> Self {
+        self.max_cas_retries = max_cas_retries;
+        self
+    }
+
+    pub fn with_metrics(mut self, metrics: EntityMetrics) -> Self {
+        self.metrics = metrics;
+        self
     }
 
     async fn prune_batch(

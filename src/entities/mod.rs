@@ -13,13 +13,14 @@ pub mod resolve;
 pub use coalescer::{
     CoalescerConfig, DEFAULT_COALESCER_MAX_TRACKED_KEYS, DEFAULT_COALESCER_MAX_WAVE_KEYS,
 };
-pub use demand::{DEFAULT_MAX_CAS_RETRIES, DemandWriteError, DemandWriter};
+pub use demand::{DEFAULT_MAX_CAS_RETRIES, DemandWriteError, DemandWriter, DemandWriterBuilder};
 pub use gc::{
     DefaultGarbageCollector, EvictionReport, GarbageCollector, GcConfig, GcCycleReport, GcError,
     GcHandle, start_gc_background,
 };
 pub use ingest::{
-    ChangeIngestor, DefaultChangeIngestor, IngestError, IngestionPlan, plan_ingestion,
+    ChangeIngestor, DefaultChangeIngestor, DefaultChangeIngestorBuilder, IngestError,
+    IngestionPlan, plan_ingestion,
 };
 pub use metrics::EntityMetrics;
 pub use observer::{
@@ -145,51 +146,54 @@ impl EntityManagerBuilder {
         let observer_hub = Arc::new(observer::DemandObserverHub::new(self.deps.observer.clone()));
         let observer: Arc<dyn DemandObserver> = observer_hub.clone();
 
-        let demand_writer = DemandWriter::with_coalescing(
-            self.deps.sources.clone(),
-            self.deps.views.clone(),
-            observer.clone(),
-            self.deps.generations.clone(),
-            self.deps.metadata_limits,
-            self.deps.max_cas_retries,
-            self.deps.coalescing,
-        );
+        let demand_writer =
+            DemandWriter::builder(self.deps.sources.clone(), self.deps.views.clone())
+                .with_observer(observer.clone())
+                .with_generations(self.deps.generations.clone())
+                .with_metadata_limits(self.deps.metadata_limits)
+                .with_max_cas_retries(self.deps.max_cas_retries)
+                .with_coalescing(self.deps.coalescing)
+                .build();
 
         let ingestor = self.ingestor.unwrap_or_else(|| {
-            Arc::new(DefaultChangeIngestor::with_coalescing(
-                self.deps.catalog.clone(),
-                self.deps.projects.clone(),
-                demand_writer.clone(),
-                self.deps.diagnostics.clone(),
-                self.deps.metadata_limits,
-                self.deps.coalescing,
-            ))
+            Arc::new(
+                DefaultChangeIngestor::builder(
+                    self.deps.catalog.clone(),
+                    self.deps.projects.clone(),
+                    demand_writer.clone(),
+                )
+                .with_diagnostics(self.deps.diagnostics.clone())
+                .with_metadata_limits(self.deps.metadata_limits)
+                .with_coalescing(self.deps.coalescing)
+                .build(),
+            )
         });
 
         let resolver = self.resolver.unwrap_or_else(|| {
-            Arc::new(DefaultResolutionCoordinator::new(
-                self.deps.catalog.clone(),
-                self.deps.projects.clone(),
-                self.deps.sources.clone(),
-                demand_writer,
-                observer.clone(),
-                self.deps.diagnostics.clone(),
-                self.deps.gc_observer.clone(),
-                self.deps.clock.clone(),
-                self.deps.max_cas_retries,
-            ))
+            Arc::new(
+                DefaultResolutionCoordinator::new(
+                    self.deps.catalog.clone(),
+                    self.deps.projects.clone(),
+                    self.deps.sources.clone(),
+                    demand_writer,
+                )
+                .with_observer(observer.clone())
+                .with_diagnostics(self.deps.diagnostics.clone())
+                .with_gc_observer(self.deps.gc_observer.clone())
+                .with_clock(self.deps.clock.clone())
+                .with_max_cas_retries(self.deps.max_cas_retries),
+            )
         });
 
         let refresher = self.refresher.unwrap_or_else(|| {
-            Arc::new(DefaultRefreshCoordinator::new(
-                self.deps.catalog.clone(),
-                self.deps.views.clone(),
-                observer.clone(),
-                self.deps.diagnostics.clone(),
-                self.deps.gc_observer.clone(),
-                self.deps.clock.clone(),
-                self.deps.max_cas_retries,
-            ))
+            Arc::new(
+                DefaultRefreshCoordinator::new(self.deps.catalog.clone(), self.deps.views.clone())
+                    .with_observer(observer.clone())
+                    .with_diagnostics(self.deps.diagnostics.clone())
+                    .with_gc_observer(self.deps.gc_observer.clone())
+                    .with_clock(self.deps.clock.clone())
+                    .with_max_cas_retries(self.deps.max_cas_retries),
+            )
         });
 
         #[cfg(feature = "opentelemetry")]
@@ -198,17 +202,19 @@ impl EntityManagerBuilder {
         let metrics = EntityMetrics::disabled();
 
         let gc = self.gc.unwrap_or_else(|| {
-            Arc::new(DefaultGarbageCollector::new(
-                self.deps.catalog.clone(),
-                self.deps.projects.clone(),
-                self.deps.sources.clone(),
-                self.deps.views.clone(),
-                observer,
-                self.deps.gc_candidates.clone(),
-                self.deps.clock.clone(),
-                self.deps.max_cas_retries,
-                metrics,
-            ))
+            Arc::new(
+                DefaultGarbageCollector::new(
+                    self.deps.catalog.clone(),
+                    self.deps.projects.clone(),
+                    self.deps.sources.clone(),
+                    self.deps.views.clone(),
+                    self.deps.gc_candidates.clone(),
+                )
+                .with_observer(observer)
+                .with_clock(self.deps.clock.clone())
+                .with_max_cas_retries(self.deps.max_cas_retries)
+                .with_metrics(metrics),
+            )
         });
 
         EntityManager {

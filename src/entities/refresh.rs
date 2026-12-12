@@ -2,15 +2,16 @@
 
 use super::{
     conditional_batch::{self, StateTransition},
-    demand::DemandWriteError,
+    demand::{DEFAULT_MAX_CAS_RETRIES, DemandWriteError},
     observer::{
         DemandObserver, EntityDiagnostic, EntityDiagnosticReporter, GcCandidate,
-        GcCandidateObserver, RecordFailureOutcome, ViewDemandUpdate,
+        GcCandidateObserver, NoopDemandObserver, NoopEntityDiagnosticReporter,
+        NoopGcCandidateObserver, RecordFailureOutcome, ViewDemandUpdate,
     },
 };
 use crate::{
     config::CompiledCatalogHandle,
-    model::{Timestamp, ViewEntityRef, ViewStatus, WallClock},
+    model::{SystemWallClock, Timestamp, ViewEntityRef, ViewStatus, WallClock},
     store::ViewEntityStore,
 };
 use async_trait::async_trait;
@@ -78,24 +79,41 @@ pub struct DefaultRefreshCoordinator {
 }
 
 impl DefaultRefreshCoordinator {
-    pub fn new(
-        catalog: CompiledCatalogHandle,
-        views: Arc<dyn ViewEntityStore>,
-        observer: Arc<dyn DemandObserver>,
-        diagnostics: Arc<dyn EntityDiagnosticReporter>,
-        gc_observer: Arc<dyn GcCandidateObserver>,
-        clock: Arc<dyn WallClock>,
-        max_cas_retries: usize,
-    ) -> Self {
+    pub fn new(catalog: CompiledCatalogHandle, views: Arc<dyn ViewEntityStore>) -> Self {
         Self {
             catalog,
             views,
-            observer,
-            diagnostics,
-            gc_observer,
-            clock,
-            max_cas_retries,
+            observer: Arc::new(NoopDemandObserver),
+            diagnostics: Arc::new(NoopEntityDiagnosticReporter),
+            gc_observer: Arc::new(NoopGcCandidateObserver),
+            clock: Arc::new(SystemWallClock),
+            max_cas_retries: DEFAULT_MAX_CAS_RETRIES,
         }
+    }
+
+    pub fn with_observer(mut self, observer: Arc<dyn DemandObserver>) -> Self {
+        self.observer = observer;
+        self
+    }
+
+    pub fn with_diagnostics(mut self, diagnostics: Arc<dyn EntityDiagnosticReporter>) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn with_gc_observer(mut self, gc_observer: Arc<dyn GcCandidateObserver>) -> Self {
+        self.gc_observer = gc_observer;
+        self
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn WallClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn with_max_cas_retries(mut self, max_cas_retries: usize) -> Self {
+        self.max_cas_retries = max_cas_retries;
+        self
     }
 }
 

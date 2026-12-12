@@ -188,6 +188,16 @@ impl Drop for ResolutionLease {
     }
 }
 
+/// Identifies the view incarnation and destination targeted by a `RefreshLease`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefreshLeaseTarget {
+    pub project_id: Arc<str>,
+    pub view_id: Arc<str>,
+    pub instance_id: Arc<str>,
+    pub incarnation: Arc<str>,
+    pub destination: Arc<str>,
+}
+
 /// Typed pull-first lease for a compatible `(project_id, view_id, instance_id, incarnation)` refresh batch.
 ///
 /// Dropping the lease without calling `complete` or `fail` automatically calls
@@ -204,20 +214,16 @@ pub struct RefreshLease {
 
 impl RefreshLease {
     pub fn new(
-        project_id: Arc<str>,
-        view_id: Arc<str>,
-        instance_id: Arc<str>,
-        incarnation: Arc<str>,
-        destination: Arc<str>,
+        target: RefreshLeaseTarget,
         items: Vec<RefreshWorkItem>,
         backend: Box<dyn RefreshLeaseBackend>,
     ) -> Self {
         Self {
-            project_id,
-            view_id,
-            instance_id,
-            incarnation,
-            destination,
+            project_id: target.project_id,
+            view_id: target.view_id,
+            instance_id: target.instance_id,
+            incarnation: target.incarnation,
+            destination: target.destination,
             items,
             backend: Some(backend),
         }

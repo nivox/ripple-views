@@ -5,7 +5,7 @@ use super::{
     demand::{
         DemandWriteError, DemandWriter, KeyDemandFailure, SourceDemandDelta, ViewDemandDelta,
     },
-    observer::{EntityDiagnostic, EntityDiagnosticReporter},
+    observer::{EntityDiagnostic, EntityDiagnosticReporter, NoopEntityDiagnosticReporter},
 };
 use crate::{
     config::{
@@ -218,37 +218,55 @@ struct DefaultChangeIngestorInner {
     metadata_limits: MetadataLimits,
 }
 
-impl DefaultChangeIngestor {
+/// Builder for `DefaultChangeIngestor` with sensible defaults for optional collaborators and config.
+pub struct DefaultChangeIngestorBuilder {
+    catalog: CompiledCatalogHandle,
+    projects: Arc<dyn ProjectStore>,
+    demand_writer: DemandWriter,
+    diagnostics: Arc<dyn EntityDiagnosticReporter>,
+    metadata_limits: MetadataLimits,
+    coalescing: CoalescerConfig,
+}
+
+impl DefaultChangeIngestorBuilder {
     pub fn new(
         catalog: CompiledCatalogHandle,
         projects: Arc<dyn ProjectStore>,
         demand_writer: DemandWriter,
-        diagnostics: Arc<dyn EntityDiagnosticReporter>,
-        metadata_limits: MetadataLimits,
     ) -> Self {
-        Self::with_coalescing(
+        Self {
             catalog,
             projects,
             demand_writer,
-            diagnostics,
-            metadata_limits,
-            CoalescerConfig::default(),
-        )
+            diagnostics: Arc::new(NoopEntityDiagnosticReporter),
+            metadata_limits: MetadataLimits::default(),
+            coalescing: CoalescerConfig::default(),
+        }
     }
 
-    pub fn with_coalescing(
-        catalog: CompiledCatalogHandle,
-        projects: Arc<dyn ProjectStore>,
-        demand_writer: DemandWriter,
-        diagnostics: Arc<dyn EntityDiagnosticReporter>,
-        metadata_limits: MetadataLimits,
-        coalescing: CoalescerConfig,
-    ) -> Self {
+    pub fn with_diagnostics(mut self, diagnostics: Arc<dyn EntityDiagnosticReporter>) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    pub fn with_metadata_limits(mut self, metadata_limits: MetadataLimits) -> Self {
+        self.metadata_limits = metadata_limits;
+        self
+    }
+
+    pub fn with_coalescing(mut self, coalescing: CoalescerConfig) -> Self {
+        self.coalescing = coalescing;
+        self
+    }
+
+    pub fn build(self) -> DefaultChangeIngestor {
+        let metadata_limits = self.metadata_limits;
+        let coalescing = self.coalescing;
         let inner = Arc::new(DefaultChangeIngestorInner {
-            catalog,
-            projects,
-            demand_writer,
-            diagnostics,
+            catalog: self.catalog,
+            projects: self.projects,
+            demand_writer: self.demand_writer,
+            diagnostics: self.diagnostics,
             metadata_limits,
         });
         let coalescer = if coalescing.enabled {
@@ -267,7 +285,25 @@ impl DefaultChangeIngestor {
         } else {
             None
         };
-        Self { inner, coalescer }
+        DefaultChangeIngestor { inner, coalescer }
+    }
+}
+
+impl DefaultChangeIngestor {
+    pub fn new(
+        catalog: CompiledCatalogHandle,
+        projects: Arc<dyn ProjectStore>,
+        demand_writer: DemandWriter,
+    ) -> Self {
+        Self::builder(catalog, projects, demand_writer).build()
+    }
+
+    pub fn builder(
+        catalog: CompiledCatalogHandle,
+        projects: Arc<dyn ProjectStore>,
+        demand_writer: DemandWriter,
+    ) -> DefaultChangeIngestorBuilder {
+        DefaultChangeIngestorBuilder::new(catalog, projects, demand_writer)
     }
 }
 
