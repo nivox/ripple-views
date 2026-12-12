@@ -117,25 +117,18 @@ fn plan_coalesced_changes(
 ) -> (IngestionPlan, HashMap<ViewEntityRef, Vec<EntityRef>>) {
     let mut resolved_projects = HashMap::new();
     let mut project_errors = Vec::new();
-    for entity in coalesced.keys() {
-        if resolved_projects.contains_key(&entity.project_id) {
-            continue;
-        }
-        if let Some(project) = projects.get(&entity.project_id) {
-            let resolved = catalog.resolve_project(project);
-            if resolved.has_errors() {
-                project_errors.extend(resolved.errors().iter().cloned());
-            }
-            resolved_projects.insert(entity.project_id.clone(), resolved);
-        }
-    }
-
     let mut source_deltas: HashMap<EntityRef, SourceDemandDelta> = HashMap::new();
     let mut view_deltas: HashMap<ViewEntityRef, ViewDemandDelta> = HashMap::new();
     let mut view_to_entities: HashMap<ViewEntityRef, Vec<EntityRef>> = HashMap::new();
 
     for (entity, ChangeDelta { bounds, metadata }) in coalesced {
-        let Some(resolved) = resolved_projects.get(&entity.project_id) else {
+        let Some(resolved) = super::resolve_project_cached(
+            &entity.project_id,
+            catalog,
+            projects,
+            &mut resolved_projects,
+            &mut |err| project_errors.push(err),
+        ) else {
             continue;
         };
 
@@ -206,11 +199,11 @@ pub fn plan_ingestion(
 
 /// Default `ChangeIngestor` implementation.
 pub struct DefaultChangeIngestor {
-    inner: Arc<DefaultChangeIngestorInner>,
+    executor: Arc<ChangeIngestionExecutor>,
     coalescer: Option<Arc<KeyedCoalescer<EntityRef, ChangeDelta, IngestKeyError>>>,
 }
 
-struct DefaultChangeIngestorInner {
+struct ChangeIngestionExecutor {
     catalog: CompiledCatalogHandle,
     projects: Arc<dyn ProjectStore>,
     demand_writer: DemandWriter,
@@ -262,7 +255,7 @@ impl DefaultChangeIngestorBuilder {
     pub fn build(self) -> DefaultChangeIngestor {
         let metadata_limits = self.metadata_limits;
         let coalescing = self.coalescing;
-        let inner = Arc::new(DefaultChangeIngestorInner {
+        let executor = Arc::new(ChangeIngestionExecutor {
             catalog: self.catalog,
             projects: self.projects,
             demand_writer: self.demand_writer,
@@ -270,14 +263,14 @@ impl DefaultChangeIngestorBuilder {
             metadata_limits,
         });
         let coalescer = if coalescing.enabled {
-            let wave_inner = inner.clone();
+            let wave_executor = executor.clone();
             Some(KeyedCoalescer::new(
                 coalescing,
                 move |acc: &mut ChangeDelta, next| acc.merge(next, &metadata_limits),
                 move |deltas, handle| {
-                    let inner = wave_inner.clone();
+                    let executor = wave_executor.clone();
                     Box::pin(async move {
-                        inner.execute_wave(deltas, handle).await;
+                        executor.execute_wave(deltas, handle).await;
                     })
                 },
                 || IngestKeyError::ConfigStore("ingestion coalescer wave panicked".into()),
@@ -285,7 +278,10 @@ impl DefaultChangeIngestorBuilder {
         } else {
             None
         };
-        DefaultChangeIngestor { inner, coalescer }
+        DefaultChangeIngestor {
+            executor,
+            coalescer,
+        }
     }
 }
 
@@ -307,19 +303,69 @@ impl DefaultChangeIngestor {
     }
 }
 
-impl DefaultChangeIngestorInner {
+impl ChangeIngestionExecutor {
+    async fn load_projects<'a>(
+        &self,
+        project_ids: impl Iterator<Item = &'a str>,
+    ) -> Result<HashMap<Arc<str>, Project>, ConfigStoreError> {
+        let unique: HashSet<&str> = project_ids.collect();
+        let ids: Vec<&str> = unique.into_iter().collect();
+        self.projects.get_projects(&ids).await
+    }
+
+    fn report_project_errors(&self, errors: Vec<ProjectViewError>) {
+        if !errors.is_empty() {
+            let diags: Vec<EntityDiagnostic> = errors
+                .into_iter()
+                .map(EntityDiagnostic::ProjectView)
+                .collect();
+            self.diagnostics.report(&diags);
+        }
+    }
+
+    async fn apply_demands(
+        &self,
+        source_deltas: HashMap<EntityRef, SourceDemandDelta>,
+        view_deltas: HashMap<ViewEntityRef, ViewDemandDelta>,
+    ) -> (
+        Result<(), DemandWriteError<EntityRef>>,
+        Result<(), DemandWriteError<ViewEntityRef>>,
+    ) {
+        tokio::join!(
+            self.demand_writer.apply_source_demands(source_deltas),
+            self.demand_writer.apply_view_demands(view_deltas),
+        )
+    }
+
+    async fn execute_direct(&self, changes: &[Change]) -> Result<(), IngestError> {
+        let catalog = self.catalog.current();
+        let projects = self
+            .load_projects(changes.iter().map(|c| c.entity.project_id.as_ref()))
+            .await?;
+
+        let plan = plan_ingestion(changes, &catalog, &projects, &self.metadata_limits);
+        self.report_project_errors(plan.project_errors);
+
+        if plan.source_deltas.is_empty() && plan.view_deltas.is_empty() {
+            return Ok(());
+        }
+
+        let (src_res, view_res) = self
+            .apply_demands(plan.source_deltas, plan.view_deltas)
+            .await;
+        combine_demand_results(src_res, view_res)
+    }
+
     async fn execute_wave(
         &self,
         deltas: HashMap<EntityRef, ChangeDelta>,
         mut handle: WaveHandle<EntityRef, ChangeDelta, IngestKeyError>,
     ) {
         let catalog = self.catalog.current();
-        let mut unique_projects: HashSet<&str> = HashSet::new();
-        for entity in deltas.keys() {
-            unique_projects.insert(entity.project_id.as_ref());
-        }
-        let project_ids: Vec<&str> = unique_projects.into_iter().collect();
-        let projects = match self.projects.get_projects(&project_ids).await {
+        let projects = match self
+            .load_projects(deltas.keys().map(|e| e.project_id.as_ref()))
+            .await
+        {
             Ok(p) => p,
             Err(err) => {
                 handle.complete_all_err(IngestKeyError::ConfigStore(err.to_string()));
@@ -330,80 +376,18 @@ impl DefaultChangeIngestorInner {
         let all_keys: Vec<EntityRef> = deltas.keys().cloned().collect();
         let (plan, view_to_entities) =
             plan_coalesced_changes(deltas, &catalog, &projects, &self.metadata_limits);
-        if !plan.project_errors.is_empty() {
-            let diags: Vec<EntityDiagnostic> = plan
-                .project_errors
-                .into_iter()
-                .map(EntityDiagnostic::ProjectView)
-                .collect();
-            self.diagnostics.report(&diags);
-        }
+        self.report_project_errors(plan.project_errors);
 
         if plan.source_deltas.is_empty() && plan.view_deltas.is_empty() {
             handle.complete_ok(all_keys);
             return;
         }
 
-        let (src_res, view_res) = tokio::join!(
-            self.demand_writer.apply_source_demands(plan.source_deltas),
-            self.demand_writer.apply_view_demands(plan.view_deltas),
-        );
-
-        let mut source_failures: HashMap<EntityRef, KeyDemandFailure> = HashMap::new();
-        if let Err(err) = src_res {
-            for (k, e) in err.store_errors {
-                source_failures.insert(k, KeyDemandFailure::Store(e.kind(), e.to_string()));
-            }
-            for k in err.cas_exhausted {
-                source_failures.insert(k, KeyDemandFailure::CasExhausted);
-            }
-        }
-
-        let mut view_failures_by_entity: HashMap<
-            EntityRef,
-            Vec<(ViewEntityRef, KeyDemandFailure)>,
-        > = HashMap::new();
-        if let Err(err) = view_res {
-            for (vk, e) in err.store_errors {
-                let failure = KeyDemandFailure::Store(e.kind(), e.to_string());
-                if let Some(entities) = view_to_entities.get(&vk) {
-                    for entity in entities {
-                        view_failures_by_entity
-                            .entry(entity.clone())
-                            .or_default()
-                            .push((vk.clone(), failure.clone()));
-                    }
-                }
-            }
-            for vk in err.cas_exhausted {
-                if let Some(entities) = view_to_entities.get(&vk) {
-                    for entity in entities {
-                        view_failures_by_entity
-                            .entry(entity.clone())
-                            .or_default()
-                            .push((vk.clone(), KeyDemandFailure::CasExhausted));
-                    }
-                }
-            }
-        }
-
-        let mut ok_keys = Vec::new();
-        let mut err_keys = Vec::new();
-        for key in all_keys {
-            let source_error = source_failures.remove(&key);
-            let view_errors = view_failures_by_entity.remove(&key).unwrap_or_default();
-            if source_error.is_none() && view_errors.is_empty() {
-                ok_keys.push(key);
-            } else {
-                err_keys.push((
-                    key,
-                    IngestKeyError::Demand {
-                        source_error,
-                        view_errors,
-                    },
-                ));
-            }
-        }
+        let (src_res, view_res) = self
+            .apply_demands(plan.source_deltas, plan.view_deltas)
+            .await;
+        let (ok_keys, err_keys) =
+            partition_wave_outcomes(all_keys, &view_to_entities, src_res, view_res);
 
         if !ok_keys.is_empty() {
             handle.complete_ok(ok_keys);
@@ -414,6 +398,154 @@ impl DefaultChangeIngestorInner {
     }
 }
 
+fn collect_source_failures(
+    res: Result<(), DemandWriteError<EntityRef>>,
+) -> HashMap<EntityRef, KeyDemandFailure> {
+    let mut failures = HashMap::new();
+    let Err(err) = res else { return failures };
+    for (k, e) in err.store_errors {
+        failures.insert(k, KeyDemandFailure::Store(e.kind(), e.to_string()));
+    }
+    for k in err.cas_exhausted {
+        failures.insert(k, KeyDemandFailure::CasExhausted);
+    }
+    failures
+}
+
+fn collect_view_failures(
+    res: Result<(), DemandWriteError<ViewEntityRef>>,
+    view_to_entities: &HashMap<ViewEntityRef, Vec<EntityRef>>,
+) -> HashMap<EntityRef, Vec<(ViewEntityRef, KeyDemandFailure)>> {
+    let mut by_entity: HashMap<EntityRef, Vec<(ViewEntityRef, KeyDemandFailure)>> = HashMap::new();
+    let Err(err) = res else { return by_entity };
+    let mut push = |vk: ViewEntityRef, failure: KeyDemandFailure| {
+        if let Some(entities) = view_to_entities.get(&vk) {
+            for entity in entities {
+                by_entity
+                    .entry(entity.clone())
+                    .or_default()
+                    .push((vk.clone(), failure.clone()));
+            }
+        }
+    };
+    for (vk, e) in err.store_errors {
+        push(vk, KeyDemandFailure::Store(e.kind(), e.to_string()));
+    }
+    for vk in err.cas_exhausted {
+        push(vk, KeyDemandFailure::CasExhausted);
+    }
+    by_entity
+}
+
+fn partition_wave_outcomes(
+    all_keys: Vec<EntityRef>,
+    view_to_entities: &HashMap<ViewEntityRef, Vec<EntityRef>>,
+    src_res: Result<(), DemandWriteError<EntityRef>>,
+    view_res: Result<(), DemandWriteError<ViewEntityRef>>,
+) -> (Vec<EntityRef>, Vec<(EntityRef, IngestKeyError)>) {
+    let mut source_failures = collect_source_failures(src_res);
+    let mut view_failures_by_entity = collect_view_failures(view_res, view_to_entities);
+
+    let mut ok_keys = Vec::new();
+    let mut err_keys = Vec::new();
+    for key in all_keys {
+        let source_error = source_failures.remove(&key);
+        let view_errors = view_failures_by_entity.remove(&key).unwrap_or_default();
+        if source_error.is_none() && view_errors.is_empty() {
+            ok_keys.push(key);
+        } else {
+            err_keys.push((
+                key,
+                IngestKeyError::Demand {
+                    source_error,
+                    view_errors,
+                },
+            ));
+        }
+    }
+    (ok_keys, err_keys)
+}
+
+fn combine_demand_results(
+    src_res: Result<(), DemandWriteError<EntityRef>>,
+    view_res: Result<(), DemandWriteError<ViewEntityRef>>,
+) -> Result<(), IngestError> {
+    match (src_res, view_res) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(source_error), Ok(())) => Err(IngestError::SourceStore(source_error)),
+        (Ok(()), Err(view_error)) => Err(IngestError::ViewStore(view_error)),
+        (Err(source_error), Err(view_error)) => Err(IngestError::PartialFailure {
+            source_error,
+            view_error,
+        }),
+    }
+}
+
+fn reassemble_ingest_error(errors: Vec<(EntityRef, IngestKeyError)>) -> Result<(), IngestError> {
+    if errors.is_empty() {
+        return Ok(());
+    }
+
+    let mut src_store_errors = Vec::new();
+    let mut src_cas_exhausted = Vec::new();
+    let mut view_store_errors = Vec::new();
+    let mut view_cas_exhausted = Vec::new();
+    let mut config_err = None;
+
+    for (entity, err) in errors {
+        match err {
+            IngestKeyError::ConfigStore(msg) => {
+                if config_err.is_none() {
+                    config_err = Some(msg);
+                }
+            }
+            IngestKeyError::Demand {
+                source_error,
+                view_errors,
+            } => {
+                if let Some(se) = source_error {
+                    match se {
+                        KeyDemandFailure::Store(kind, msg) => {
+                            src_store_errors.push((entity, StoreError::with_kind(kind, msg)));
+                        }
+                        KeyDemandFailure::CasExhausted => src_cas_exhausted.push(entity),
+                    }
+                }
+                for (vk, ve) in view_errors {
+                    match ve {
+                        KeyDemandFailure::Store(kind, msg) => {
+                            view_store_errors.push((vk, StoreError::with_kind(kind, msg)));
+                        }
+                        KeyDemandFailure::CasExhausted => view_cas_exhausted.push(vk),
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(msg) = config_err {
+        return Err(IngestError::ConfigStore(ConfigStoreError::new(msg)));
+    }
+
+    let src_res = if src_store_errors.is_empty() && src_cas_exhausted.is_empty() {
+        Ok(())
+    } else {
+        Err(DemandWriteError {
+            store_errors: src_store_errors,
+            cas_exhausted: src_cas_exhausted,
+        })
+    };
+    let view_res = if view_store_errors.is_empty() && view_cas_exhausted.is_empty() {
+        Ok(())
+    } else {
+        Err(DemandWriteError {
+            store_errors: view_store_errors,
+            cas_exhausted: view_cas_exhausted,
+        })
+    };
+    combine_demand_results(src_res, view_res)
+}
+
 #[async_trait]
 impl ChangeIngestor for DefaultChangeIngestor {
     async fn ingest_changes(&self, changes: &[Change]) -> Result<(), IngestError> {
@@ -422,118 +554,11 @@ impl ChangeIngestor for DefaultChangeIngestor {
         }
 
         if let Some(coalescer) = &self.coalescer {
-            let deltas = coalesce_changes(changes, &self.inner.metadata_limits);
+            let deltas = coalesce_changes(changes, &self.executor.metadata_limits);
             let errors = coalescer.submit(deltas).await;
-            if errors.is_empty() {
-                return Ok(());
-            }
-
-            let mut src_store_errors = Vec::new();
-            let mut src_cas_exhausted = Vec::new();
-            let mut view_store_errors = Vec::new();
-            let mut view_cas_exhausted = Vec::new();
-            let mut config_err = None;
-
-            for (entity, err) in errors {
-                match err {
-                    IngestKeyError::ConfigStore(msg) => {
-                        if config_err.is_none() {
-                            config_err = Some(msg);
-                        }
-                    }
-                    IngestKeyError::Demand {
-                        source_error,
-                        view_errors,
-                    } => {
-                        if let Some(se) = source_error {
-                            match se {
-                                KeyDemandFailure::Store(kind, msg) => {
-                                    src_store_errors
-                                        .push((entity, StoreError::with_kind(kind, msg)));
-                                }
-                                KeyDemandFailure::CasExhausted => src_cas_exhausted.push(entity),
-                            }
-                        }
-                        for (vk, ve) in view_errors {
-                            match ve {
-                                KeyDemandFailure::Store(kind, msg) => {
-                                    view_store_errors.push((vk, StoreError::with_kind(kind, msg)));
-                                }
-                                KeyDemandFailure::CasExhausted => view_cas_exhausted.push(vk),
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let Some(msg) = config_err {
-                return Err(IngestError::ConfigStore(ConfigStoreError::new(msg)));
-            }
-
-            let has_src = !src_store_errors.is_empty() || !src_cas_exhausted.is_empty();
-            let has_view = !view_store_errors.is_empty() || !view_cas_exhausted.is_empty();
-            return match (has_src, has_view) {
-                (true, false) => Err(IngestError::SourceStore(DemandWriteError {
-                    store_errors: src_store_errors,
-                    cas_exhausted: src_cas_exhausted,
-                })),
-                (false, true) => Err(IngestError::ViewStore(DemandWriteError {
-                    store_errors: view_store_errors,
-                    cas_exhausted: view_cas_exhausted,
-                })),
-                (true, true) => Err(IngestError::PartialFailure {
-                    source_error: DemandWriteError {
-                        store_errors: src_store_errors,
-                        cas_exhausted: src_cas_exhausted,
-                    },
-                    view_error: DemandWriteError {
-                        store_errors: view_store_errors,
-                        cas_exhausted: view_cas_exhausted,
-                    },
-                }),
-                (false, false) => Ok(()),
-            };
+            return reassemble_ingest_error(errors);
         }
 
-        let catalog = self.inner.catalog.current();
-        let mut unique_projects: HashSet<&str> = HashSet::new();
-        for change in changes {
-            unique_projects.insert(change.entity.project_id.as_ref());
-        }
-        let project_ids: Vec<&str> = unique_projects.into_iter().collect();
-        let projects = self.inner.projects.get_projects(&project_ids).await?;
-
-        let plan = plan_ingestion(changes, &catalog, &projects, &self.inner.metadata_limits);
-        if !plan.project_errors.is_empty() {
-            let diags: Vec<EntityDiagnostic> = plan
-                .project_errors
-                .into_iter()
-                .map(EntityDiagnostic::ProjectView)
-                .collect();
-            self.inner.diagnostics.report(&diags);
-        }
-
-        if plan.source_deltas.is_empty() && plan.view_deltas.is_empty() {
-            return Ok(());
-        }
-
-        let (src_res, view_res) = tokio::join!(
-            self.inner
-                .demand_writer
-                .apply_source_demands(plan.source_deltas),
-            self.inner
-                .demand_writer
-                .apply_view_demands(plan.view_deltas),
-        );
-
-        match (src_res, view_res) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(source_error), Ok(())) => Err(IngestError::SourceStore(source_error)),
-            (Ok(()), Err(view_error)) => Err(IngestError::ViewStore(view_error)),
-            (Err(source_error), Err(view_error)) => Err(IngestError::PartialFailure {
-                source_error,
-                view_error,
-            }),
-        }
+        self.executor.execute_direct(changes).await
     }
 }

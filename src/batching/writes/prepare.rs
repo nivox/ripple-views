@@ -1,12 +1,12 @@
 use super::{NativeWrite, PreparedWrite, WriteCaller, WriteJob, WriteRouting, key_of};
 use crate::{
     batching::{
-        pipeline::{DemandAcceptor, Inbox},
+        pipeline::{DemandAcceptor, Inbox, PrepareBatch, run_prepare},
         trace::BatchTracer,
     },
     store::ConditionalWrite,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 struct BatchBuilder<K, E> {
     jobs: Vec<WriteJob<K, E>>,
@@ -16,16 +16,9 @@ struct BatchBuilder<K, E> {
     state_key: fn(&E) -> &K,
 }
 
-impl<K: Clone + Ord, E> BatchBuilder<K, E> {
-    fn new(max_items: usize, state_key: fn(&E) -> &K) -> Self {
-        Self {
-            jobs: Vec::new(),
-            owners: BTreeMap::new(),
-            items: 0,
-            max_items,
-            state_key,
-        }
-    }
+impl<K: Clone + Ord, E> PrepareBatch for BatchBuilder<K, E> {
+    type Job = WriteJob<K, E>;
+    type Prepared = PreparedWrite<K, E>;
 
     fn is_empty(&self) -> bool {
         self.jobs.is_empty()
@@ -66,40 +59,6 @@ impl<K: Clone + Ord, E> BatchBuilder<K, E> {
             }
         }
         self.jobs.push(job);
-    }
-
-    fn add_or_defer(&mut self, job: WriteJob<K, E>, deferred: &mut VecDeque<WriteJob<K, E>>) {
-        if self.can_fit(&job) {
-            self.push(job);
-        } else {
-            deferred.push_back(job);
-        }
-    }
-
-    fn seed_from_deferred(&mut self, deferred: &mut VecDeque<WriteJob<K, E>>) {
-        let pending = deferred.len();
-        for _ in 0..pending {
-            let Some(job) = deferred.pop_front() else {
-                break;
-            };
-            if !self.is_full() && self.can_fit(&job) {
-                self.push(job);
-            } else {
-                deferred.push_back(job);
-            }
-        }
-    }
-
-    fn drain_ready(
-        &mut self,
-        inbox: &mut Inbox<WriteJob<K, E>>,
-        deferred: &mut VecDeque<WriteJob<K, E>>,
-        max_deferred: usize,
-    ) {
-        while !self.is_full() && deferred.len() < max_deferred {
-            let Some(job) = inbox.try_recv() else { break };
-            self.add_or_defer(job, deferred);
-        }
     }
 
     fn seal(
@@ -154,9 +113,21 @@ impl<K: Clone + Ord, E> BatchBuilder<K, E> {
     }
 }
 
+impl<K: Clone + Ord, E> BatchBuilder<K, E> {
+    fn new(max_items: usize, state_key: fn(&E) -> &K) -> Self {
+        Self {
+            jobs: Vec::new(),
+            owners: BTreeMap::new(),
+            items: 0,
+            max_items,
+            state_key,
+        }
+    }
+}
+
 pub(super) async fn run<K, E>(
-    mut inbox: Inbox<WriteJob<K, E>>,
-    mut demand: DemandAcceptor<PreparedWrite<K, E>>,
+    inbox: Inbox<WriteJob<K, E>>,
+    demand: DemandAcceptor<PreparedWrite<K, E>>,
     max_items: usize,
     max_deferred: usize,
     state_key: fn(&E) -> &K,
@@ -165,74 +136,10 @@ pub(super) async fn run<K, E>(
     K: Clone + Ord + Send + 'static,
     E: Send + 'static,
 {
-    let mut deferred: VecDeque<WriteJob<K, E>> = VecDeque::new();
-    let mut inbox_closed = false;
-
-    loop {
-        let mut batch = BatchBuilder::new(max_items, state_key);
-        let mut collection_started = None;
-
-        if !deferred.is_empty() {
-            collection_started = tracer.collection_started();
-            batch.seed_from_deferred(&mut deferred);
-        }
-
-        if batch.is_empty() {
-            if inbox_closed {
-                break;
-            }
-            let Some(first) = inbox.recv().await else {
-                break;
-            };
-            collection_started = tracer.collection_started();
-            batch.push(first);
-        }
-
-        if !inbox_closed {
-            batch.drain_ready(&mut inbox, &mut deferred, max_deferred);
-        }
-
-        let mut ticket = demand.try_accept();
-        if ticket.is_none() && !inbox_closed {
-            while !batch.is_full() && deferred.len() < max_deferred {
-                tokio::select! {
-                    biased;
-                    accepted = demand.accept() => {
-                        let Some(t) = accepted else { return };
-                        batch.drain_ready(&mut inbox, &mut deferred, max_deferred);
-                        ticket = Some(t);
-                        break;
-                    }
-                    job = inbox.recv() => {
-                        match job {
-                            Some(job) => batch.add_or_defer(job, &mut deferred),
-                            None => {
-                                inbox_closed = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let prepared = batch.seal(
-            &tracer,
-            || inbox.queued_len() + deferred.len(),
-            collection_started,
-        );
-
-        let ticket = match ticket {
-            Some(t) => t,
-            None => match demand.accept().await {
-                Some(t) => t,
-                None => return,
-            },
-        };
-        if !ticket.deliver(prepared) {
-            return;
-        }
-    }
+    run_prepare(inbox, demand, max_deferred, tracer, || {
+        BatchBuilder::new(max_items, state_key)
+    })
+    .await;
 }
 
 #[cfg(test)]

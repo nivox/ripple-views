@@ -1,5 +1,5 @@
-use crate::store::StoreError;
-use std::future::Future;
+use crate::{batching::trace::BatchTracer, store::StoreError};
+use std::{collections::VecDeque, future::Future};
 use tokio::{
     sync::{Mutex, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -228,4 +228,131 @@ where
     }));
 
     LaneHandle::new(intake, direct_threshold, tasks)
+}
+
+pub(super) trait PrepareBatch {
+    type Job;
+    type Prepared;
+
+    fn is_empty(&self) -> bool;
+    fn is_full(&self) -> bool;
+    fn can_fit(&self, job: &Self::Job) -> bool;
+    fn push(&mut self, job: Self::Job);
+    fn seal(
+        self,
+        tracer: &BatchTracer,
+        remaining: impl FnOnce() -> usize,
+        collection_started: Option<std::time::SystemTime>,
+    ) -> Self::Prepared;
+}
+
+fn add_or_defer<B: PrepareBatch>(batch: &mut B, job: B::Job, deferred: &mut VecDeque<B::Job>) {
+    if batch.can_fit(&job) {
+        batch.push(job);
+    } else {
+        deferred.push_back(job);
+    }
+}
+
+fn seed_from_deferred<B: PrepareBatch>(batch: &mut B, deferred: &mut VecDeque<B::Job>) {
+    let pending = deferred.len();
+    for _ in 0..pending {
+        let Some(job) = deferred.pop_front() else {
+            break;
+        };
+        if !batch.is_full() && batch.can_fit(&job) {
+            batch.push(job);
+        } else {
+            deferred.push_back(job);
+        }
+    }
+}
+
+fn drain_ready<B: PrepareBatch>(
+    batch: &mut B,
+    inbox: &mut Inbox<B::Job>,
+    deferred: &mut VecDeque<B::Job>,
+    max_deferred: usize,
+) {
+    while !batch.is_full() && deferred.len() < max_deferred {
+        let Some(job) = inbox.try_recv() else { break };
+        add_or_defer(batch, job, deferred);
+    }
+}
+
+pub(super) async fn run_prepare<B: PrepareBatch>(
+    mut inbox: Inbox<B::Job>,
+    mut demand: DemandAcceptor<B::Prepared>,
+    max_deferred: usize,
+    tracer: BatchTracer,
+    mut new_batch: impl FnMut() -> B,
+) {
+    let mut deferred: VecDeque<B::Job> = VecDeque::new();
+    let mut inbox_closed = false;
+
+    loop {
+        let mut batch = new_batch();
+        let mut collection_started = None;
+
+        if !deferred.is_empty() {
+            collection_started = tracer.collection_started();
+            seed_from_deferred(&mut batch, &mut deferred);
+        }
+
+        if batch.is_empty() {
+            if inbox_closed {
+                break;
+            }
+            let Some(first) = inbox.recv().await else {
+                break;
+            };
+            collection_started = tracer.collection_started();
+            batch.push(first);
+        }
+
+        if !inbox_closed {
+            drain_ready(&mut batch, &mut inbox, &mut deferred, max_deferred);
+        }
+
+        let mut ticket = demand.try_accept();
+        if ticket.is_none() && !inbox_closed {
+            while !batch.is_full() && deferred.len() < max_deferred {
+                tokio::select! {
+                    biased;
+                    accepted = demand.accept() => {
+                        let Some(t) = accepted else { return };
+                        drain_ready(&mut batch, &mut inbox, &mut deferred, max_deferred);
+                        ticket = Some(t);
+                        break;
+                    }
+                    job = inbox.recv() => {
+                        match job {
+                            Some(job) => add_or_defer(&mut batch, job, &mut deferred),
+                            None => {
+                                inbox_closed = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let prepared = batch.seal(
+            &tracer,
+            || inbox.queued_len() + deferred.len(),
+            collection_started,
+        );
+
+        let ticket = match ticket {
+            Some(t) => t,
+            None => match demand.accept().await {
+                Some(t) => t,
+                None => return,
+            },
+        };
+        if !ticket.deliver(prepared) {
+            return;
+        }
+    }
 }

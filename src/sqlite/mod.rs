@@ -448,6 +448,66 @@ impl SqliteEntityStore {
             .await
             .map_err(StoreError::new)?
     }
+
+    async fn scan_failed<K, E, const N: usize>(
+        &self,
+        table: &'static EntityTableSpec<K, E, N>,
+        filters: &[(&'static str, Option<&str>)],
+        limit: usize,
+    ) -> Result<Vec<PendingEntry<K>>, StoreError>
+    where
+        K: Send + 'static,
+    {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let owned_filters: Vec<(&'static str, Option<String>)> = filters
+            .iter()
+            .map(|(col, val)| (*col, val.map(ToOwned::to_owned)))
+            .collect();
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.reader
+            .run(move |conn| {
+                let mut sql = format!(
+                    "SELECT {keys}, {eligible_at}, {pending_since} FROM {name} WHERE {failed} = 1",
+                    keys = table.key_columns.join(", "),
+                    eligible_at = table.eligible_at_column,
+                    pending_since = table.pending_since_column,
+                    name = table.name,
+                    failed = table.failed_column,
+                );
+                let mut order_cols = Vec::new();
+                for (col, val) in &owned_filters {
+                    if val.is_some() {
+                        sql.push_str(" AND ");
+                        sql.push_str(col);
+                        sql.push_str(" = ?");
+                    } else {
+                        order_cols.push(format!("{col} ASC"));
+                    }
+                }
+                order_cols.push(format!("{} ASC", table.eligible_at_column));
+                sql.push_str(" ORDER BY ");
+                sql.push_str(&order_cols.join(", "));
+                sql.push_str(" LIMIT ?");
+
+                let mut params: Vec<SqlValue<'_>> = owned_filters
+                    .iter()
+                    .filter_map(|(_, val)| val.as_deref().map(|s| SqlValue(ValueRef::from(s))))
+                    .collect();
+                params.push(SqlValue(ValueRef::Integer(limit_i64)));
+
+                let mut stmt = conn.prepare_cached(&sql).map_err(StoreError::new)?;
+                let mut rows = stmt
+                    .query(params_from_iter(params))
+                    .map_err(StoreError::new)?;
+                let mut results = Vec::new();
+                collect_pending_rows(table, &mut rows, &mut results)?;
+                Ok(results)
+            })
+            .await
+            .map_err(StoreError::new)?
+    }
 }
 
 fn collect_pending_rows<K, E, const N: usize>(

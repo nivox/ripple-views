@@ -42,11 +42,13 @@ pub use resolve::{
 };
 
 use crate::{
-    config::{CompiledCatalogHandle, ProjectStore},
-    model::{Change, MetadataLimits, SystemWallClock, WallClock, WallTime},
+    config::{
+        CompiledCatalog, CompiledCatalogHandle, ProjectStore, ProjectViewError, ResolvedProject,
+    },
+    model::{Change, MetadataLimits, Project, SystemWallClock, WallClock, WallTime},
     store::{SourceEntityStore, ViewEntityStore},
 };
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 /// Shared dependencies used to construct `EntityManager` and its default components.
 #[derive(Clone)]
@@ -420,4 +422,22 @@ impl EntityManager {
     pub fn gc(&self) -> Arc<dyn GarbageCollector> {
         self.gc.clone()
     }
+}
+
+pub(super) fn resolve_project_cached<'a, 'c>(
+    project_id: &Arc<str>,
+    catalog: &'c CompiledCatalog,
+    projects: &'c HashMap<Arc<str>, Project>,
+    cache: &'a mut HashMap<Arc<str>, ResolvedProject<'c>>,
+    on_error: &mut impl FnMut(ProjectViewError),
+) -> Option<&'a ResolvedProject<'c>> {
+    if !cache.contains_key(project_id) {
+        let project = projects.get(project_id)?;
+        let resolved = catalog.resolve_project(project);
+        for err in resolved.errors() {
+            on_error(err.clone());
+        }
+        cache.insert(project_id.clone(), resolved);
+    }
+    cache.get(project_id)
 }

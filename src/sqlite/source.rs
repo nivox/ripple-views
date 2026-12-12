@@ -1,4 +1,4 @@
-use super::{EntityTableSpec, SqliteEntityStore, collect_pending_rows};
+use super::{EntityTableSpec, SqliteEntityStore};
 use crate::{
     model::{EntityRef, SourceEntityState, WallTime},
     store::{
@@ -88,51 +88,9 @@ impl SqliteSourceEntityStore {
         project_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PendingEntry<EntityRef>>, StoreError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let project_id = project_id.map(ToOwned::to_owned);
-        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         self.db
-            .reader
-            .run(move |conn| {
-                let mut results = Vec::new();
-                match project_id {
-                    Some(pid) => {
-                        let mut stmt = conn
-                            .prepare_cached(
-                                "SELECT project_id, entity_type, entity_id, eligible_at, pending_since
-                                 FROM source_entities
-                                 WHERE failed = 1 AND project_id = ?
-                                 ORDER BY eligible_at ASC
-                                 LIMIT ?",
-                            )
-                            .map_err(StoreError::new)?;
-                        let mut rows = stmt
-                            .query(rusqlite::params![pid, limit_i64])
-                            .map_err(StoreError::new)?;
-                        collect_pending_rows(&TABLE, &mut rows, &mut results)?;
-                    }
-                    None => {
-                        let mut stmt = conn
-                            .prepare_cached(
-                                "SELECT project_id, entity_type, entity_id, eligible_at, pending_since
-                                 FROM source_entities
-                                 WHERE failed = 1
-                                 ORDER BY project_id ASC, eligible_at ASC
-                                 LIMIT ?",
-                            )
-                            .map_err(StoreError::new)?;
-                        let mut rows = stmt
-                            .query(rusqlite::params![limit_i64])
-                            .map_err(StoreError::new)?;
-                        collect_pending_rows(&TABLE, &mut rows, &mut results)?;
-                    }
-                }
-                Ok(results)
-            })
+            .scan_failed(&TABLE, &[("project_id", project_id)], limit)
             .await
-            .map_err(StoreError::new)?
     }
 }
 

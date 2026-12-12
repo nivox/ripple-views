@@ -133,27 +133,17 @@ pub fn plan_resolution_targets(
             continue;
         };
 
-        if !resolved_projects.contains_key(&page.source.project_id) {
-            if let Some(project) = projects.get(&page.source.project_id) {
-                let resolved = catalog.resolve_project(project);
-                if resolved.has_errors() {
-                    plan.diagnostics.extend(
-                        resolved
-                            .errors()
-                            .iter()
-                            .cloned()
-                            .map(EntityDiagnostic::ProjectView),
-                    );
-                }
-                resolved_projects.insert(page.source.project_id.clone(), resolved);
-            } else {
-                plan.gc_candidates
-                    .push(GcCandidate::Source(page.source.clone()));
-                continue;
-            }
-        }
-
-        let resolved = &resolved_projects[&page.source.project_id];
+        let Some(resolved) = super::resolve_project_cached(
+            &page.source.project_id,
+            catalog,
+            projects,
+            &mut resolved_projects,
+            &mut |err| plan.diagnostics.push(EntityDiagnostic::ProjectView(err)),
+        ) else {
+            plan.gc_candidates
+                .push(GcCandidate::Source(page.source.clone()));
+            continue;
+        };
         let mut flagged_source = false;
 
         for (continuation, &bounds) in &page.continuations {
