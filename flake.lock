@@ -16,9 +16,30 @@
         "type": "github"
       }
     },
+    "qlty": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797157363,
+        "narHash": "sha256-kUrolqkLmGlfEm+iEa0xy04Zm110IiTLEqu59xeqav8=",
+        "owner": "nivox",
+        "repo": "qlty-flake",
+        "rev": "e74ebfd2641dac6460d6305960fea41ac114d444",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nivox",
+        "repo": "qlty-flake",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "qlty": "qlty"
       }
     }
   },

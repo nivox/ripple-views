@@ -30,3 +30,9 @@ The shell provides Cargo, rustc, rustfmt, Clippy, rust-analyzer, pkg-config, a C
 compiler, and Rust library sources. Add any additional development dependencies
 to `flake.nix` so the environment remains reproducible. Keep `flake.lock` under
 version control, and update inputs only when needed for the task.
+
+# Review
+
+Run `qlty` as part of the review step to check for code smells and complexity regressions:
+- `qlty smells <path>`: check for smells in the specified path
+- `qlty check`: run linters and analyzers

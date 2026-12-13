@@ -1,9 +1,16 @@
 {
   description = "Rust development environment for Ripple Views";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-  outputs = { nixpkgs, ... }:
+    qlty = {
+      url = "github:nivox/qlty-flake";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = { nixpkgs, qlty, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -31,6 +38,7 @@
               jq
               time
               stdenv.cc
+              qlty.packages.${system}.qlty
             ] ++ lib.optionals stdenv.hostPlatform.isLinux [ util-linux ];
 
             RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
