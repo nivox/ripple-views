@@ -128,6 +128,10 @@ struct FailedEntitiesResponse {
     views: Vec<FailedViewEntry>,
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(role = "scheduler", project_id = %project_id, view_id = query.view_id.as_deref())
+)]
 async fn list_failed(
     State(state): State<SchedulerHttpState>,
     Path(project_id): Path<String>,

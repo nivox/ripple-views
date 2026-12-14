@@ -356,6 +356,60 @@ impl GcServerConfig {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ObservabilityConfig {
+    #[serde(default = "default_service_name")]
+    pub service_name: String,
+    #[serde(default)]
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub otlp_endpoint: Option<String>,
+    #[serde(default = "default_metric_export_interval_ms")]
+    pub metric_export_interval_ms: u64,
+}
+
+fn default_service_name() -> String {
+    "ripple-views-server".to_string()
+}
+
+fn default_metric_export_interval_ms() -> u64 {
+    60_000
+}
+
+impl Default for ObservabilityConfig {
+    fn default() -> Self {
+        Self {
+            service_name: default_service_name(),
+            node_id: None,
+            otlp_endpoint: None,
+            metric_export_interval_ms: default_metric_export_interval_ms(),
+        }
+    }
+}
+
+impl ObservabilityConfig {
+    pub fn validate(&self) -> Result<(), ServerError> {
+        if self.service_name.trim().is_empty() {
+            return Err(ServerError::Config(
+                "observability.service_name must not be empty".into(),
+            ));
+        }
+        if let Some(ep) = &self.otlp_endpoint
+            && ep.trim().is_empty()
+        {
+            return Err(ServerError::Config(
+                "observability.otlp_endpoint must not be empty when set".into(),
+            ));
+        }
+        if self.metric_export_interval_ms < 100 {
+            return Err(ServerError::Config(
+                "observability.metric_export_interval_ms must be >= 100".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ServerConfig {
     #[serde(default)]
@@ -374,6 +428,8 @@ pub struct ServerConfig {
     pub lifecycle: LifecycleServerConfig,
     #[serde(default)]
     pub gc: GcServerConfig,
+    #[serde(default)]
+    pub observability: ObservabilityConfig,
 }
 
 impl ServerConfig {
@@ -391,6 +447,7 @@ impl ServerConfig {
 
     pub fn validate(&self) -> Result<(), ServerError> {
         self.auth.validate()?;
+        self.observability.validate()?;
         if self.storage.read_pool_size == 0 {
             return Err(ServerError::Config(
                 "storage.read_pool_size must be >= 1".into(),

@@ -91,6 +91,15 @@ async fn run_cleanup_worker(
     }
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(
+        role = "housekeeper",
+        project_id = %claim.task.project_id(),
+        view_id = claim.task.view_id().map(|v| v.as_ref()),
+        task_kind = ?claim.task.kind()
+    )
+)]
 async fn execute_cleanup_claim(
     lifecycle: &Arc<dyn LifecycleTaskCoordinator>,
     sources: &Arc<dyn SourceEntityStore>,

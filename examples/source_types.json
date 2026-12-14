@@ -1,0 +1,9 @@
+{
+  "source_types": {
+    "Price": {},
+    "Variant": {},
+    "Product": {},
+    "Store": {},
+    "Category": {}
+  }
+}

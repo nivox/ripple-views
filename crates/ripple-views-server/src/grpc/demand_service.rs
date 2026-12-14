@@ -28,6 +28,7 @@ use tokio::{
 };
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status, Streaming};
+use tracing::Instrument;
 use uuid::Uuid;
 
 const DEFAULT_MAX_BATCH_SIZE: usize = 64;
@@ -153,10 +154,14 @@ impl DemandWorkerService for GrpcDemandWorkerService {
         let drain_rx = self.registry.subscribe_drain();
         let coord = self.coordinator.clone();
         let config = self.config;
-        tokio::spawn(async move {
-            let _guard = guard;
-            run_resolve_stream(inbound, outbound_tx, coord, caps, config, drain_rx).await;
-        });
+        let span = tracing::info_span!("grpc.demand.resolve_stream", role = "scheduler");
+        tokio::spawn(
+            async move {
+                let _guard = guard;
+                run_resolve_stream(inbound, outbound_tx, coord, caps, config, drain_rx).await;
+            }
+            .instrument(span),
+        );
 
         Ok(Response::new(ReceiverStream::new(outbound_rx)))
     }
@@ -191,10 +196,14 @@ impl DemandWorkerService for GrpcDemandWorkerService {
         let drain_rx = self.registry.subscribe_drain();
         let coord = self.coordinator.clone();
         let config = self.config;
-        tokio::spawn(async move {
-            let _guard = guard;
-            run_refresh_stream(inbound, outbound_tx, coord, caps, config, drain_rx).await;
-        });
+        let span = tracing::info_span!("grpc.demand.refresh_stream", role = "scheduler");
+        tokio::spawn(
+            async move {
+                let _guard = guard;
+                run_refresh_stream(inbound, outbound_tx, coord, caps, config, drain_rx).await;
+            }
+            .instrument(span),
+        );
 
         Ok(Response::new(ReceiverStream::new(outbound_rx)))
     }

@@ -4,9 +4,22 @@ version.workspace = true
 edition.workspace = true
 description = "Ripple Views coordination server executable and four-role runtime"
 
+[features]
+default = []
+opentelemetry = [
+    "ripple-views/opentelemetry",
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:tracing-opentelemetry",
+]
+
 [dependencies]
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true }
 ripple-views = { path = "../ripple-views" }
 ripple-views-proto = { path = "../ripple-views-proto" }
 serde.workspace = true
@@ -19,7 +32,8 @@ tonic.workspace = true
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-opentelemetry = { workspace = true, optional = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "registry"] }
 uuid.workspace = true
 
 [dev-dependencies]

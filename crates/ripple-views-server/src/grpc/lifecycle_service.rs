@@ -12,6 +12,7 @@ use ripple_views_proto::ripple::v1::{
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 use tonic::{Request, Response, Status};
+use tracing::Instrument;
 
 /// Unary gRPC handler exposing strictly external lifecycle tasks (`Initialize`, `Backfill`, `Reclaim`).
 #[derive(Clone)]
@@ -110,9 +111,17 @@ impl LifecycleWorkerService for GrpcLifecycleWorkerService {
         request: Request<proto::ReattachLifecycleRequest>,
     ) -> Result<Response<proto::LifecycleClaimResponse>, Status> {
         let token = proto_token_to_domain(request.into_inner().token)?;
+        let span = tracing::info_span!(
+            "grpc.lifecycle.reattach",
+            role = "control-plane",
+            project_id = %token.key.project_id(),
+            view_id = token.key.view_id().map(|v| v.as_ref()),
+            lease_id = %token.lease_id
+        );
         let claim = self
             .coordinator
             .reattach(&token)
+            .instrument(span)
             .await
             .map_err(map_lifecycle_error)?;
         Ok(Response::new(proto::LifecycleClaimResponse {
@@ -127,9 +136,17 @@ impl LifecycleWorkerService for GrpcLifecycleWorkerService {
         let req = request.into_inner();
         let token = proto_token_to_domain(req.token)?;
         let checkpoint = parse_optional_json(req.checkpoint_json.as_deref())?;
+        let span = tracing::info_span!(
+            "grpc.lifecycle.heartbeat",
+            role = "control-plane",
+            project_id = %token.key.project_id(),
+            view_id = token.key.view_id().map(|v| v.as_ref()),
+            lease_id = %token.lease_id
+        );
         let outcome = self
             .coordinator
             .heartbeat(&token, checkpoint)
+            .instrument(span)
             .await
             .map_err(map_lifecycle_error)?;
         Ok(Response::new(heartbeat_outcome_to_proto(outcome)))
@@ -142,8 +159,16 @@ impl LifecycleWorkerService for GrpcLifecycleWorkerService {
         let req = request.into_inner();
         let token = proto_token_to_domain(req.token)?;
         let output = parse_optional_json(req.output_json.as_deref())?;
+        let span = tracing::info_span!(
+            "grpc.lifecycle.complete",
+            role = "control-plane",
+            project_id = %token.key.project_id(),
+            view_id = token.key.view_id().map(|v| v.as_ref()),
+            lease_id = %token.lease_id
+        );
         self.coordinator
             .complete(&token, output)
+            .instrument(span)
             .await
             .map_err(map_lifecycle_error)?;
         Ok(Response::new(proto::CompleteLifecycleResponse {}))
@@ -156,8 +181,16 @@ impl LifecycleWorkerService for GrpcLifecycleWorkerService {
         let req = request.into_inner();
         let token = proto_token_to_domain(req.token)?;
         let checkpoint = parse_optional_json(req.checkpoint_json.as_deref())?;
+        let span = tracing::info_span!(
+            "grpc.lifecycle.fail",
+            role = "control-plane",
+            project_id = %token.key.project_id(),
+            view_id = token.key.view_id().map(|v| v.as_ref()),
+            lease_id = %token.lease_id
+        );
         self.coordinator
             .fail(&token, req.last_error, checkpoint)
+            .instrument(span)
             .await
             .map_err(map_lifecycle_error)?;
         Ok(Response::new(proto::FailLifecycleResponse {}))
@@ -168,8 +201,16 @@ impl LifecycleWorkerService for GrpcLifecycleWorkerService {
         request: Request<proto::AbandonLifecycleRequest>,
     ) -> Result<Response<proto::AbandonLifecycleResponse>, Status> {
         let token = proto_token_to_domain(request.into_inner().token)?;
+        let span = tracing::info_span!(
+            "grpc.lifecycle.abandon",
+            role = "control-plane",
+            project_id = %token.key.project_id(),
+            view_id = token.key.view_id().map(|v| v.as_ref()),
+            lease_id = %token.lease_id
+        );
         self.coordinator
             .abandon(&token)
+            .instrument(span)
             .await
             .map_err(map_lifecycle_error)?;
         Ok(Response::new(proto::AbandonLifecycleResponse {}))

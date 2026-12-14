@@ -5,10 +5,12 @@ pub mod config;
 pub mod error;
 pub mod grpc;
 pub mod http;
+pub mod observability;
 pub mod roles;
 
-pub use config::{CatalogConfig, ServerConfig, StorageMode};
+pub use config::{CatalogConfig, ObservabilityConfig, ServerConfig, StorageMode};
 pub use error::ServerError;
+pub use observability::ObservabilityHandles;
 
 use crate::{
     grpc::{
@@ -63,6 +65,17 @@ impl RippleServer {
         source_clock: Arc<dyn SourceClock>,
     ) -> Result<RunningServer, ServerError> {
         config.validate()?;
+        let observability = ObservabilityHandles::from_config(&config.observability)?;
+        Self::start_with_observability(config, wall_clock, source_clock, observability).await
+    }
+
+    pub async fn start_with_observability(
+        config: ServerConfig,
+        wall_clock: Arc<dyn WallClock>,
+        source_clock: Arc<dyn SourceClock>,
+        observability: ObservabilityHandles,
+    ) -> Result<RunningServer, ServerError> {
+        config.validate()?;
 
         let (control_db, sources_db, views_db) = open_storage(&config).await?;
 
@@ -83,14 +96,16 @@ impl RippleServer {
         let raw_sources: Arc<dyn SourceEntityStore> =
             Arc::new(sources_db.source_builder().build().await?);
         let raw_views: Arc<dyn ViewEntityStore> = Arc::new(views_db.view_builder().build().await?);
-        let batched_sources = Arc::new(BatchedSourceEntityStore::new(
+        let batched_sources = build_batched_sources(
             raw_sources,
             config.storage.source_batching.to_batching_options(),
-        )?);
-        let batched_views = Arc::new(BatchedViewEntityStore::new(
+            &observability,
+        )?;
+        let batched_views = build_batched_views(
             raw_views,
             config.storage.view_batching.to_batching_options(),
-        )?);
+            &observability,
+        )?;
         let sources: Arc<dyn SourceEntityStore> = batched_sources.clone();
         let views: Arc<dyn ViewEntityStore> = batched_views.clone();
 
@@ -106,11 +121,16 @@ impl RippleServer {
         em_deps.metadata_limits = config.metadata_limits();
         em_deps.max_cas_retries = config.lifecycle.max_cas_retries;
         em_deps.coalescing = config.coalescer_config();
+        #[cfg(feature = "opentelemetry")]
+        if let Some(meter) = observability.meter("ripple_views.entities") {
+            em_deps = em_deps.with_meter(meter);
+        }
         let entities = Arc::new(EntityManager::new(em_deps));
 
         // 4. Ingestor, Scheduler, and Housekeeper roles.
         let ingestor = Arc::new(IngestorRole::new(entities.ingestor(), config.ingest));
-        let demand_deps = DemandTaskCoordinatorDeps::new(
+        #[allow(unused_mut)]
+        let mut demand_deps = DemandTaskCoordinatorDeps::new(
             entities.clone(),
             catalog_handle,
             project_store,
@@ -118,6 +138,10 @@ impl RippleServer {
             views.clone(),
         )
         .with_source_clock(source_clock);
+        #[cfg(feature = "opentelemetry")]
+        if let Some(meter) = observability.meter("ripple_views.demand") {
+            demand_deps = demand_deps.with_meter(meter);
+        }
         let scheduler = Arc::new(
             SchedulerRole::start(
                 demand_deps,
@@ -214,6 +238,7 @@ impl RippleServer {
             housekeeper,
             batched_sources,
             batched_views,
+            observability,
         })
     }
 }
@@ -233,6 +258,7 @@ pub struct RunningServer {
     housekeeper: Arc<HousekeeperRole>,
     batched_sources: Arc<BatchedSourceEntityStore>,
     batched_views: Arc<BatchedViewEntityStore>,
+    observability: ObservabilityHandles,
 }
 
 impl RunningServer {
@@ -267,8 +293,41 @@ impl RunningServer {
 
         self.batched_sources.shutdown().await?;
         self.batched_views.shutdown().await?;
+        self.observability.shutdown().await;
         Ok(())
     }
+}
+
+fn build_batched_sources(
+    raw: Arc<dyn SourceEntityStore>,
+    opts: ripple_views::batching::BatchingOptions,
+    observability: &ObservabilityHandles,
+) -> Result<Arc<BatchedSourceEntityStore>, ServerError> {
+    #[cfg(feature = "opentelemetry")]
+    if let Some(tracer) = observability.boxed_tracer("ripple_views.store.sources") {
+        return Ok(Arc::new(BatchedSourceEntityStore::new_with_tracer(
+            raw, opts, tracer,
+        )?));
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    let _ = observability;
+    Ok(Arc::new(BatchedSourceEntityStore::new(raw, opts)?))
+}
+
+fn build_batched_views(
+    raw: Arc<dyn ViewEntityStore>,
+    opts: ripple_views::batching::BatchingOptions,
+    observability: &ObservabilityHandles,
+) -> Result<Arc<BatchedViewEntityStore>, ServerError> {
+    #[cfg(feature = "opentelemetry")]
+    if let Some(tracer) = observability.boxed_tracer("ripple_views.store.views") {
+        return Ok(Arc::new(BatchedViewEntityStore::new_with_tracer(
+            raw, opts, tracer,
+        )?));
+    }
+    #[cfg(not(feature = "opentelemetry"))]
+    let _ = observability;
+    Ok(Arc::new(BatchedViewEntityStore::new(raw, opts)?))
 }
 
 async fn open_storage(

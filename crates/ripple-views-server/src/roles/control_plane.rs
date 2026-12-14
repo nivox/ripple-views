@@ -235,6 +235,7 @@ async fn list_projects(
     }))
 }
 
+#[tracing::instrument(skip_all, fields(role = "control-plane", project_id = %req.project_id))]
 async fn create_project(
     State(state): State<ControlPlaneHttpState>,
     Json(req): Json<CreateProjectRequest>,
@@ -243,6 +244,7 @@ async fn create_project(
     Ok((StatusCode::CREATED, Json(ProjectResponse { project })))
 }
 
+#[tracing::instrument(skip_all, fields(role = "control-plane", project_id = %project_id))]
 async fn get_project(
     State(state): State<ControlPlaneHttpState>,
     Path(project_id): Path<String>,
@@ -255,6 +257,7 @@ async fn get_project(
     Ok(Json(ProjectResponse { project }))
 }
 
+#[tracing::instrument(skip_all, fields(role = "control-plane", project_id = %project_id))]
 async fn delete_project(
     State(state): State<ControlPlaneHttpState>,
     Path(project_id): Path<String>,
@@ -263,6 +266,15 @@ async fn delete_project(
     Ok((StatusCode::ACCEPTED, Json(ProjectResponse { project })))
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(
+        role = "control-plane",
+        project_id = %project_id,
+        view_id = %view_id,
+        instance_id = %instance_id
+    )
+)]
 async fn enable_instance(
     State(state): State<ControlPlaneHttpState>,
     Path((project_id, view_id, instance_id)): Path<(String, String, String)>,
@@ -274,6 +286,15 @@ async fn enable_instance(
     Ok((StatusCode::ACCEPTED, Json(ProjectResponse { project })))
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(
+        role = "control-plane",
+        project_id = %project_id,
+        view_id = %view_id,
+        instance_id = %instance_id
+    )
+)]
 async fn migrate_instance(
     State(state): State<ControlPlaneHttpState>,
     Path((project_id, view_id, instance_id)): Path<(String, String, String)>,
@@ -285,6 +306,15 @@ async fn migrate_instance(
     Ok((StatusCode::ACCEPTED, Json(ProjectResponse { project })))
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(
+        role = "control-plane",
+        project_id = %project_id,
+        view_id = %view_id,
+        instance_id = %instance_id
+    )
+)]
 async fn disable_instance(
     State(state): State<ControlPlaneHttpState>,
     Path((project_id, view_id, instance_id)): Path<(String, String, String)>,
@@ -306,6 +336,10 @@ async fn disable_instance(
     ))
 }
 
+#[tracing::instrument(
+    skip_all,
+    fields(role = "control-plane", project_id = query.project_id.as_deref())
+)]
 async fn list_lifecycle_tasks(
     State(state): State<ControlPlaneHttpState>,
     Query(query): Query<ListLifecycleTasksQuery>,
@@ -354,6 +388,7 @@ fn task_status_str(state: &LifecycleTaskState) -> &'static str {
     }
 }
 
+#[tracing::instrument(skip_all, fields(role = "control-plane"))]
 async fn get_catalog(
     State(state): State<ControlPlaneHttpState>,
 ) -> Json<ripple_views::config::CatalogSnapshot> {

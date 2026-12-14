@@ -1,0 +1,64 @@
+# Example single-instance Ripple Views server configuration.
+# Run from the repository root:
+#   nix develop --command cargo run -p ripple-views-server -- --config examples/server.toml
+
+[storage]
+mode = "sqlite"
+data_dir = "./data"
+read_pool_size = 4
+
+# Optional opportunistic batching for SQLite reads/writes:
+# [storage.source_batching.reads]
+# queue_capacity = 256
+# max_items = 64
+#
+# [storage.source_batching.writes]
+# queue_capacity = 256
+# max_items = 64
+
+[catalog]
+source_types = "./examples/source_types.json"
+relationships = "./examples/relationships.json"
+views = "./examples/views.json"
+
+[network]
+http_addr = "127.0.0.1:8080"
+grpc_addr = "127.0.0.1:50051"
+
+[auth]
+# Omit or leave commented to disable bearer auth for local development.
+# When configured, token lists must be non-empty.
+# admin_tokens = ["dev-admin-token"]
+# ingest_tokens = ["dev-ingest-token"]
+# worker_tokens = ["dev-worker-token"]
+
+[ingest]
+max_batch_size = 1000
+
+[demand]
+lease_timeout_ms = 30000
+drain_grace_ms = 5000
+max_pull_wait_ms = 30000
+max_in_flight_pulls_per_stream = 16
+max_active_leases_per_stream = 64
+
+[lifecycle]
+default_acquire_wait_ms = 5000
+max_acquire_wait_ms = 30000
+reconciler_drift_ms = 5000
+cleanup_batch_limit = 500
+lease_ttl_ms = 60000
+reattach_grace_ms = 30000
+max_cas_retries = 16
+
+[gc]
+retention_ttl_secs = 3600
+sweep_interval_secs = 60
+batch_limit = 256
+
+[observability]
+service_name = "ripple-views-server"
+node_id = "local-1"
+# Set otlp_endpoint when running a build with `--features opentelemetry`:
+# otlp_endpoint = "http://127.0.0.1:4317"
+metric_export_interval_ms = 60000

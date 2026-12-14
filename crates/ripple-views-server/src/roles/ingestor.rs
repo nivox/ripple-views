@@ -78,11 +78,13 @@ struct IngestChangesResponse {
     accepted: usize,
 }
 
+#[tracing::instrument(skip_all, fields(role = "ingestor", batch_size = tracing::field::Empty))]
 async fn ingest_changes(
     State(state): State<IngestorHttpState>,
     payload: Result<Json<IngestChangesRequest>, JsonRejection>,
 ) -> Result<Json<IngestChangesResponse>, ApiError> {
     let Json(req) = payload.map_err(|rej| ApiError::bad_request(rej.body_text()))?;
+    tracing::Span::current().record("batch_size", req.changes.len());
     if req.changes.len() > state.max_batch_size {
         return Err(ApiError::payload_too_large(format!(
             "batch size {} exceeds limit {}",
