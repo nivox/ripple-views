@@ -11,6 +11,10 @@ This directory is authoritative for the fresh implementation.
   [`src/sqlite/`](../src/sqlite/mod.rs), [`src/batching/`](../src/batching/mod.rs)):
   durable entity state store traits, `LifecycleTaskStore` /
   `SqliteLifecycleTaskStore`, SQLite adapters, and opportunistic batching.
+- [Distributed architecture](distributed-architecture.md): target four-role
+  multi-instance topology (`control-plane`, `ingestor`, `scheduler`,
+  `housekeeper`), multi-instance prerequisites and open design points, and
+  single-instance guardrails.
 
 The entity manager ([`src/entities/`](../src/entities/mod.rs)), configuration
 ([`src/config/`](../src/config/mod.rs)), and task coordination

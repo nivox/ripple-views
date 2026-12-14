@@ -109,6 +109,8 @@ eligible_at = min(bounds.latest + stability_period, bounds.earliest + max_latenc
   - Out-of-order arrivals older than `H` preempt the newest `Ready` (non-in-flight) entry in memory so older deadlines are never stranded behind the horizon cursor.
   - Stateless transient head-to-fill background store scans (`scan_pending(after, limit)` starting from the index head) proactively refill the index below a low watermark without persistent cursor drift.
 
+- **Backlog shedding & multi-instance scaling:** See [`distributed-architecture.md`](distributed-architecture.md) for how these scheduling, partition-ownership, lifecycle, and GC boundaries map onto the target four-role multi-instance deployment topology (`control-plane`, `ingestor`, `scheduler`, `housekeeper`) and the single-instance guardrails that keep them cleanly separable.
+
 ### Single-record concurrency and delta coalescing
 - **Storage revisions (`StoreRevision`):** Every durable mutation uses single-record optimistic concurrency: creation requires absence, and replacement or deletion requires an exact match on the record's opaque `StoreRevision`. Tokens from deleted records never match subsequently recreated records at the same key, including across process restarts.
 - **Target-before-source settlement:** When resolving a source impact, all resulting target demands (repeated recursive steps, next-hop source demands, and terminal view demands) must be durably committed before settling the source continuation. Interruption repeats idempotent target merges rather than dropping impact.
