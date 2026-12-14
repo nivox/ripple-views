@@ -1,0 +1,12 @@
+[package]
+name = "ripple-views-proto"
+version.workspace = true
+edition.workspace = true
+description = "Protobuf and gRPC wire contracts for Ripple Views workers"
+
+[dependencies]
+prost.workspace = true
+tonic.workspace = true
+
+[build-dependencies]
+tonic-build.workspace = true

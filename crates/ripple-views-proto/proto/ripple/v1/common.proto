@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package ripple.v1;
+
+// All timestamps (`*_ms`) across Ripple Views gRPC APIs are unsigned 64-bit
+// epoch milliseconds (matching `WallClockSourceClock::millis` and `SystemWallClock`).
+
+message EntityRef {
+  string project_id = 1;
+  string entity_type = 2;
+  string entity_id = 3;
+}
+
+message ViewEntityRef {
+  string project_id = 1;
+  string view_id = 2;
+  string instance_id = 3;
+  string incarnation = 4;
+  string entity_id = 5;
+}
+
+message ImpactContinuation {
+  string view_id = 1;
+  string view_dependency_id = 2;
+}
+
+message Bounds {
+  uint64 earliest_ms = 1;
+  uint64 latest_ms = 2;
+}
+
+message MetadataEntry {
+  uint64 timestamp_ms = 1;
+  string value_json = 2;
+}
+
+message MetadataKeyEntries {
+  string key = 1;
+  repeated MetadataEntry entries = 2;
+}
+
+message Metadata {
+  repeated MetadataKeyEntries keys = 1;
+}
+
+message ViewCoverage {
+  uint64 covered_through_ms = 1;
+}
+
+message RefreshDemand {
+  Bounds bounds = 1;
+  uint64 eligible_at_ms = 2;
+  Metadata metadata = 3;
+}
+
+message ContinuationBounds {
+  ImpactContinuation continuation = 1;
+  Bounds bounds = 2;
+}

@@ -1,0 +1,258 @@
+syntax = "proto3";
+
+package ripple.v1;
+
+import "ripple/v1/common.proto";
+
+// All timestamps (`*_ms`) are uint64 epoch milliseconds.
+service DemandWorkerService {
+  // Bidirectional stream for impact resolution workers.
+  rpc ResolveStream(stream ResolveWorkerMessage) returns (stream ResolveServerMessage);
+
+  // Bidirectional stream for view materializer (refresh) workers.
+  rpc RefreshStream(stream RefreshWorkerMessage) returns (stream RefreshServerMessage);
+}
+
+// Worker-driven long-poll request for a single batch. Workers pipeline concurrent
+// `PullWork` requests (up to the server's per-stream cap) for multi-batch concurrency.
+message PullWork {
+  string request_id = 1;
+  uint64 wait_timeout_ms = 2;
+}
+
+message StreamHeartbeat {
+  string lease_id = 1;
+}
+
+// Graceful topology/shutdown notice: stop issuing new `PullWork` requests and
+// finish in-flight leases within `grace_period_ms` or disconnect.
+message StreamDrain {
+  string reason = 1;
+  uint64 grace_period_ms = 2;
+}
+
+// Non-fatal protocol or lease error. `request_id` correlates `PullWork` or
+// `ApplyResolutionTargets` failures when applicable.
+message StreamError {
+  string lease_id = 1;
+  optional string request_id = 2;
+  string code = 3;
+  string message = 4;
+}
+
+enum FailureRecordStatus {
+  FAILURE_RECORD_STATUS_UNSPECIFIED = 0;
+  FAILURE_RECORD_STATUS_RECORDED = 1;
+  FAILURE_RECORD_STATUS_STALE_GENERATION = 2;
+  FAILURE_RECORD_STATUS_NOT_PENDING = 3;
+  FAILURE_RECORD_STATUS_NOT_FOUND = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Resolution stream messages
+// ---------------------------------------------------------------------------
+
+message ResolveConfigure {
+  repeated string relationship_ids = 1;
+  repeated string project_ids = 2;
+  uint32 max_batch_size = 3;
+}
+
+// Lean target page: server populates `project_id`, `entity_type`, `relationship_id`,
+// and `continuations`/`bounds` authoritatively from the active `ResolutionLease`.
+message ResolutionTargetPage {
+  string source_entity_id = 1;
+  repeated string target_entity_ids = 2;
+}
+
+message ApplyResolutionTargets {
+  string lease_id = 1;
+  string request_id = 2;
+  repeated ResolutionTargetPage pages = 3;
+}
+
+message ResolutionCompletion {
+  EntityRef entity = 1;
+  uint64 covered_through_ms = 2;
+}
+
+message ResolutionFailure {
+  EntityRef entity = 1;
+  optional string last_error = 2;
+}
+
+message SettleResolution {
+  string lease_id = 1;
+  repeated ResolutionCompletion completions = 2;
+  repeated ResolutionFailure failures = 3;
+}
+
+message ResolveWorkerMessage {
+  oneof payload {
+    ResolveConfigure configure = 1;
+    PullWork pull = 2;
+    ApplyResolutionTargets apply_targets = 3;
+    SettleResolution settle = 4;
+    StreamHeartbeat heartbeat = 5;
+  }
+}
+
+message ResolutionWorkItem {
+  EntityRef entity = 1;
+  string captured_generation = 2;
+  repeated ContinuationBounds continuations = 3;
+  Metadata metadata = 4;
+  uint32 consecutive_failures = 5;
+}
+
+message ResolutionBatchAssignment {
+  string lease_id = 1;
+  string project_id = 2;
+  string relationship_id = 3;
+  uint64 lease_timeout_ms = 4;
+  repeated ResolutionWorkItem items = 5;
+}
+
+message ResolveAssigned {
+  string request_id = 1;
+  optional ResolutionBatchAssignment batch = 2;
+}
+
+message TargetsApplied {
+  string lease_id = 1;
+  string request_id = 2;
+}
+
+enum ResolutionSettleStatus {
+  RESOLUTION_SETTLE_STATUS_UNSPECIFIED = 0;
+  RESOLUTION_SETTLE_STATUS_SETTLED = 1;
+  RESOLUTION_SETTLE_STATUS_PARTIALLY_COVERED = 2;
+  RESOLUTION_SETTLE_STATUS_STALE_GENERATION = 3;
+  RESOLUTION_SETTLE_STATUS_NOT_FOUND = 4;
+}
+
+message ResolutionItemOutcome {
+  EntityRef entity = 1;
+  ResolutionSettleStatus status = 2;
+  optional uint64 remaining_pending_since_ms = 3;
+}
+
+message ResolutionFailureOutcome {
+  EntityRef entity = 1;
+  FailureRecordStatus status = 2;
+  optional uint32 consecutive_failures = 3;
+  optional uint64 retry_after_ms = 4;
+}
+
+message ResolveSettled {
+  string lease_id = 1;
+  repeated ResolutionItemOutcome completions = 2;
+  repeated ResolutionFailureOutcome failures = 3;
+}
+
+message ResolveServerMessage {
+  oneof payload {
+    ResolveAssigned assigned = 1;
+    TargetsApplied targets_applied = 2;
+    ResolveSettled settled = 3;
+    StreamDrain drain = 4;
+    StreamError error = 5;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Refresh stream messages
+// ---------------------------------------------------------------------------
+
+message RefreshConfigure {
+  repeated string view_ids = 1;
+  repeated string project_ids = 2;
+  uint32 max_batch_size = 3;
+}
+
+message RefreshCompletion {
+  ViewEntityRef entity = 1;
+  uint64 covered_through_ms = 2;
+}
+
+message RefreshFailure {
+  ViewEntityRef entity = 1;
+  optional string last_error = 2;
+}
+
+message SettleRefresh {
+  string lease_id = 1;
+  repeated RefreshCompletion completions = 2;
+  repeated RefreshFailure failures = 3;
+}
+
+message RefreshWorkerMessage {
+  oneof payload {
+    RefreshConfigure configure = 1;
+    PullWork pull = 2;
+    SettleRefresh settle = 3;
+    StreamHeartbeat heartbeat = 4;
+  }
+}
+
+message RefreshWorkItem {
+  ViewEntityRef entity = 1;
+  string captured_generation = 2;
+  RefreshDemand demand = 3;
+  optional ViewCoverage coverage = 4;
+  uint32 consecutive_failures = 5;
+}
+
+message RefreshBatchAssignment {
+  string lease_id = 1;
+  string project_id = 2;
+  string view_id = 3;
+  string instance_id = 4;
+  string incarnation = 5;
+  string destination = 6;
+  uint64 lease_timeout_ms = 7;
+  repeated RefreshWorkItem items = 8;
+}
+
+message RefreshAssigned {
+  string request_id = 1;
+  optional RefreshBatchAssignment batch = 2;
+}
+
+enum RefreshSettleStatus {
+  REFRESH_SETTLE_STATUS_UNSPECIFIED = 0;
+  REFRESH_SETTLE_STATUS_SETTLED = 1;
+  REFRESH_SETTLE_STATUS_PARTIALLY_COVERED = 2;
+  REFRESH_SETTLE_STATUS_STALE_GENERATION = 3;
+  REFRESH_SETTLE_STATUS_NOT_FOUND = 4;
+  REFRESH_SETTLE_STATUS_RETIRED_VIEW = 5;
+}
+
+message RefreshItemOutcome {
+  ViewEntityRef entity = 1;
+  RefreshSettleStatus status = 2;
+  optional uint64 eligible_at_ms = 3;
+  optional uint64 remaining_pending_since_ms = 4;
+}
+
+message RefreshFailureOutcome {
+  ViewEntityRef entity = 1;
+  FailureRecordStatus status = 2;
+  optional uint32 consecutive_failures = 3;
+  optional uint64 retry_after_ms = 4;
+}
+
+message RefreshSettled {
+  string lease_id = 1;
+  repeated RefreshItemOutcome completions = 2;
+  repeated RefreshFailureOutcome failures = 3;
+}
+
+message RefreshServerMessage {
+  oneof payload {
+    RefreshAssigned assigned = 1;
+    RefreshSettled settled = 2;
+    StreamDrain drain = 3;
+    StreamError error = 4;
+  }
+}

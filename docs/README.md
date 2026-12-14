@@ -15,6 +15,9 @@ This directory is authoritative for the fresh implementation.
   multi-instance topology (`control-plane`, `ingestor`, `scheduler`,
   `housekeeper`), multi-instance prerequisites and open design points, and
   single-instance guardrails.
+- [API & wire contracts](api.md) ([`crates/ripple-views-proto/`](../crates/ripple-views-proto/)):
+  external worker gRPC services (`DemandWorkerService`, `LifecycleWorkerService`)
+  and REST endpoints.
 
 The entity manager ([`crates/ripple-views/src/entities/`](../crates/ripple-views/src/entities/mod.rs)), configuration
 ([`crates/ripple-views/src/config/`](../crates/ripple-views/src/config/mod.rs)), and task coordination

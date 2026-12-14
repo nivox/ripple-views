@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+package ripple.v1;
+
+// External incarnation-scoped lifecycle worker service (`Initialize`, `Backfill`, `Reclaim`).
+// Internal housekeeper cleanup tasks (`CleanupViewIncarnationEntities`, `CleanupProjectEntities`)
+// are intentionally excluded from this external wire contract.
+// All timestamps (`*_ms`) are uint64 epoch milliseconds.
+service LifecycleWorkerService {
+  // Bounded long-poll to acquire the next eligible external lifecycle task.
+  rpc Acquire(AcquireLifecycleRequest) returns (LifecycleClaimResponse);
+
+  // Reattach to an active running lease after a control-plane or worker restart.
+  rpc Reattach(ReattachLifecycleRequest) returns (LifecycleClaimResponse);
+
+  // Renew lease TTL, optionally persisting a JSON checkpoint, and check for cancellation.
+  rpc Heartbeat(HeartbeatLifecycleRequest) returns (HeartbeatLifecycleResponse);
+
+  // Mark a running lifecycle task completed (Initialize requires `{"destination":"<non-empty>"}`).
+  rpc Complete(CompleteLifecycleRequest) returns (CompleteLifecycleResponse);
+
+  // Record a task failure with retry backoff and optional JSON checkpoint.
+  rpc Fail(FailLifecycleRequest) returns (FailLifecycleResponse);
+
+  // Neutrally release a running lease back to Pending (or Cancelled if cancellation was requested).
+  rpc Abandon(AbandonLifecycleRequest) returns (AbandonLifecycleResponse);
+}
+
+enum ExternalLifecycleTaskKind {
+  EXTERNAL_LIFECYCLE_TASK_KIND_UNSPECIFIED = 0;
+  EXTERNAL_LIFECYCLE_TASK_KIND_INITIALIZE = 1;
+  EXTERNAL_LIFECYCLE_TASK_KIND_BACKFILL = 2;
+  EXTERNAL_LIFECYCLE_TASK_KIND_RECLAIM = 3;
+}
+
+message LifecycleTaskKey {
+  ExternalLifecycleTaskKind kind = 1;
+  string project_id = 2;
+  string view_id = 3;
+  string instance_id = 4;
+  string incarnation = 5;
+}
+
+message LifecycleLeaseToken {
+  LifecycleTaskKey key = 1;
+  string worker_id = 2;
+  uint64 run_id = 3;
+  uint64 attempt = 4;
+  string lease_id = 5;
+}
+
+message InitializeViewIncarnationTask {
+  string project_id = 1;
+  string view_id = 2;
+  string instance_id = 3;
+  string incarnation = 4;
+}
+
+message BackfillViewIncarnationTask {
+  string project_id = 1;
+  string view_id = 2;
+  string instance_id = 3;
+  string incarnation = 4;
+  string destination = 5;
+}
+
+message ReclaimViewIncarnationTask {
+  string project_id = 1;
+  string view_id = 2;
+  string instance_id = 3;
+  string incarnation = 4;
+  string destination = 5;
+}
+
+message LifecycleTask {
+  oneof task {
+    InitializeViewIncarnationTask initialize = 1;
+    BackfillViewIncarnationTask backfill = 2;
+    ReclaimViewIncarnationTask reclaim = 3;
+  }
+}
+
+message LifecycleClaim {
+  LifecycleLeaseToken token = 1;
+  LifecycleTask task = 2;
+  uint64 lease_expires_at_ms = 3;
+  uint32 consecutive_failures = 4;
+  optional string checkpoint_json = 5;
+}
+
+message AcquireLifecycleRequest {
+  string worker_id = 1;
+  repeated string project_ids = 2;
+  repeated string view_ids = 3;
+  bool allow_initialize = 4;
+  bool allow_backfill = 5;
+  bool allow_reclaim = 6;
+  optional uint64 wait_timeout_ms = 7;
+}
+
+message LifecycleClaimResponse {
+  optional LifecycleClaim claim = 1;
+}
+
+message ReattachLifecycleRequest {
+  LifecycleLeaseToken token = 1;
+}
+
+message HeartbeatLifecycleRequest {
+  LifecycleLeaseToken token = 1;
+  optional string checkpoint_json = 2;
+}
+
+message HeartbeatLifecycleResponse {
+  bool cancel_requested = 1;
+  uint64 lease_expires_at_ms = 2;
+}
+
+message CompleteLifecycleRequest {
+  LifecycleLeaseToken token = 1;
+  optional string output_json = 2;
+}
+
+message CompleteLifecycleResponse {}
+
+message FailLifecycleRequest {
+  LifecycleLeaseToken token = 1;
+  optional string last_error = 2;
+  optional string checkpoint_json = 3;
+}
+
+message FailLifecycleResponse {}
+
+message AbandonLifecycleRequest {
+  LifecycleLeaseToken token = 1;
+}
+
+message AbandonLifecycleResponse {}
