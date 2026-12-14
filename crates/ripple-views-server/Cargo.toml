@@ -1,0 +1,25 @@
+[package]
+name = "ripple-views-server"
+version.workspace = true
+edition.workspace = true
+description = "Ripple Views coordination server executable and four-role runtime"
+
+[dependencies]
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+ripple-views = { path = "../ripple-views" }
+ripple-views-proto = { path = "../ripple-views-proto" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+toml = "0.8"
+tonic.workspace = true
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+tempfile = "3"

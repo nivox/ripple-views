@@ -64,7 +64,31 @@ Unary RPCs for **external** incarnation-scoped tasks only (`InitializeViewIncarn
 
 ## 3. Control-Plane & Operational REST API
 
-*(Documented when `crates/ripple-views-server` REST endpoints are implemented.)*
+All REST errors return a uniform JSON envelope: `{ "error": { "code": "<string>", "message": "<string>" } }`.
+
+### 3.1 Project & View-Instance Lifecycle (`control-plane` sub-router, `admin_tokens`)
+
+- **`GET /v1/projects?limit=&after=`** — Sorted keyset-paginated list of projects (including `Deleting` projects). Default `limit = 100` (clamped `1..=1000`). Returns `200 OK`: `{ "projects": [Project], "next_after"?: "<project_id>" }`.
+- **`POST /v1/projects`** — Create an empty project (`{ "project_id": "<non-empty>" }`). Returns `201 Created` `{ "project": Project }`, `400 Bad Request` if empty, or `409 Conflict` if already exists.
+- **`GET /v1/projects/{project_id}`** — Fetch project configuration and view-instance states (including `status: "deleting"`). Returns `200 OK` `{ "project": Project }` or `404 Not Found`.
+- **`DELETE /v1/projects/{project_id}`** — Mark project `Deleting` to trigger `CleanupProjectEntities` and hard-deletion. Returns `202 Accepted` `{ "project": Project }` (idempotent if already `Deleting`), `409 Conflict` if any non-`Disabled` view instance remains, or `404 Not Found` if absent.
+- **`POST /v1/projects/{project_id}/views/{view_id}/instances/{instance_id}/enable`** — Enable a view instance (`Disabled`/absent → `Active(Initializing)`). Returns `202 Accepted` `{ "project": Project }`, `400 Bad Request` on unknown view/empty ID, `404 Not Found` on missing project, or `409 Conflict` if already active/transitioning/deleting.
+- **`POST /v1/projects/{project_id}/views/{view_id}/instances/{instance_id}/migrate`** — Start live migration (`Active(Ready)` → `Migrating`). Returns `202 Accepted` `{ "project": Project }` or `409 Conflict` unless `Active(Ready)`.
+- **`POST /v1/projects/{project_id}/views/{view_id}/instances/{instance_id}/disable`** — Disable a view instance (`Active`/`Migrating`/`FinalizingMigration` → `Disabling`). Returns `202 Accepted` on transition or if already `Disabling`, and `200 OK` if already absent/`Disabled`. Finished `Disabling` instances are automatically removed from `Project.views`.
+- **`GET /v1/lifecycle/tasks?project_id=&kind=&status=&limit=`** — Inspect external and internal lifecycle task records (`{ "tasks": [LifecycleTaskRecord] }`).
+
+### 3.2 Authoritative Catalog (Read-Only, `control-plane` sub-router, `admin_tokens`)
+
+- **`GET /v1/catalog`** — Full `CatalogSnapshot` (`epoch`, `source_types`, `relationships`, `views`).
+- **`GET /v1/catalog/source-types`** — `{ "epoch", "source_types" }`.
+- **`GET /v1/catalog/relationships`** — `{ "epoch", "relationships" }`.
+- **`GET /v1/catalog/views`** — `{ "epoch", "views" }`.
+
+### 3.3 Diagnostics & Operational Endpoints
+
+- **`GET /v1/projects/{project_id}/failed?view_id=&limit=`** (`scheduler` sub-router, `admin_tokens`) — Returns failed source and view entities hydrated with `FailureState` (`consecutive_failures`, `retry_after`, `last_error`), `eligible_at`, and `pending_since`: `{ "sources": [...], "views": [...] }`. When `view_id` is specified, `sources` is empty and `views` is filtered to that `view_id`.
+- **`GET /v1/stats`** (`admin_tokens`) — Aggregated `{ "lifecycle": LifecycleCoordinatorStats, "demand": DemandTaskCoordinatorStats, "index": BoundedHorizonIndexStats }`.
+- **`GET /healthz`**, **`GET /readyz`** (unauthenticated) — Returns `200 OK` `{ "status": "ok" }`.
 
 ---
 
