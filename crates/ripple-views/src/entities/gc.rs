@@ -96,6 +96,12 @@ pub trait GarbageCollector: Send + Sync {
         batch_limit: usize,
     ) -> Result<Option<(EvictionReport, EvictionReport)>, GcError>;
 
+    async fn run_ttl_sweep(
+        &self,
+        retention_ttl: Duration,
+        batch_limit: usize,
+    ) -> Result<(EvictionReport, EvictionReport), GcError>;
+
     async fn run_cycle(
         &self,
         retention_ttl: Duration,
@@ -445,17 +451,25 @@ impl GarbageCollector for DefaultGarbageCollector {
         Ok(Some(reports))
     }
 
+    async fn run_ttl_sweep(
+        &self,
+        retention_ttl: Duration,
+        batch_limit: usize,
+    ) -> Result<(EvictionReport, EvictionReport), GcError> {
+        let ttl_ms = u64::try_from(retention_ttl.as_millis()).unwrap_or(u64::MAX);
+        let cutoff = WallTime(self.clock.now().0.saturating_sub(ttl_ms));
+        let sources = self.sweep_settled_sources(cutoff, batch_limit).await?;
+        let views = self.sweep_settled_views(cutoff, batch_limit).await?;
+        Ok((sources, views))
+    }
+
     async fn run_cycle(
         &self,
         retention_ttl: Duration,
         batch_limit: usize,
     ) -> Result<GcCycleReport, GcError> {
-        let ttl_ms = u64::try_from(retention_ttl.as_millis()).unwrap_or(u64::MAX);
-        let cutoff = WallTime(self.clock.now().0.saturating_sub(ttl_ms));
-
         let (candidates_sources, candidates_views) = self.prune_candidates(batch_limit).await?;
-        let sources = self.sweep_settled_sources(cutoff, batch_limit).await?;
-        let views = self.sweep_settled_views(cutoff, batch_limit).await?;
+        let (sources, views) = self.run_ttl_sweep(retention_ttl, batch_limit).await?;
 
         Ok(GcCycleReport {
             sources,
@@ -504,6 +518,54 @@ pub fn start_gc_background(gc: Arc<dyn GarbageCollector>, config: GcConfig) -> G
                 }
                 _ = ticker.tick() => {
                     let _ = gc.run_cycle(config.retention_ttl, config.batch_limit).await;
+                }
+            }
+        }
+    });
+
+    GcHandle { shutdown_tx, join }
+}
+
+/// Spawn a background loop that drains reactive `GcCandidate` pruning hints only (owned by `scheduler`).
+pub fn start_reactive_gc_background(gc: Arc<dyn GarbageCollector>, batch_limit: usize) -> GcHandle {
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let join = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                res = gc.wait_and_prune_candidates(batch_limit) => {
+                    if matches!(res, Ok(None)) {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    GcHandle { shutdown_tx, join }
+}
+
+/// Spawn a background loop that runs periodic `scan_settled` TTL sweeps only (owned by `housekeeper`).
+pub fn start_ttl_sweep_background(gc: Arc<dyn GarbageCollector>, config: GcConfig) -> GcHandle {
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+    let join = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(config.interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await;
+
+        loop {
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = ticker.tick() => {
+                    let _ = gc.run_ttl_sweep(config.retention_ttl, config.batch_limit).await;
                 }
             }
         }

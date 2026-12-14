@@ -16,7 +16,7 @@ pub use coalescer::{
 pub use demand::{DEFAULT_MAX_CAS_RETRIES, DemandWriteError, DemandWriter, DemandWriterBuilder};
 pub use gc::{
     DefaultGarbageCollector, EvictionReport, GarbageCollector, GcConfig, GcCycleReport, GcError,
-    GcHandle, start_gc_background,
+    GcHandle, start_gc_background, start_reactive_gc_background, start_ttl_sweep_background,
 };
 pub use ingest::{
     ChangeIngestor, DefaultChangeIngestor, DefaultChangeIngestorBuilder, IngestError,
@@ -225,6 +225,7 @@ impl EntityManagerBuilder {
             refresher,
             gc,
             observer_hub,
+            gc_observer: self.deps.gc_observer,
         }
     }
 }
@@ -236,6 +237,7 @@ pub struct EntityManager {
     refresher: Arc<dyn RefreshCoordinator>,
     gc: Arc<dyn GarbageCollector>,
     observer_hub: Arc<observer::DemandObserverHub>,
+    gc_observer: Arc<dyn GcCandidateObserver>,
 }
 
 impl EntityManager {
@@ -407,6 +409,16 @@ impl EntityManager {
         start_gc_background(self.gc.clone(), config)
     }
 
+    /// Start the reactive `GcCandidate` pruning background loop only.
+    pub fn start_reactive_gc(&self, batch_limit: usize) -> GcHandle {
+        start_reactive_gc_background(self.gc.clone(), batch_limit)
+    }
+
+    /// Start the periodic `scan_settled` TTL sweep background loop only.
+    pub fn start_ttl_sweep(&self, config: GcConfig) -> GcHandle {
+        start_ttl_sweep_background(self.gc.clone(), config)
+    }
+
     pub fn ingestor(&self) -> Arc<dyn ChangeIngestor> {
         self.ingestor.clone()
     }
@@ -421,6 +433,10 @@ impl EntityManager {
 
     pub fn gc(&self) -> Arc<dyn GarbageCollector> {
         self.gc.clone()
+    }
+
+    pub fn gc_observer(&self) -> Arc<dyn GcCandidateObserver> {
+        self.gc_observer.clone()
     }
 }
 

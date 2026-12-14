@@ -418,6 +418,7 @@ async fn migration_per_incarnation_phases_surface_destination_on_refresh_lease()
 
     let projects = Arc::new(InMemoryProjectStore::new([Project {
         id: "p1".into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: BTreeMap::from([(
             "ProductView".into(),
             ProjectViewConfig {

@@ -5,10 +5,10 @@ use super::{
     LifecycleError, LifecycleLeaseToken, LifecycleTask, LifecycleTaskCoordinator, LifecycleTaskKey,
     LifecycleTaskRecord, SubmitPolicy,
     state::{
-        AbandonOutcome, LifecycleTransition, apply_abandon, apply_cancel, apply_claim,
-        apply_complete, apply_fail, apply_heartbeat, apply_reattach, apply_submit,
-        count_record_states, duration_to_ms, group_from_key, is_terminal,
-        select_next_pending_candidate, token_matches, wait_for_wakeup,
+        AbandonOutcome, FailOutcome, LifecycleBreakerGroup, LifecycleTransition, apply_abandon,
+        apply_cancel, apply_claim, apply_complete, apply_fail, apply_heartbeat, apply_reattach,
+        apply_submit, count_record_states, duration_to_ms, group_from_key, is_terminal,
+        select_next_pending_candidate, token_matches, validate_complete_output, wait_for_wakeup,
     },
 };
 use crate::{
@@ -47,7 +47,7 @@ impl Default for InMemoryLifecycleConfig {
 
 struct LifecycleState {
     records: HashMap<LifecycleTaskKey, LifecycleTaskRecord>,
-    breakers: GroupCircuitBreaker<(Arc<str>, Arc<str>)>,
+    breakers: GroupCircuitBreaker<LifecycleBreakerGroup>,
     completed_tasks: u64,
     cancelled_tasks: u64,
     failed_tasks: u64,
@@ -62,6 +62,7 @@ pub struct InMemoryLifecycleTaskCoordinator {
     config: InMemoryLifecycleConfig,
     state: Arc<Mutex<LifecycleState>>,
     notify: Arc<Notify>,
+    terminal_notify: Arc<Notify>,
 }
 
 impl InMemoryLifecycleTaskCoordinator {
@@ -79,6 +80,7 @@ impl InMemoryLifecycleTaskCoordinator {
                 shutdown: false,
             })),
             notify: Arc::new(Notify::new()),
+            terminal_notify: Arc::new(Notify::new()),
         }
     }
 
@@ -133,21 +135,27 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
     }
 
     async fn cancel(&self, key: &LifecycleTaskKey) -> Result<(), LifecycleError> {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = self.clock.now();
-        let prev = guard.records.get(key).cloned();
-        if let LifecycleTransition::Write {
-            next,
-            result: cancelled_pending,
-        } = apply_cancel(prev, now)
+        let mut cancelled_pending_now = false;
         {
-            guard.records.insert(key.clone(), next);
-            if cancelled_pending {
-                guard.cancelled_tasks += 1;
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let now = self.clock.now();
+            let prev = guard.records.get(key).cloned();
+            if let LifecycleTransition::Write {
+                next,
+                result: cancelled_pending,
+            } = apply_cancel(prev, now)
+            {
+                guard.records.insert(key.clone(), next);
+                if cancelled_pending {
+                    guard.cancelled_tasks += 1;
+                    cancelled_pending_now = true;
+                }
             }
         }
-        drop(guard);
         self.notify.notify_waiters();
+        if cancelled_pending_now {
+            self.terminal_notify.notify_one();
+        }
         Ok(())
     }
 
@@ -219,13 +227,19 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         token: &LifecycleLeaseToken,
         output: Option<serde_json::Value>,
     ) -> Result<(), LifecycleError> {
-        self.with_leased_record(token, |guard, rec, now| {
-            if apply_complete(rec, output.as_ref(), now) {
+        let completed_run = self.with_leased_record(token, |guard, rec, now| {
+            validate_complete_output(token.key.kind, output.as_ref())?;
+            let completed = apply_complete(rec, output.as_ref(), now);
+            if completed {
                 guard.completed_tasks += 1;
             }
             guard.breakers.record_success(&group_from_key(&token.key));
-        })?;
+            Ok::<bool, LifecycleError>(completed)
+        })??;
         self.notify.notify_waiters();
+        if completed_run {
+            self.terminal_notify.notify_one();
+        }
         Ok(())
     }
 
@@ -236,29 +250,45 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         checkpoint: Option<serde_json::Value>,
     ) -> Result<(), LifecycleError> {
         let retry_policy = self.config.retry_policy;
-        self.with_leased_record(token, |guard, rec, now| {
-            apply_fail(
+        let outcome = self.with_leased_record(token, |guard, rec, now| {
+            let outcome = apply_fail(
                 rec,
                 retry_policy,
                 last_error.as_deref(),
                 checkpoint.as_ref(),
                 now,
             );
-            guard
-                .breakers
-                .record_failure(group_from_key(&token.key), Instant::now());
-            guard.failed_tasks += 1;
+            match outcome {
+                FailOutcome::Cancelled => guard.cancelled_tasks += 1,
+                FailOutcome::RetryScheduled | FailOutcome::RerunScheduled => {
+                    guard
+                        .breakers
+                        .record_failure(group_from_key(&token.key), Instant::now());
+                    guard.failed_tasks += 1;
+                }
+            }
+            outcome
         })?;
         self.notify.notify_waiters();
+        if matches!(outcome, FailOutcome::Cancelled) {
+            self.terminal_notify.notify_one();
+        }
         Ok(())
     }
 
     async fn abandon(&self, token: &LifecycleLeaseToken) -> Result<(), LifecycleError> {
-        self.with_leased_record(token, |guard, rec, now| match apply_abandon(rec, now) {
-            AbandonOutcome::Cancelled => guard.cancelled_tasks += 1,
-            AbandonOutcome::Abandoned => guard.abandoned_tasks += 1,
+        let outcome = self.with_leased_record(token, |guard, rec, now| {
+            let outcome = apply_abandon(rec, now);
+            match outcome {
+                AbandonOutcome::Cancelled => guard.cancelled_tasks += 1,
+                AbandonOutcome::Abandoned => guard.abandoned_tasks += 1,
+            }
+            outcome
         })?;
         self.notify.notify_waiters();
+        if matches!(outcome, AbandonOutcome::Cancelled) {
+            self.terminal_notify.notify_one();
+        }
         Ok(())
     }
 
@@ -268,6 +298,11 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
     ) -> Result<Option<LifecycleTaskRecord>, LifecycleError> {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Ok(guard.records.get(key).cloned())
+    }
+
+    async fn list_tasks(&self) -> Result<Vec<LifecycleTaskRecord>, LifecycleError> {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(guard.records.values().cloned().collect())
     }
 
     async fn list_unacked_terminal(&self) -> Result<Vec<LifecycleTaskRecord>, LifecycleError> {
@@ -296,6 +331,10 @@ impl LifecycleTaskCoordinator for InMemoryLifecycleTaskCoordinator {
         } else {
             Ok(false)
         }
+    }
+
+    fn terminal_notify(&self) -> Arc<Notify> {
+        self.terminal_notify.clone()
     }
 
     fn notify_clock_advanced(&self) {

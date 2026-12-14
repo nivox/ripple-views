@@ -166,4 +166,46 @@ impl EntityStateStore<ViewEntityRef, ViewEntityState> for SqliteViewEntityStore 
     }
 }
 
-impl ViewEntityStore for SqliteViewEntityStore {}
+#[async_trait]
+impl ViewEntityStore for SqliteViewEntityStore {
+    async fn delete_incarnation_batch(
+        &self,
+        project_id: &str,
+        view_id: &str,
+        instance_id: &str,
+        incarnation: &str,
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        self.db
+            .delete_prefix_batch(
+                TABLE.name,
+                &[
+                    ("project_id", project_id),
+                    ("view_id", view_id),
+                    ("instance_id", instance_id),
+                    ("incarnation", incarnation),
+                ],
+                limit,
+            )
+            .await
+    }
+
+    async fn delete_project_batch(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        self.db
+            .delete_prefix_batch(TABLE.name, &[("project_id", project_id)], limit)
+            .await
+    }
+
+    async fn scan_failed(
+        &self,
+        project_id: Option<&str>,
+        view_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PendingEntry<ViewEntityRef>>, StoreError> {
+        SqliteViewEntityStore::scan_failed(self, project_id, view_id, limit).await
+    }
+}

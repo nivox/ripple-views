@@ -1,8 +1,9 @@
 //! Shared pure state machine, scheduling, and helper functions for lifecycle coordinators.
 
 use super::{
-    HeartbeatOutcome, LifecycleCapabilities, LifecycleClaim, LifecycleLeaseToken, LifecycleTask,
-    LifecycleTaskKey, LifecycleTaskRecord, LifecycleTaskState, SubmitPolicy,
+    HeartbeatOutcome, LifecycleCapabilities, LifecycleClaim, LifecycleError, LifecycleLeaseToken,
+    LifecycleTask, LifecycleTaskKey, LifecycleTaskKind, LifecycleTaskRecord, LifecycleTaskState,
+    SubmitPolicy,
 };
 use crate::{
     model::{MAX_FAILURE_ERROR_LEN, WallTime},
@@ -31,6 +32,24 @@ pub(super) enum AbandonOutcome {
     Abandoned,
 }
 
+/// Outcome of failing a running lifecycle task lease.
+pub(super) enum FailOutcome {
+    RetryScheduled,
+    Cancelled,
+    RerunScheduled,
+}
+
+/// Outcome of expiring an overdue running lifecycle task lease.
+pub(super) enum ExpiryOutcome {
+    NotRunning,
+    RetryScheduled,
+    Cancelled,
+    RerunScheduled,
+}
+
+/// Circuit breaker group key isolating external tasks from internal cleanup tasks.
+pub(super) type LifecycleBreakerGroup = (LifecycleTaskKind, Arc<str>, Option<Arc<str>>);
+
 /// Result of scanning pending lifecycle records for the next eligible task.
 pub(super) struct CandidateSelection {
     pub best_key: Option<LifecycleTaskKey>,
@@ -48,8 +67,29 @@ pub(super) fn duration_to_ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-pub(super) fn group_from_key(key: &LifecycleTaskKey) -> (Arc<str>, Arc<str>) {
-    (key.project_id.clone(), key.view_id.clone())
+pub(super) fn group_from_key(key: &LifecycleTaskKey) -> LifecycleBreakerGroup {
+    (key.kind, key.project_id().clone(), key.view_id().cloned())
+}
+
+pub(super) fn validate_complete_output(
+    kind: LifecycleTaskKind,
+    output: Option<&serde_json::Value>,
+) -> Result<(), LifecycleError> {
+    if kind != LifecycleTaskKind::Initialize {
+        return Ok(());
+    }
+    let valid = output
+        .and_then(|v| v.as_object())
+        .and_then(|obj| obj.get("destination"))
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.is_empty());
+    if valid {
+        Ok(())
+    } else {
+        Err(LifecycleError::InvalidOutput {
+            message: "InitializeViewIncarnation requires output {\"destination\": \"<non-empty string>\"}".to_string(),
+        })
+    }
 }
 
 pub(super) fn is_terminal(state: &LifecycleTaskState) -> bool {
@@ -82,26 +122,47 @@ pub(super) fn truncate_error(mut msg: String) -> String {
 }
 
 pub(super) fn task_matches_caps(task: &LifecycleTask, caps: &LifecycleCapabilities) -> bool {
-    if task.is_initialize() && !caps.allow_initialize {
-        return false;
+    match caps {
+        LifecycleCapabilities::External {
+            project_ids,
+            view_ids,
+            allow_initialize,
+            allow_backfill,
+            allow_reclaim,
+        } => {
+            if task.is_internal() {
+                return false;
+            }
+            if task.is_initialize() && !allow_initialize {
+                return false;
+            }
+            if task.is_backfill() && !allow_backfill {
+                return false;
+            }
+            if task.is_reclaim() && !allow_reclaim {
+                return false;
+            }
+            if let Some(projects) = project_ids
+                && !projects.contains(task.project_id())
+            {
+                return false;
+            }
+            if let Some(views) = view_ids
+                && task.view_id().is_none_or(|vid| !views.contains(vid))
+            {
+                return false;
+            }
+            true
+        }
+        LifecycleCapabilities::Internal {
+            allow_cleanup_view_incarnation,
+            allow_cleanup_project_entities,
+        } => match task {
+            LifecycleTask::CleanupViewIncarnationEntities { .. } => *allow_cleanup_view_incarnation,
+            LifecycleTask::CleanupProjectEntities { .. } => *allow_cleanup_project_entities,
+            _ => false,
+        },
     }
-    if task.is_backfill() && !caps.allow_backfill {
-        return false;
-    }
-    if task.is_reclaim() && !caps.allow_reclaim {
-        return false;
-    }
-    if let Some(projects) = &caps.project_ids
-        && !projects.contains(task.project_id())
-    {
-        return false;
-    }
-    if let Some(views) = &caps.view_ids
-        && !views.contains(task.view_id())
-    {
-        return false;
-    }
-    true
 }
 
 pub(super) fn count_record_states<'a>(
@@ -127,7 +188,7 @@ pub(super) fn count_record_states<'a>(
 pub(super) fn select_next_pending_candidate<'a>(
     records: impl IntoIterator<Item = (&'a LifecycleTaskKey, &'a LifecycleTaskRecord)>,
     caps: &LifecycleCapabilities,
-    breakers: &GroupCircuitBreaker<(Arc<str>, Arc<str>)>,
+    breakers: &GroupCircuitBreaker<LifecycleBreakerGroup>,
     now_wall: WallTime,
     now_inst: Instant,
 ) -> CandidateSelection {
@@ -466,22 +527,35 @@ pub(super) fn apply_fail(
     last_error: Option<&str>,
     checkpoint: Option<&serde_json::Value>,
     now: WallTime,
-) {
-    let rerun_requested = matches!(
-        rec.state,
+) -> FailOutcome {
+    let (cancel_requested, rerun_requested) = match rec.state {
         LifecycleTaskState::Running {
-            rerun_requested: true,
+            cancel_requested,
+            rerun_requested,
             ..
-        }
-    );
+        } => (cancel_requested, rerun_requested),
+        _ => (false, false),
+    };
     if rerun_requested {
         reset_for_next_run(rec, now);
+        FailOutcome::RerunScheduled
+    } else if cancel_requested {
+        rec.state = LifecycleTaskState::Cancelled { cancelled_at: now };
+        rec.updated_at = now;
+        if let Some(err) = last_error {
+            rec.last_error = Some(truncate_error(err.to_string()));
+        }
+        if let Some(cp) = checkpoint {
+            rec.checkpoint = Some(cp.clone());
+        }
+        FailOutcome::Cancelled
     } else {
         schedule_retry(rec, retry_policy, now);
         rec.last_error = last_error.map(|s| truncate_error(s.to_string()));
         if let Some(cp) = checkpoint {
             rec.checkpoint = Some(cp.clone());
         }
+        FailOutcome::RetryScheduled
     }
 }
 
@@ -512,20 +586,30 @@ pub(super) fn apply_lease_expiry(
     rec: &mut LifecycleTaskRecord,
     retry_policy: RetryPolicy,
     now: WallTime,
-) -> bool {
+) -> ExpiryOutcome {
     let LifecycleTaskState::Running {
-        rerun_requested, ..
-    } = &rec.state
+        cancel_requested,
+        rerun_requested,
+        ..
+    } = rec.state
     else {
-        return false;
+        return ExpiryOutcome::NotRunning;
     };
-    if *rerun_requested {
+    if rerun_requested {
         reset_for_next_run(rec, now);
+        ExpiryOutcome::RerunScheduled
+    } else if cancel_requested {
+        rec.state = LifecycleTaskState::Cancelled { cancelled_at: now };
+        rec.updated_at = now;
+        if rec.last_error.is_none() {
+            rec.last_error = Some("lease expired".to_string());
+        }
+        ExpiryOutcome::Cancelled
     } else {
         schedule_retry(rec, retry_policy, now);
         if rec.last_error.is_none() {
             rec.last_error = Some("lease expired".to_string());
         }
+        ExpiryOutcome::RetryScheduled
     }
-    true
 }

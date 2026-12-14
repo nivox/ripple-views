@@ -220,6 +220,7 @@ async fn setup_catalog() -> CatalogManager {
 fn default_project() -> Project {
     Project {
         id: "p1".into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: BTreeMap::from([
             (
                 "ProductView".into(),
@@ -1204,11 +1205,12 @@ async fn in_memory_lifecycle_coordinator_protocol() {
     let reclaim_lease = LifecycleTaskLease::acquire(
         lc.clone(),
         "w-reclaim".into(),
-        LifecycleCapabilities {
+        LifecycleCapabilities::External {
+            project_ids: None,
+            view_ids: None,
             allow_initialize: false,
             allow_backfill: false,
             allow_reclaim: true,
-            ..Default::default()
         },
     )
     .await
@@ -1288,6 +1290,7 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
 
     let project_migrating = Project {
         id: "p1".into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: BTreeMap::from([(
             "ProductView".into(),
             ProjectViewConfig {
@@ -1400,6 +1403,7 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
     // Cutover to Active { inc2 }, then ingest again and submit reclaim for inc1
     projects.upsert(Project {
         id: "p1".into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: BTreeMap::from([(
             "ProductView".into(),
             ProjectViewConfig {
@@ -1457,7 +1461,10 @@ async fn view_migration_dual_tracking_and_lifecycle_coexistence() {
         .await
         .unwrap();
     assert!(reclaim_lease.task.is_reclaim());
-    assert_eq!(reclaim_lease.task.incarnation().as_ref(), "inc1");
+    assert_eq!(
+        reclaim_lease.task.incarnation().map(AsRef::as_ref),
+        Some("inc1")
+    );
     lifecycle_coord
         .complete(&reclaim_lease.token, None)
         .await

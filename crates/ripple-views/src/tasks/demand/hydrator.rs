@@ -7,9 +7,10 @@ use super::{
 };
 use crate::{
     config::{CompiledCatalog, CompiledCatalogHandle, ProjectStore, ResolvedProject},
-    entities::PendingSchedule,
+    entities::{GcCandidate, GcCandidateObserver, PendingSchedule},
     model::{
-        EntityRef, ImpactContinuation, SourceClock, SourceEntityState, Timestamp, ViewEntityRef,
+        Bounds, EntityRef, ImpactContinuation, SourceClock, SourceEntityState, Timestamp,
+        ViewEntityRef,
     },
     store::{SourceEntityStore, ViewEntityStore},
 };
@@ -73,6 +74,7 @@ pub struct WorkHydrator {
     sources: Arc<dyn SourceEntityStore>,
     views: Arc<dyn ViewEntityStore>,
     source_clock: Arc<dyn SourceClock>,
+    gc_observer: Arc<dyn GcCandidateObserver>,
 }
 
 impl WorkHydrator {
@@ -83,6 +85,7 @@ impl WorkHydrator {
             sources: deps.sources.clone(),
             views: deps.views.clone(),
             source_clock: deps.source_clock.clone(),
+            gc_observer: deps.gc_observer.clone(),
         }
     }
 
@@ -102,6 +105,7 @@ impl WorkHydrator {
 
         let mut by_rel: BTreeMap<Arc<str>, Vec<HydratedResolutionItem>> = BTreeMap::new();
         let mut rejected = Vec::new();
+        let mut gc_candidates = Vec::new();
         let mut earliest_rel: Option<(PendingSchedule, Arc<str>)> = None;
 
         for (key, maybe_versioned) in read_results {
@@ -109,14 +113,18 @@ impl WorkHydrator {
                 rejected.push(RejectedResolutionItem::NotPending { entity: key });
                 continue;
             };
-            match evaluate_source_entity(
-                key,
+            let (eval, has_retired) = evaluate_source_entity(
+                key.clone(),
                 versioned.state,
                 &catalog,
                 resolved_project.as_ref(),
                 caps,
                 now,
-            ) {
+            );
+            if has_retired {
+                gc_candidates.push(GcCandidate::Source(key));
+            }
+            match eval {
                 SourceEntityEval::Eligible {
                     relationship_id,
                     item,
@@ -131,6 +139,10 @@ impl WorkHydrator {
                 }
                 SourceEntityEval::Rejected(rej) => rejected.push(rej),
             }
+        }
+
+        if !gc_candidates.is_empty() {
+            self.gc_observer.report_candidates(&gc_candidates);
         }
 
         if let Some((_, target_rel)) = earliest_rel {
@@ -187,9 +199,13 @@ impl WorkHydrator {
 
         let mut chosen = Vec::new();
         let mut rejected = Vec::new();
+        let mut gc_candidates = Vec::new();
 
         for (key, maybe_versioned) in read_results {
             if destination.is_none() {
+                if maybe_versioned.is_some() {
+                    gc_candidates.push(GcCandidate::View(key.clone()));
+                }
                 rejected.push(RejectedRefreshItem::NotPending { entity: key });
                 continue;
             }
@@ -227,6 +243,10 @@ impl WorkHydrator {
             });
         }
 
+        if !gc_candidates.is_empty() {
+            self.gc_observer.report_candidates(&gc_candidates);
+        }
+
         Ok(HydratedRefreshBatch {
             destination,
             chosen,
@@ -243,6 +263,35 @@ enum SourceEntityEval {
     Rejected(RejectedResolutionItem),
 }
 
+fn active_continuations_for_rel(
+    impact: &crate::model::ImpactDemand,
+    rel_id: &str,
+    catalog: &CompiledCatalog,
+    resolved_project: Option<&ResolvedProject<'_>>,
+) -> (BTreeMap<ImpactContinuation, Bounds>, bool) {
+    let mut active = BTreeMap::new();
+    let mut has_retired = false;
+    for (cont, bounds) in &impact.pending {
+        let is_active = resolved_project.is_some_and(|rp| rp.is_view_active(&cont.view_id))
+            && catalog
+                .expand(&cont.view_id, &cont.view_dependency_id, rel_id)
+                .is_some();
+        if is_active {
+            active.insert(cont.clone(), *bounds);
+        } else {
+            has_retired = true;
+        }
+    }
+    (active, has_retired)
+}
+
+struct EligibleMatch {
+    schedule: PendingSchedule,
+    relationship_id: Arc<str>,
+    continuations: BTreeMap<ImpactContinuation, Bounds>,
+    consecutive_failures: u32,
+}
+
 fn evaluate_source_entity(
     key: EntityRef,
     state: SourceEntityState,
@@ -250,25 +299,11 @@ fn evaluate_source_entity(
     resolved_project: Option<&ResolvedProject<'_>>,
     caps: &ResolutionCapabilities,
     now: Timestamp,
-) -> SourceEntityEval {
-    let known_rels: Vec<Arc<str>> = state
-        .impacts
-        .iter()
-        .filter(|(_, imp)| imp.has_pending())
-        .map(|(rel_id, _)| rel_id.clone())
-        .collect();
-
-    if known_rels.is_empty() {
-        return SourceEntityEval::Rejected(RejectedResolutionItem::NotPending { entity: key });
-    }
-
-    let mut eligible_matches: Vec<(
-        PendingSchedule,
-        Arc<str>,
-        BTreeMap<ImpactContinuation, _>,
-        u32,
-    )> = Vec::new();
+) -> (SourceEntityEval, bool) {
+    let mut active_rels: Vec<(Arc<str>, PendingSchedule)> = Vec::new();
+    let mut eligible_matches: Vec<EligibleMatch> = Vec::new();
     let mut other_min_sk: Option<PendingSchedule> = None;
+    let mut has_retired = false;
 
     for (rel_id, impact) in &state.impacts {
         if !impact.has_pending() {
@@ -277,10 +312,18 @@ fn evaluate_source_entity(
         let (Some(elig), Some(ps)) = (impact.eligible_at(), impact.pending_since()) else {
             continue;
         };
+        let (active_conts, rel_retired) =
+            active_continuations_for_rel(impact, rel_id, catalog, resolved_project);
+        has_retired |= rel_retired;
+        if active_conts.is_empty() {
+            continue;
+        }
+
         let sk = PendingSchedule {
             eligible_at: elig,
             pending_since: ps,
         };
+        active_rels.push((rel_id.clone(), sk));
 
         let matches_cap = caps
             .relationship_ids
@@ -288,80 +331,69 @@ fn evaluate_source_entity(
             .is_none_or(|allowed| allowed.contains(rel_id));
 
         if matches_cap && elig <= now {
-            let active_conts: BTreeMap<_, _> = impact
-                .pending
-                .iter()
-                .filter(|(c, _)| {
-                    resolved_project.is_some_and(|rp| rp.is_view_active(&c.view_id))
-                        && catalog
-                            .expand(&c.view_id, &c.view_dependency_id, rel_id)
-                            .is_some()
-                })
-                .map(|(c, b)| (c.clone(), *b))
-                .collect();
-            if !active_conts.is_empty() {
-                let failures = impact
-                    .failure
-                    .as_ref()
-                    .map_or(0, |f| f.consecutive_failures);
-                eligible_matches.push((sk, rel_id.clone(), active_conts, failures));
-                continue;
-            }
+            let failures = impact
+                .failure
+                .as_ref()
+                .map_or(0, |f| f.consecutive_failures);
+            eligible_matches.push(EligibleMatch {
+                schedule: sk,
+                relationship_id: rel_id.clone(),
+                continuations: active_conts,
+                consecutive_failures: failures,
+            });
+        } else {
+            other_min_sk = Some(min_schedule(other_min_sk, sk));
         }
-
-        other_min_sk = Some(min_schedule(other_min_sk, sk));
     }
 
-    if let Some((sk, rel_id, continuations, consecutive_failures)) = eligible_matches
-        .into_iter()
-        .min_by(|a, b| cmp_schedule(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)))
-    {
-        let next_other_schedule = min_other_relationship_schedule(&state, &rel_id, other_min_sk);
+    let known_rels: Vec<Arc<str>> = active_rels.iter().map(|(r, _)| r.clone()).collect();
+
+    if let Some(best) = eligible_matches.into_iter().min_by(|a, b| {
+        cmp_schedule(&a.schedule, &b.schedule)
+            .then_with(|| a.relationship_id.cmp(&b.relationship_id))
+    }) {
+        let next_other_schedule =
+            min_other_active_schedule(&active_rels, &best.relationship_id, other_min_sk);
         let work_item = ResolutionWorkItem {
             entity: key,
             captured_generation: state.generation,
-            continuations,
+            continuations: best.continuations,
             metadata: state.metadata,
-            consecutive_failures,
+            consecutive_failures: best.consecutive_failures,
         };
-        return SourceEntityEval::Eligible {
-            relationship_id: rel_id,
-            item: HydratedResolutionItem {
-                work_item,
-                schedule: sk,
-                next_other_schedule,
-                known_relationships: known_rels,
+        return (
+            SourceEntityEval::Eligible {
+                relationship_id: best.relationship_id,
+                item: HydratedResolutionItem {
+                    work_item,
+                    schedule: best.schedule,
+                    next_other_schedule,
+                    known_relationships: known_rels,
+                },
             },
-        };
+            has_retired,
+        );
     }
 
-    match other_min_sk {
+    let eval = match other_min_sk {
         Some(schedule) => SourceEntityEval::Rejected(RejectedResolutionItem::Deferred {
             entity: key,
             schedule,
             known_relationships: known_rels,
         }),
         None => SourceEntityEval::Rejected(RejectedResolutionItem::NotPending { entity: key }),
-    }
+    };
+    (eval, has_retired)
 }
 
-fn min_other_relationship_schedule(
-    state: &SourceEntityState,
+fn min_other_active_schedule(
+    active_rels: &[(Arc<str>, PendingSchedule)],
     excluded_rel: &str,
     mut min_sk: Option<PendingSchedule>,
 ) -> Option<PendingSchedule> {
-    for (other_rel, impact) in &state.impacts {
-        if other_rel.as_ref() != excluded_rel
-            && impact.has_pending()
-            && let (Some(e), Some(p)) = (impact.eligible_at(), impact.pending_since())
-        {
-            min_sk = Some(min_schedule(
-                min_sk,
-                PendingSchedule {
-                    eligible_at: e,
-                    pending_since: p,
-                },
-            ));
+    for (other_rel, sk) in active_rels {
+        if other_rel.as_ref() != excluded_rel {
+            min_sk = Some(min_schedule(min_sk, *sk));
         }
     }
     min_sk

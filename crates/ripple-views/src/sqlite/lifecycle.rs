@@ -3,7 +3,9 @@ use crate::{
     store::{
         ConditionalWrite, LifecycleTaskStore, StoreError, StoreRevision, Versioned, WriteOutcome,
     },
-    tasks::lifecycle::{LifecycleTaskKey, LifecycleTaskRecord, LifecycleTaskState},
+    tasks::lifecycle::{
+        LifecycleTaskKey, LifecycleTaskRecord, LifecycleTaskScope, LifecycleTaskState,
+    },
 };
 use async_trait::async_trait;
 use rusqlite::{TransactionBehavior, params};
@@ -21,6 +23,23 @@ const INIT_SQL: &str = "
         PRIMARY KEY (kind, project_id, view_id, instance_id, incarnation)
     );
 ";
+
+fn scope_columns(scope: &LifecycleTaskScope) -> (&str, &str, &str, &str) {
+    match scope {
+        LifecycleTaskScope::Incarnation {
+            project_id,
+            view_id,
+            instance_id,
+            incarnation,
+        } => (
+            project_id.as_ref(),
+            view_id.as_ref(),
+            instance_id.as_ref(),
+            incarnation.as_ref(),
+        ),
+        LifecycleTaskScope::Project { project_id } => (project_id.as_ref(), "", "", ""),
+    }
+}
 
 fn state_status(state: &LifecycleTaskState) -> &'static str {
     match state {
@@ -74,13 +93,14 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                          WHERE kind = ? AND project_id = ? AND view_id = ? AND instance_id = ? AND incarnation = ?",
                     )
                     .map_err(StoreError::new)?;
+                let (project_id, view_id, instance_id, incarnation) = scope_columns(&key.scope);
                 let mut rows = stmt
                     .query(params![
                         key.kind.as_str(),
-                        key.project_id.as_ref(),
-                        key.view_id.as_ref(),
-                        key.instance_id.as_ref(),
-                        key.incarnation.as_ref(),
+                        project_id,
+                        view_id,
+                        instance_id,
+                        incarnation,
                     ])
                     .map_err(StoreError::new)?;
                 match rows.next().map_err(StoreError::new)? {
@@ -127,12 +147,14 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                                      ON CONFLICT (kind, project_id, view_id, instance_id, incarnation) DO NOTHING",
                                 )
                                 .map_err(StoreError::new)?;
+                            let (project_id, view_id, instance_id, incarnation) =
+                                scope_columns(&key.scope);
                             let changed = stmt.execute(params![
                                 key.kind.as_str(),
-                                key.project_id.as_ref(),
-                                key.view_id.as_ref(),
-                                key.instance_id.as_ref(),
-                                key.incarnation.as_ref(),
+                                project_id,
+                                view_id,
+                                instance_id,
+                                incarnation,
                                 revision.as_bytes(),
                                 status,
                                 payload,
@@ -151,15 +173,17 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                                      WHERE kind = ? AND project_id = ? AND view_id = ? AND instance_id = ? AND incarnation = ? AND revision = ?",
                                 )
                                 .map_err(StoreError::new)?;
+                            let (project_id, view_id, instance_id, incarnation) =
+                                scope_columns(&key.scope);
                             let changed = stmt.execute(params![
                                 next_rev.as_bytes(),
                                 status,
                                 payload,
                                 key.kind.as_str(),
-                                key.project_id.as_ref(),
-                                key.view_id.as_ref(),
-                                key.instance_id.as_ref(),
-                                key.incarnation.as_ref(),
+                                project_id,
+                                view_id,
+                                instance_id,
+                                incarnation,
                                 exp.as_bytes(),
                             ])
                             .map_err(StoreError::new)?;
@@ -188,13 +212,15 @@ impl LifecycleTaskStore for SqliteLifecycleTaskStore {
                     let Some(next_rev) = expected.next() else {
                         return Ok(WriteOutcome::Conflict);
                     };
+                    let (project_id, view_id, instance_id, incarnation) =
+                        scope_columns(&key.scope);
                     let changed = stmt
                         .execute(params![
                             key.kind.as_str(),
-                            key.project_id.as_ref(),
-                            key.view_id.as_ref(),
-                            key.instance_id.as_ref(),
-                            key.incarnation.as_ref(),
+                            project_id,
+                            view_id,
+                            instance_id,
+                            incarnation,
                             expected.as_bytes(),
                         ])
                         .map_err(StoreError::new)?;

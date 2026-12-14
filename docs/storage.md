@@ -59,6 +59,7 @@ let db = SqliteEntityStore::open("state.sqlite").await?;
 let source = db.source_builder().build().await?;
 let view = db.view_builder().build().await?;
 let lifecycle = db.lifecycle_builder().build().await?;
+let projects = db.project_builder().build().await?;
 ```
 
 File targets use a configurable pool of read-only connections (defaulting to 4
@@ -98,12 +99,26 @@ Timestamps are encoded as order-preserving signed 64-bit `INTEGER`s
 (`(ts ^ (1 << 63)) as i64`) to preserve full unsigned `u64` order. Both
 `source_entities` and `view_entities` index `(eligible_at, pending_since, <pk>)`
 globally and per-project (`WHERE eligible_at IS NOT NULL`) to power `scan_pending`,
-maintain partial indexes on `failed = 1` for failure analytics, and maintain a
-partial index on `settled_at` (`WHERE settled_at IS NOT NULL`) to power `scan_settled`.
+maintain partial indexes on `failed = 1` for trait-level `SourceEntityStore::scan_failed`
+and `ViewEntityStore::scan_failed`, and maintain a partial index on `settled_at`
+(`WHERE settled_at IS NOT NULL`) to power `scan_settled`. Bounded bulk cleanup
+(`SourceEntityStore::delete_project_batch`, `ViewEntityStore::delete_incarnation_batch`,
+and `ViewEntityStore::delete_project_batch`) deletes up to `limit` rows per call
+using the leading primary-key prefix (`DELETE FROM <table> WHERE rowid IN (SELECT rowid FROM <table> WHERE ... LIMIT ?)`).
 
-## Lifecycle task storage
+## Project & lifecycle task storage
 
-[`LifecycleTaskStore`](../crates/ripple-views/src/store.rs) provides durable single-record CAS storage (`read`, `write`, `list_all`) for `LifecycleTaskRecord`s keyed by `LifecycleTaskKey` (`(kind, project_id, view_id, instance_id, incarnation)`). [`SqliteLifecycleTaskStore`](../crates/ripple-views/src/sqlite/lifecycle.rs), built via `SqliteEntityStore::lifecycle_builder()`, persists records in the `lifecycle_tasks` table using the same 8-byte `StoreRevision` CAS scheme as `source_entities` and `view_entities`.
+[`MutableProjectStore`](../crates/ripple-views/src/config/store.rs) extends
+`ProjectStore` with CAS-guarded `read_versioned`, `list_projects`, and `write`
+(`Put`/`Delete` with `StoreRevision`). [`SqliteProjectStore`](../crates/ripple-views/src/sqlite/project.rs),
+built via `SqliteEntityStore::project_builder()`, persists projects in the
+`projects (project_id TEXT PRIMARY KEY, revision BLOB NOT NULL, payload TEXT NOT NULL)`
+table using the same 8-byte `StoreRevision` CAS scheme and WAL writer + read-pool
+layout. Read-only `ProjectStore::get_project` and batched `get_projects` filter
+out `ProjectStatus::Deleting` rows while `MutableProjectStore` exposes them for
+reconciliation and cleanup.
+
+[`LifecycleTaskStore`](../crates/ripple-views/src/store.rs) provides durable single-record CAS storage (`read`, `write`, `list_all`) for `LifecycleTaskRecord`s keyed by `LifecycleTaskKey { kind, scope: LifecycleTaskScope }`. [`SqliteLifecycleTaskStore`](../crates/ripple-views/src/sqlite/lifecycle.rs), built via `SqliteEntityStore::lifecycle_builder()`, persists records in the `lifecycle_tasks` table using the same 8-byte `StoreRevision` CAS scheme, encoding `LifecycleTaskScope::Incarnation { project_id, view_id, instance_id, incarnation }` directly and `LifecycleTaskScope::Project { project_id }` with empty strings `""` for `view_id`, `instance_id`, and `incarnation`.
 
 ## Opportunistic batching
 

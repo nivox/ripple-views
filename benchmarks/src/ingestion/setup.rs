@@ -130,6 +130,7 @@ pub(super) async fn build_harness(
     let project_list: Vec<Project> = (0..plan.projects_count)
         .map(|idx| Project {
             id: Arc::from(project_id(idx)),
+            status: ripple_views::model::ProjectStatus::Active,
             views: project_views.clone(),
         })
         .collect();

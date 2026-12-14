@@ -78,43 +78,72 @@ pub struct RefreshWorkItem {
     pub consecutive_failures: u32,
 }
 
+/// Keyed mixed settlement outcomes returned by `ResolutionLease::settle`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolutionBatchSettleOutcome {
+    pub completions: Vec<(EntityRef, ResolutionSettleOutcome)>,
+    pub failures: Vec<(EntityRef, RecordFailureOutcome)>,
+}
+
+/// Keyed mixed settlement outcomes returned by `RefreshLease::settle`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RefreshBatchSettleOutcome {
+    pub completions: Vec<(ViewEntityRef, ViewRefreshSettleOutcome)>,
+    pub failures: Vec<(ViewEntityRef, RecordFailureOutcome)>,
+}
+
+fn validate_settle_inputs<K: Ord + std::fmt::Debug>(
+    completions: &[(K, Timestamp)],
+    failures: &[LeaseFailure<K>],
+) -> Result<(), String> {
+    let mut completion_keys = std::collections::BTreeSet::new();
+    for (key, _) in completions {
+        if !completion_keys.insert(key) {
+            return Err(format!("duplicate completion key {key:?}"));
+        }
+    }
+    let mut failure_keys = std::collections::BTreeSet::new();
+    for failure in failures {
+        if !failure_keys.insert(&failure.entity) {
+            return Err(format!("duplicate failure key {:?}", failure.entity));
+        }
+        if completion_keys.contains(&failure.entity) {
+            return Err(format!(
+                "key {:?} cannot appear in both completions and failures",
+                failure.entity
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Coordinator-owned backend handling `Engine` interaction and lease lifecycle for `ResolutionLease`.
 #[async_trait]
 pub trait ResolutionLeaseBackend: Send + Sync {
     async fn apply_targets(&self, pages: &[ResolutionTargetPage]) -> Result<(), ResolveError>;
 
-    async fn complete(
+    async fn settle(
         self: Box<Self>,
         items: &[ResolutionWorkItem],
         covered_through_by_entity: &[(EntityRef, Timestamp)],
-    ) -> Result<Vec<ResolutionSettleOutcome>, ResolveError>;
-
-    async fn fail(
-        self: Box<Self>,
-        items: &[ResolutionWorkItem],
         failures: &[LeaseFailure<EntityRef>],
-    ) -> Result<Vec<RecordFailureOutcome>, ResolveError>;
+    ) -> Result<ResolutionBatchSettleOutcome, ResolveError>;
 
-    /// Non-blocking release called from `Drop` if neither `complete` nor `fail` was called.
+    /// Non-blocking release called from `Drop` if `settle`/`complete`/`fail` was not called.
     fn abandon(self: Box<Self>);
 }
 
 /// Coordinator-owned backend handling `Engine` interaction and lease lifecycle for `RefreshLease`.
 #[async_trait]
 pub trait RefreshLeaseBackend: Send + Sync {
-    async fn complete(
+    async fn settle(
         self: Box<Self>,
         items: &[RefreshWorkItem],
         covered_through_by_entity: &[(ViewEntityRef, Timestamp)],
-    ) -> Result<Vec<ViewRefreshSettleOutcome>, RefreshError>;
-
-    async fn fail(
-        self: Box<Self>,
-        items: &[RefreshWorkItem],
         failures: &[LeaseFailure<ViewEntityRef>],
-    ) -> Result<Vec<RecordFailureOutcome>, RefreshError>;
+    ) -> Result<RefreshBatchSettleOutcome, RefreshError>;
 
-    /// Non-blocking release called from `Drop` if neither `complete` nor `fail` was called.
+    /// Non-blocking release called from `Drop` if `settle`/`complete`/`fail` was not called.
     fn abandon(self: Box<Self>);
 }
 
@@ -153,30 +182,39 @@ impl ResolutionLease {
             .await
     }
 
-    /// Settle items in this batch and release slots.
-    pub async fn complete(
+    /// Settle completed items, record failures for failed items, and neutrally release omitted items.
+    pub async fn settle(
         mut self,
         covered_through_by_entity: &[(EntityRef, Timestamp)],
-    ) -> Result<Vec<ResolutionSettleOutcome>, ResolveError> {
+        failures: &[LeaseFailure<EntityRef>],
+    ) -> Result<ResolutionBatchSettleOutcome, ResolveError> {
+        validate_settle_inputs(covered_through_by_entity, failures)
+            .map_err(ResolveError::InvalidSettleInput)?;
         let backend = self
             .backend
             .take()
             .expect("resolution lease backend already consumed");
         backend
-            .complete(&self.items, covered_through_by_entity)
+            .settle(&self.items, covered_through_by_entity, failures)
             .await
+    }
+
+    /// Settle items in this batch and release slots.
+    pub async fn complete(
+        self,
+        covered_through_by_entity: &[(EntityRef, Timestamp)],
+    ) -> Result<Vec<ResolutionSettleOutcome>, ResolveError> {
+        let outcome = self.settle(covered_through_by_entity, &[]).await?;
+        Ok(outcome.completions.into_iter().map(|(_, o)| o).collect())
     }
 
     /// Record durable `FailureState` for failed items and release slots.
     pub async fn fail(
-        mut self,
+        self,
         failures: &[LeaseFailure<EntityRef>],
     ) -> Result<Vec<RecordFailureOutcome>, ResolveError> {
-        let backend = self
-            .backend
-            .take()
-            .expect("resolution lease backend already consumed");
-        backend.fail(&self.items, failures).await
+        let outcome = self.settle(&[], failures).await?;
+        Ok(outcome.failures.into_iter().map(|(_, o)| o).collect())
     }
 }
 
@@ -229,30 +267,39 @@ impl RefreshLease {
         }
     }
 
-    /// Settle items in this batch and release slots.
-    pub async fn complete(
+    /// Settle completed items, record failures for failed items, and neutrally release omitted items.
+    pub async fn settle(
         mut self,
         covered_through_by_entity: &[(ViewEntityRef, Timestamp)],
-    ) -> Result<Vec<ViewRefreshSettleOutcome>, RefreshError> {
+        failures: &[LeaseFailure<ViewEntityRef>],
+    ) -> Result<RefreshBatchSettleOutcome, RefreshError> {
+        validate_settle_inputs(covered_through_by_entity, failures)
+            .map_err(RefreshError::InvalidSettleInput)?;
         let backend = self
             .backend
             .take()
             .expect("refresh lease backend already consumed");
         backend
-            .complete(&self.items, covered_through_by_entity)
+            .settle(&self.items, covered_through_by_entity, failures)
             .await
+    }
+
+    /// Settle items in this batch and release slots.
+    pub async fn complete(
+        self,
+        covered_through_by_entity: &[(ViewEntityRef, Timestamp)],
+    ) -> Result<Vec<ViewRefreshSettleOutcome>, RefreshError> {
+        let outcome = self.settle(covered_through_by_entity, &[]).await?;
+        Ok(outcome.completions.into_iter().map(|(_, o)| o).collect())
     }
 
     /// Record durable `FailureState` for failed items and release slots.
     pub async fn fail(
-        mut self,
+        self,
         failures: &[LeaseFailure<ViewEntityRef>],
     ) -> Result<Vec<RecordFailureOutcome>, RefreshError> {
-        let backend = self
-            .backend
-            .take()
-            .expect("refresh lease backend already consumed");
-        backend.fail(&self.items, failures).await
+        let outcome = self.settle(&[], failures).await?;
+        Ok(outcome.failures.into_iter().map(|(_, o)| o).collect())
     }
 }
 

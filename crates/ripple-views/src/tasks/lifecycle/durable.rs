@@ -6,10 +6,11 @@ use super::{
     LifecycleError, LifecycleLeaseToken, LifecycleTask, LifecycleTaskCoordinator, LifecycleTaskKey,
     LifecycleTaskRecord, LifecycleTaskState, SubmitPolicy,
     state::{
-        AbandonOutcome, LifecycleTransition, apply_abandon, apply_cancel, apply_claim,
-        apply_complete, apply_fail, apply_heartbeat, apply_lease_expiry, apply_reattach,
-        apply_submit, count_record_states, duration_to_ms, group_from_key, is_terminal,
-        select_next_pending_candidate, token_matches, wait_for_wakeup,
+        AbandonOutcome, ExpiryOutcome, FailOutcome, LifecycleBreakerGroup, LifecycleTransition,
+        apply_abandon, apply_cancel, apply_claim, apply_complete, apply_fail, apply_heartbeat,
+        apply_lease_expiry, apply_reattach, apply_submit, count_record_states, duration_to_ms,
+        group_from_key, is_terminal, select_next_pending_candidate, token_matches,
+        validate_complete_output, wait_for_wakeup,
     },
 };
 use crate::{
@@ -68,7 +69,7 @@ struct CoordinatorState {
     records: HashMap<LifecycleTaskKey, TrackedRecord>,
     /// Highest `StoreRevision` observed per key (including deletes) to fence out-of-order mirror updates.
     last_revisions: HashMap<LifecycleTaskKey, StoreRevision>,
-    breakers: GroupCircuitBreaker<(Arc<str>, Arc<str>)>,
+    breakers: GroupCircuitBreaker<LifecycleBreakerGroup>,
     completed_tasks: u64,
     cancelled_tasks: u64,
     failed_tasks: u64,
@@ -84,6 +85,7 @@ pub struct DurableLifecycleTaskCoordinator {
     config: DurableLifecycleConfig,
     state: Arc<Mutex<CoordinatorState>>,
     notify: Arc<Notify>,
+    terminal_notify: Arc<Notify>,
     reaper_shutdown_tx: watch::Sender<bool>,
     reaper_join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
@@ -135,6 +137,7 @@ impl DurableLifecycleTaskCoordinator {
             shutdown: false,
         }));
         let notify = Arc::new(Notify::new());
+        let terminal_notify = Arc::new(Notify::new());
         let (reaper_shutdown_tx, reaper_shutdown_rx) = watch::channel(false);
 
         let coord = Arc::new(Self {
@@ -143,6 +146,7 @@ impl DurableLifecycleTaskCoordinator {
             config,
             state,
             notify,
+            terminal_notify,
             reaper_shutdown_tx,
             reaper_join: tokio::sync::Mutex::new(None),
         });
@@ -328,25 +332,37 @@ impl DurableLifecycleTaskCoordinator {
             let res = self
                 .cas_update(&key, |prev, now| {
                     let Some(mut rec) = prev else {
-                        return Ok(CasDecision::Noop(false));
+                        return Ok(CasDecision::Noop(ExpiryOutcome::NotRunning));
                     };
-                    if apply_lease_expiry(&mut rec, retry_policy, now) {
+                    let outcome = apply_lease_expiry(&mut rec, retry_policy, now);
+                    if matches!(outcome, ExpiryOutcome::NotRunning) {
+                        Ok(CasDecision::Noop(outcome))
+                    } else {
                         Ok(CasDecision::Write {
                             next: rec,
-                            result: true,
+                            result: outcome,
                         })
-                    } else {
-                        Ok(CasDecision::Noop(false))
                     }
                 })
                 .await;
 
-            if matches!(res, Ok(true)) {
-                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                guard.expired_leases += 1;
-                guard
-                    .breakers
-                    .record_failure(group_from_key(&key), Instant::now());
+            match res {
+                Ok(ExpiryOutcome::RetryScheduled | ExpiryOutcome::RerunScheduled) => {
+                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.expired_leases += 1;
+                    guard
+                        .breakers
+                        .record_failure(group_from_key(&key), Instant::now());
+                }
+                Ok(ExpiryOutcome::Cancelled) => {
+                    {
+                        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.expired_leases += 1;
+                        guard.cancelled_tasks += 1;
+                    }
+                    self.terminal_notify.notify_one();
+                }
+                Ok(ExpiryOutcome::NotRunning) | Err(_) => {}
             }
         }
     }
@@ -453,8 +469,11 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
             .await?;
 
         if cancelled_pending {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.cancelled_tasks += 1;
+            {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.cancelled_tasks += 1;
+            }
+            self.terminal_notify.notify_one();
         }
         Ok(())
     }
@@ -532,13 +551,28 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
         output: Option<serde_json::Value>,
     ) -> Result<(), LifecycleError> {
         let completed_run = self
-            .cas_update_leased(token, |rec, now| apply_complete(rec, output.as_ref(), now))
+            .cas_update(&token.key, |prev, now| {
+                let Some(mut rec) = prev else {
+                    return Err(LifecycleError::LeaseLost);
+                };
+                if !token_matches(&rec, token) {
+                    return Err(LifecycleError::LeaseLost);
+                }
+                validate_complete_output(token.key.kind, output.as_ref())?;
+                let result = apply_complete(&mut rec, output.as_ref(), now);
+                Ok(CasDecision::Write { next: rec, result })
+            })
             .await?;
 
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.breakers.record_success(&group_from_key(&token.key));
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.breakers.record_success(&group_from_key(&token.key));
+            if completed_run {
+                guard.completed_tasks += 1;
+            }
+        }
         if completed_run {
-            guard.completed_tasks += 1;
+            self.terminal_notify.notify_one();
         }
         Ok(())
     }
@@ -551,32 +585,52 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
     ) -> Result<(), LifecycleError> {
         self.validate_checkpoint(&checkpoint)?;
         let retry_policy = self.config.retry_policy;
-        self.cas_update_leased(token, |rec, now| {
-            apply_fail(
-                rec,
-                retry_policy,
-                last_error.as_deref(),
-                checkpoint.as_ref(),
-                now,
-            );
-        })
-        .await?;
+        let outcome = self
+            .cas_update_leased(token, |rec, now| {
+                apply_fail(
+                    rec,
+                    retry_policy,
+                    last_error.as_deref(),
+                    checkpoint.as_ref(),
+                    now,
+                )
+            })
+            .await?;
 
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .breakers
-            .record_failure(group_from_key(&token.key), Instant::now());
-        guard.failed_tasks += 1;
+        match outcome {
+            FailOutcome::Cancelled => {
+                {
+                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.cancelled_tasks += 1;
+                }
+                self.terminal_notify.notify_one();
+            }
+            FailOutcome::RetryScheduled | FailOutcome::RerunScheduled => {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .breakers
+                    .record_failure(group_from_key(&token.key), Instant::now());
+                guard.failed_tasks += 1;
+            }
+        }
         Ok(())
     }
 
     async fn abandon(&self, token: &LifecycleLeaseToken) -> Result<(), LifecycleError> {
         let outcome = self.cas_update_leased(token, apply_abandon).await?;
 
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match outcome {
-            AbandonOutcome::Cancelled => guard.cancelled_tasks += 1,
-            AbandonOutcome::Abandoned => guard.abandoned_tasks += 1,
+            AbandonOutcome::Cancelled => {
+                {
+                    let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.cancelled_tasks += 1;
+                }
+                self.terminal_notify.notify_one();
+            }
+            AbandonOutcome::Abandoned => {
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.abandoned_tasks += 1;
+            }
         }
         Ok(())
     }
@@ -586,6 +640,11 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
         key: &LifecycleTaskKey,
     ) -> Result<Option<LifecycleTaskRecord>, LifecycleError> {
         Ok(self.store.read(key).await?.map(|v| v.state))
+    }
+
+    async fn list_tasks(&self) -> Result<Vec<LifecycleTaskRecord>, LifecycleError> {
+        let all = self.store.list_all().await?;
+        Ok(all.into_iter().map(|v| v.state).collect())
     }
 
     async fn list_unacked_terminal(&self) -> Result<Vec<LifecycleTaskRecord>, LifecycleError> {
@@ -613,6 +672,10 @@ impl LifecycleTaskCoordinator for DurableLifecycleTaskCoordinator {
             }
         })
         .await
+    }
+
+    fn terminal_notify(&self) -> Arc<Notify> {
+        self.terminal_notify.clone()
     }
 
     fn notify_clock_advanced(&self) {

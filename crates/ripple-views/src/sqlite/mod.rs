@@ -1,10 +1,12 @@
 //! SQLite entity state stores with independently selectable database targets.
 
 mod lifecycle;
+mod project;
 mod source;
 mod view;
 
 pub use lifecycle::{SqliteLifecycleStoreBuilder, SqliteLifecycleTaskStore};
+pub use project::{SqliteProjectStore, SqliteProjectStoreBuilder};
 pub use source::{SqliteSourceEntityStore, SqliteSourceStoreBuilder};
 pub use view::{SqliteViewEntityStore, SqliteViewStoreBuilder};
 
@@ -216,6 +218,10 @@ impl SqliteEntityStore {
 
     pub fn lifecycle_builder(&self) -> SqliteLifecycleStoreBuilder {
         SqliteLifecycleStoreBuilder { db: self.clone() }
+    }
+
+    pub fn project_builder(&self) -> SqliteProjectStoreBuilder {
+        SqliteProjectStoreBuilder { db: self.clone() }
     }
 
     async fn initialize<K: 'static, E: 'static, const N: usize>(
@@ -507,6 +513,42 @@ impl SqliteEntityStore {
             })
             .await
             .map_err(StoreError::new)?
+    }
+
+    async fn delete_prefix_batch(
+        &self,
+        table_name: &'static str,
+        predicates: &[(&'static str, &str)],
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        if limit == 0 {
+            return Ok(0);
+        }
+        let owned: Vec<(&'static str, String)> = predicates
+            .iter()
+            .map(|(col, val)| (*col, (*val).to_owned()))
+            .collect();
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        run(&self.writer, move |conn| {
+            let where_clause = owned
+                .iter()
+                .map(|(col, _)| format!("{col} = ?"))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let sql = format!(
+                "DELETE FROM {table_name} WHERE rowid IN (SELECT rowid FROM {table_name} WHERE {where_clause} LIMIT ?)"
+            );
+            let mut params: Vec<SqlValue<'_>> = owned
+                .iter()
+                .map(|(_, val)| SqlValue(ValueRef::from(val.as_str())))
+                .collect();
+            params.push(SqlValue(ValueRef::Integer(limit_i64)));
+            let mut stmt = conn.prepare_cached(&sql).map_err(StoreError::new)?;
+            stmt.execute(params_from_iter(params))
+                .map_err(StoreError::new)
+        })
+        .await
+        .map_err(StoreError::new)?
     }
 }
 

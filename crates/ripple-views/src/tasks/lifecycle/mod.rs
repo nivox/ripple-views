@@ -11,13 +11,15 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::Arc};
 
-/// Kind of incarnation-level lifecycle task.
+/// Kind of control-plane lifecycle task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LifecycleTaskKind {
     Initialize,
     Backfill,
     Reclaim,
+    CleanupViewIncarnationEntities,
+    CleanupProjectEntities,
 }
 
 impl LifecycleTaskKind {
@@ -26,6 +28,8 @@ impl LifecycleTaskKind {
             Self::Initialize => "initialize",
             Self::Backfill => "backfill",
             Self::Reclaim => "reclaim",
+            Self::CleanupViewIncarnationEntities => "cleanup_view_incarnation_entities",
+            Self::CleanupProjectEntities => "cleanup_project_entities",
         }
     }
 
@@ -34,7 +38,60 @@ impl LifecycleTaskKind {
             "initialize" => Some(Self::Initialize),
             "backfill" => Some(Self::Backfill),
             "reclaim" => Some(Self::Reclaim),
+            "cleanup_view_incarnation_entities" => Some(Self::CleanupViewIncarnationEntities),
+            "cleanup_project_entities" => Some(Self::CleanupProjectEntities),
             _ => None,
+        }
+    }
+
+    pub fn is_internal(self) -> bool {
+        matches!(
+            self,
+            Self::CleanupViewIncarnationEntities | Self::CleanupProjectEntities
+        )
+    }
+}
+
+/// Typed scope identifying either a single view incarnation or an entire project.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum LifecycleTaskScope {
+    Incarnation {
+        project_id: Arc<str>,
+        view_id: Arc<str>,
+        instance_id: Arc<str>,
+        incarnation: Arc<str>,
+    },
+    Project {
+        project_id: Arc<str>,
+    },
+}
+
+impl LifecycleTaskScope {
+    pub fn project_id(&self) -> &Arc<str> {
+        match self {
+            Self::Incarnation { project_id, .. } | Self::Project { project_id } => project_id,
+        }
+    }
+
+    pub fn view_id(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Incarnation { view_id, .. } => Some(view_id),
+            Self::Project { .. } => None,
+        }
+    }
+
+    pub fn instance_id(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Incarnation { instance_id, .. } => Some(instance_id),
+            Self::Project { .. } => None,
+        }
+    }
+
+    pub fn incarnation(&self) -> Option<&Arc<str>> {
+        match self {
+            Self::Incarnation { incarnation, .. } => Some(incarnation),
+            Self::Project { .. } => None,
         }
     }
 }
@@ -43,13 +100,57 @@ impl LifecycleTaskKind {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LifecycleTaskKey {
     pub kind: LifecycleTaskKind,
-    pub project_id: Arc<str>,
-    pub view_id: Arc<str>,
-    pub instance_id: Arc<str>,
-    pub incarnation: Arc<str>,
+    pub scope: LifecycleTaskScope,
 }
 
-/// Control-plane task for view onboarding, backfill, and incarnation reclamation.
+impl LifecycleTaskKey {
+    pub fn for_incarnation(
+        kind: LifecycleTaskKind,
+        project_id: Arc<str>,
+        view_id: Arc<str>,
+        instance_id: Arc<str>,
+        incarnation: Arc<str>,
+    ) -> Self {
+        Self {
+            kind,
+            scope: LifecycleTaskScope::Incarnation {
+                project_id,
+                view_id,
+                instance_id,
+                incarnation,
+            },
+        }
+    }
+
+    pub fn for_project(kind: LifecycleTaskKind, project_id: Arc<str>) -> Self {
+        Self {
+            kind,
+            scope: LifecycleTaskScope::Project { project_id },
+        }
+    }
+
+    pub fn project_id(&self) -> &Arc<str> {
+        self.scope.project_id()
+    }
+
+    pub fn view_id(&self) -> Option<&Arc<str>> {
+        self.scope.view_id()
+    }
+
+    pub fn instance_id(&self) -> Option<&Arc<str>> {
+        self.scope.instance_id()
+    }
+
+    pub fn incarnation(&self) -> Option<&Arc<str>> {
+        self.scope.incarnation()
+    }
+
+    pub fn is_internal(&self) -> bool {
+        self.kind.is_internal()
+    }
+}
+
+/// Control-plane task for view onboarding, backfill, reclamation, and internal entity cleanup.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LifecycleTask {
@@ -76,6 +177,15 @@ pub enum LifecycleTask {
         incarnation: Arc<str>,
         destination: Arc<str>,
     },
+    /// Internal housekeeper cleanup of `view_entities` rows for a retired incarnation.
+    CleanupViewIncarnationEntities {
+        project_id: Arc<str>,
+        view_id: Arc<str>,
+        instance_id: Arc<str>,
+        incarnation: Arc<str>,
+    },
+    /// Internal housekeeper cleanup of `source_entities` and `view_entities` rows for a deleting project.
+    CleanupProjectEntities { project_id: Arc<str> },
 }
 
 impl LifecycleTask {
@@ -84,16 +194,50 @@ impl LifecycleTask {
             Self::InitializeViewIncarnation { .. } => LifecycleTaskKind::Initialize,
             Self::BackfillViewIncarnation { .. } => LifecycleTaskKind::Backfill,
             Self::ReclaimViewIncarnation { .. } => LifecycleTaskKind::Reclaim,
+            Self::CleanupViewIncarnationEntities { .. } => {
+                LifecycleTaskKind::CleanupViewIncarnationEntities
+            }
+            Self::CleanupProjectEntities { .. } => LifecycleTaskKind::CleanupProjectEntities,
         }
     }
 
     pub fn key(&self) -> LifecycleTaskKey {
-        LifecycleTaskKey {
-            kind: self.kind(),
-            project_id: self.project_id().clone(),
-            view_id: self.view_id().clone(),
-            instance_id: self.instance_id().clone(),
-            incarnation: self.incarnation().clone(),
+        match self {
+            Self::InitializeViewIncarnation {
+                project_id,
+                view_id,
+                instance_id,
+                incarnation,
+            }
+            | Self::BackfillViewIncarnation {
+                project_id,
+                view_id,
+                instance_id,
+                incarnation,
+                ..
+            }
+            | Self::ReclaimViewIncarnation {
+                project_id,
+                view_id,
+                instance_id,
+                incarnation,
+                ..
+            }
+            | Self::CleanupViewIncarnationEntities {
+                project_id,
+                view_id,
+                instance_id,
+                incarnation,
+            } => LifecycleTaskKey::for_incarnation(
+                self.kind(),
+                project_id.clone(),
+                view_id.clone(),
+                instance_id.clone(),
+                incarnation.clone(),
+            ),
+            Self::CleanupProjectEntities { project_id } => {
+                LifecycleTaskKey::for_project(self.kind(), project_id.clone())
+            }
         }
     }
 
@@ -101,40 +245,54 @@ impl LifecycleTask {
         match self {
             Self::InitializeViewIncarnation { project_id, .. }
             | Self::BackfillViewIncarnation { project_id, .. }
-            | Self::ReclaimViewIncarnation { project_id, .. } => project_id,
+            | Self::ReclaimViewIncarnation { project_id, .. }
+            | Self::CleanupViewIncarnationEntities { project_id, .. }
+            | Self::CleanupProjectEntities { project_id } => project_id,
         }
     }
 
-    pub fn view_id(&self) -> &Arc<str> {
+    pub fn view_id(&self) -> Option<&Arc<str>> {
         match self {
             Self::InitializeViewIncarnation { view_id, .. }
             | Self::BackfillViewIncarnation { view_id, .. }
-            | Self::ReclaimViewIncarnation { view_id, .. } => view_id,
+            | Self::ReclaimViewIncarnation { view_id, .. }
+            | Self::CleanupViewIncarnationEntities { view_id, .. } => Some(view_id),
+            Self::CleanupProjectEntities { .. } => None,
         }
     }
 
-    pub fn instance_id(&self) -> &Arc<str> {
+    pub fn instance_id(&self) -> Option<&Arc<str>> {
         match self {
             Self::InitializeViewIncarnation { instance_id, .. }
             | Self::BackfillViewIncarnation { instance_id, .. }
-            | Self::ReclaimViewIncarnation { instance_id, .. } => instance_id,
+            | Self::ReclaimViewIncarnation { instance_id, .. }
+            | Self::CleanupViewIncarnationEntities { instance_id, .. } => Some(instance_id),
+            Self::CleanupProjectEntities { .. } => None,
         }
     }
 
-    pub fn incarnation(&self) -> &Arc<str> {
+    pub fn incarnation(&self) -> Option<&Arc<str>> {
         match self {
             Self::InitializeViewIncarnation { incarnation, .. }
             | Self::BackfillViewIncarnation { incarnation, .. }
-            | Self::ReclaimViewIncarnation { incarnation, .. } => incarnation,
+            | Self::ReclaimViewIncarnation { incarnation, .. }
+            | Self::CleanupViewIncarnationEntities { incarnation, .. } => Some(incarnation),
+            Self::CleanupProjectEntities { .. } => None,
         }
     }
 
     pub fn destination(&self) -> Option<&Arc<str>> {
         match self {
-            Self::InitializeViewIncarnation { .. } => None,
+            Self::InitializeViewIncarnation { .. }
+            | Self::CleanupViewIncarnationEntities { .. }
+            | Self::CleanupProjectEntities { .. } => None,
             Self::BackfillViewIncarnation { destination, .. }
             | Self::ReclaimViewIncarnation { destination, .. } => Some(destination),
         }
+    }
+
+    pub fn is_internal(&self) -> bool {
+        self.kind().is_internal()
     }
 
     pub fn is_initialize(&self) -> bool {
@@ -147,6 +305,14 @@ impl LifecycleTask {
 
     pub fn is_reclaim(&self) -> bool {
         matches!(self, Self::ReclaimViewIncarnation { .. })
+    }
+
+    pub fn is_cleanup_view_incarnation(&self) -> bool {
+        matches!(self, Self::CleanupViewIncarnationEntities { .. })
+    }
+
+    pub fn is_cleanup_project_entities(&self) -> bool {
+        matches!(self, Self::CleanupProjectEntities { .. })
     }
 }
 
@@ -234,25 +400,44 @@ pub enum HeartbeatOutcome {
     CancelRequested { lease_expires_at: WallTime },
 }
 
-/// Capabilities advertised by a lifecycle worker when acquiring a task.
-#[derive(Clone, Debug)]
-pub struct LifecycleCapabilities {
-    pub project_ids: Option<HashSet<Arc<str>>>,
-    pub view_ids: Option<HashSet<Arc<str>>>,
-    pub allow_initialize: bool,
-    pub allow_backfill: bool,
-    pub allow_reclaim: bool,
+/// Mutually exclusive capabilities advertised by an external or internal lifecycle worker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LifecycleCapabilities {
+    External {
+        project_ids: Option<HashSet<Arc<str>>>,
+        view_ids: Option<HashSet<Arc<str>>>,
+        allow_initialize: bool,
+        allow_backfill: bool,
+        allow_reclaim: bool,
+    },
+    Internal {
+        allow_cleanup_view_incarnation: bool,
+        allow_cleanup_project_entities: bool,
+    },
 }
 
-impl Default for LifecycleCapabilities {
-    fn default() -> Self {
-        Self {
+impl LifecycleCapabilities {
+    pub fn external_all() -> Self {
+        Self::External {
             project_ids: None,
             view_ids: None,
             allow_initialize: true,
             allow_backfill: true,
             allow_reclaim: true,
         }
+    }
+
+    pub fn internal_all() -> Self {
+        Self::Internal {
+            allow_cleanup_view_incarnation: true,
+            allow_cleanup_project_entities: true,
+        }
+    }
+}
+
+impl Default for LifecycleCapabilities {
+    fn default() -> Self {
+        Self::external_all()
     }
 }
 
@@ -265,6 +450,8 @@ pub enum LifecycleError {
     LeaseLost,
     #[error("checkpoint size {size} bytes exceeds limit {limit} bytes")]
     CheckpointTooLarge { size: usize, limit: usize },
+    #[error("invalid lifecycle task output: {message}")]
+    InvalidOutput { message: String },
     #[error("lifecycle task store error: {0}")]
     Store(#[from] StoreError),
     #[error("{message}")]
@@ -339,6 +526,8 @@ pub trait LifecycleTaskCoordinator: Send + Sync {
         key: &LifecycleTaskKey,
     ) -> Result<Option<LifecycleTaskRecord>, LifecycleError>;
 
+    async fn list_tasks(&self) -> Result<Vec<LifecycleTaskRecord>, LifecycleError>;
+
     async fn list_unacked_terminal(&self) -> Result<Vec<LifecycleTaskRecord>, LifecycleError>;
 
     async fn ack_terminal(
@@ -346,6 +535,8 @@ pub trait LifecycleTaskCoordinator: Send + Sync {
         key: &LifecycleTaskKey,
         run_id: u64,
     ) -> Result<bool, LifecycleError>;
+
+    fn terminal_notify(&self) -> Arc<tokio::sync::Notify>;
 
     fn notify_clock_advanced(&self) {}
 

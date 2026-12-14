@@ -1,8 +1,11 @@
 //! Configuration store traits, dedicated static JSON file stores, and in-memory test stores.
 
-use crate::model::{
-    LogicalDuration, Project, ProjectViewConfig, SourceEntityType, SourceRelationship,
-    ViewDefinition, ViewDependency, ViewInstanceState,
+use crate::{
+    model::{
+        LogicalDuration, Project, ProjectStatus, ProjectViewConfig, SourceEntityType,
+        SourceRelationship, ViewDefinition, ViewDependency, ViewInstanceState,
+    },
+    store::{ConditionalWrite, StoreRevision, Versioned, WriteOutcome},
 };
 use async_trait::async_trait;
 use serde::{Deserialize, Deserializer, de};
@@ -98,6 +101,22 @@ pub trait ProjectStore: Send + Sync {
         }
         Ok(results)
     }
+}
+
+/// CAS-guarded mutable contract for control-plane project configuration storage.
+#[async_trait]
+pub trait MutableProjectStore: ProjectStore {
+    async fn read_versioned(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<Versioned<Project>>, ConfigStoreError>;
+
+    async fn list_projects(&self) -> Result<Vec<Versioned<Project>>, ConfigStoreError>;
+
+    async fn write(
+        &self,
+        request: &ConditionalWrite<Arc<str>, Project>,
+    ) -> Result<WriteOutcome, ConfigStoreError>;
 }
 
 /// Bundle of the three catalog configuration stores used by `CatalogManager`.
@@ -391,6 +410,7 @@ impl FileProjectStore {
             .into_iter()
             .map(|(id, entry)| Project {
                 id,
+                status: ProjectStatus::Active,
                 views: entry
                     .views
                     .into_iter()
@@ -412,7 +432,7 @@ impl FileProjectStore {
 #[async_trait]
 impl ProjectStore for FileProjectStore {
     async fn get_project(&self, project_id: &str) -> Result<Option<Project>, ConfigStoreError> {
-        Ok(self.0.get(project_id))
+        Ok(self.0.get(project_id).filter(Project::is_active))
     }
 }
 
@@ -574,29 +594,160 @@ impl ViewDefinitionStore for InMemoryViewDefinitionStore {
     }
 }
 
-pub struct InMemoryProjectStore(InMemoryMap<Project>);
+struct InMemoryProjectState {
+    items: BTreeMap<Arc<str>, Versioned<Project>>,
+    last_revisions: HashMap<Arc<str>, StoreRevision>,
+}
+
+impl InMemoryProjectState {
+    fn next_revision(&mut self, id: &Arc<str>) -> StoreRevision {
+        let rev = match self.last_revisions.get(id) {
+            Some(prev) => prev.next().unwrap_or_else(StoreRevision::initial),
+            None => StoreRevision::initial(),
+        };
+        self.last_revisions.insert(id.clone(), rev.clone());
+        rev
+    }
+}
+
+pub struct InMemoryProjectStore(RwLock<InMemoryProjectState>);
 
 impl InMemoryProjectStore {
     pub fn new(items: impl IntoIterator<Item = Project>) -> Self {
-        Self(InMemoryMap::new(items, |p| &p.id))
+        let mut state = InMemoryProjectState {
+            items: BTreeMap::new(),
+            last_revisions: HashMap::new(),
+        };
+        for item in items {
+            let rev = state.next_revision(&item.id);
+            state.items.insert(
+                item.id.clone(),
+                Versioned {
+                    state: item,
+                    revision: rev,
+                },
+            );
+        }
+        Self(RwLock::new(state))
     }
 
     pub fn upsert(&self, item: Project) {
-        self.0.upsert(item.id.clone(), item);
+        let mut state = self.0.write().expect("in-memory project lock poisoned");
+        let rev = state.next_revision(&item.id);
+        state.items.insert(
+            item.id.clone(),
+            Versioned {
+                state: item,
+                revision: rev,
+            },
+        );
     }
 
     pub fn remove(&self, id: &str) -> Option<Project> {
-        self.0.remove(id)
+        let mut state = self.0.write().expect("in-memory project lock poisoned");
+        let removed = state.items.remove(id)?;
+        let _ = state.next_revision(&removed.state.id);
+        Some(removed.state)
     }
 
     pub fn replace_all(&self, items: impl IntoIterator<Item = Project>) {
-        self.0.replace_all(items, |p| &p.id);
+        let mut state = self.0.write().expect("in-memory project lock poisoned");
+        state.items.clear();
+        for item in items {
+            let rev = state.next_revision(&item.id);
+            state.items.insert(
+                item.id.clone(),
+                Versioned {
+                    state: item,
+                    revision: rev,
+                },
+            );
+        }
     }
 }
 
 #[async_trait]
 impl ProjectStore for InMemoryProjectStore {
     async fn get_project(&self, project_id: &str) -> Result<Option<Project>, ConfigStoreError> {
-        Ok(self.0.get(project_id))
+        let state = self.0.read().expect("in-memory project lock poisoned");
+        Ok(state
+            .items
+            .get(project_id)
+            .map(|v| v.state.clone())
+            .filter(Project::is_active))
+    }
+}
+
+#[async_trait]
+impl MutableProjectStore for InMemoryProjectStore {
+    async fn read_versioned(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<Versioned<Project>>, ConfigStoreError> {
+        let state = self.0.read().expect("in-memory project lock poisoned");
+        Ok(state.items.get(project_id).cloned())
+    }
+
+    async fn list_projects(&self) -> Result<Vec<Versioned<Project>>, ConfigStoreError> {
+        let state = self.0.read().expect("in-memory project lock poisoned");
+        Ok(state.items.values().cloned().collect())
+    }
+
+    async fn write(
+        &self,
+        request: &ConditionalWrite<Arc<str>, Project>,
+    ) -> Result<WriteOutcome, ConfigStoreError> {
+        let mut state = self.0.write().expect("in-memory project lock poisoned");
+        match request {
+            ConditionalWrite::Put {
+                expected,
+                state: project,
+            } => match expected {
+                None => {
+                    if state.items.contains_key(&project.id) {
+                        return Ok(WriteOutcome::Conflict);
+                    }
+                    let rev = state.next_revision(&project.id);
+                    state.items.insert(
+                        project.id.clone(),
+                        Versioned {
+                            state: project.clone(),
+                            revision: rev.clone(),
+                        },
+                    );
+                    Ok(WriteOutcome::Success(rev))
+                }
+                Some(exp) => {
+                    let matches = state
+                        .items
+                        .get(&project.id)
+                        .is_some_and(|v| &v.revision == exp);
+                    if !matches {
+                        return Ok(WriteOutcome::Conflict);
+                    }
+                    let rev = state.next_revision(&project.id);
+                    state.items.insert(
+                        project.id.clone(),
+                        Versioned {
+                            state: project.clone(),
+                            revision: rev.clone(),
+                        },
+                    );
+                    Ok(WriteOutcome::Success(rev))
+                }
+            },
+            ConditionalWrite::Delete { entity, expected } => {
+                let matches = state
+                    .items
+                    .get(entity)
+                    .is_some_and(|v| &v.revision == expected);
+                if !matches {
+                    return Ok(WriteOutcome::Conflict);
+                }
+                state.items.remove(entity);
+                let rev = state.next_revision(entity);
+                Ok(WriteOutcome::Success(rev))
+            }
+        }
     }
 }

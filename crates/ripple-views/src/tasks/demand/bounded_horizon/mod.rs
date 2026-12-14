@@ -192,6 +192,46 @@ impl BoundedHorizonCoordinator {
     }
 }
 
+/// RAII guard for a parked `oneshot::Receiver` that abandons any delivered claim
+/// if the caller is dropped/cancelled before constructing `ClaimGuard`.
+struct ClaimReceiver<K, G> {
+    rx: Option<oneshot::Receiver<(G, Vec<K>)>>,
+    cmd_tx: mpsc::UnboundedSender<CoordinatorCommand>,
+    make_abandon: fn(Vec<K>) -> CoordinatorCommand,
+}
+
+impl<K, G> ClaimReceiver<K, G> {
+    fn new(
+        rx: oneshot::Receiver<(G, Vec<K>)>,
+        cmd_tx: mpsc::UnboundedSender<CoordinatorCommand>,
+        make_abandon: fn(Vec<K>) -> CoordinatorCommand,
+    ) -> Self {
+        Self {
+            rx: Some(rx),
+            cmd_tx,
+            make_abandon,
+        }
+    }
+
+    async fn recv(mut self) -> Result<(G, Vec<K>), DemandTaskCoordinatorError> {
+        let rx = self.rx.as_mut().expect("claim receiver present");
+        let res = rx.await.map_err(|_| DemandTaskCoordinatorError::Shutdown);
+        self.rx = None;
+        res
+    }
+}
+
+impl<K, G> Drop for ClaimReceiver<K, G> {
+    fn drop(&mut self) {
+        if let Some(mut rx) = self.rx.take() {
+            rx.close();
+            if let Ok((_, keys)) = rx.try_recv() {
+                let _ = self.cmd_tx.send((self.make_abandon)(keys));
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl DemandTaskCoordinator for BoundedHorizonCoordinator {
     async fn acquire_resolution(
@@ -200,13 +240,16 @@ impl DemandTaskCoordinator for BoundedHorizonCoordinator {
     ) -> Result<ResolutionLease, DemandTaskCoordinatorError> {
         loop {
             let (tx, rx) = oneshot::channel();
+            let receiver = ClaimReceiver::new(rx, self.cmd_tx.clone(), |keys| {
+                CoordinatorCommand::AbandonResolutionClaim { keys }
+            });
             self.cmd_tx
                 .send(CoordinatorCommand::AcquireResolution {
                     caps: caps.clone(),
                     reply: tx,
                 })
                 .map_err(|_| DemandTaskCoordinatorError::Shutdown)?;
-            let (group, keys) = rx.await.map_err(|_| DemandTaskCoordinatorError::Shutdown)?;
+            let (group, keys) = receiver.recv().await?;
 
             let guard = ClaimGuard::new(keys.clone(), self.cmd_tx.clone(), |keys| {
                 CoordinatorCommand::AbandonResolutionClaim { keys }
@@ -300,13 +343,16 @@ impl DemandTaskCoordinator for BoundedHorizonCoordinator {
     ) -> Result<RefreshLease, DemandTaskCoordinatorError> {
         loop {
             let (tx, rx) = oneshot::channel();
+            let receiver = ClaimReceiver::new(rx, self.cmd_tx.clone(), |keys| {
+                CoordinatorCommand::AbandonRefreshClaim { keys }
+            });
             self.cmd_tx
                 .send(CoordinatorCommand::AcquireRefresh {
                     caps: caps.clone(),
                     reply: tx,
                 })
                 .map_err(|_| DemandTaskCoordinatorError::Shutdown)?;
-            let (group, keys) = rx.await.map_err(|_| DemandTaskCoordinatorError::Shutdown)?;
+            let (group, keys) = receiver.recv().await?;
 
             let guard = ClaimGuard::new(keys.clone(), self.cmd_tx.clone(), |keys| {
                 CoordinatorCommand::AbandonRefreshClaim { keys }

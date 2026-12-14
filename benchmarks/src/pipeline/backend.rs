@@ -269,6 +269,7 @@ pub(super) async fn build_catalog_and_projects(
         }
         projects.push(Project {
             id: proj_id.clone(),
+            status: ripple_views::model::ProjectStatus::Active,
             views: view_cfgs,
         });
     }

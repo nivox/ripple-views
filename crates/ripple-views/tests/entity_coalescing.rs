@@ -221,6 +221,7 @@ async fn setup_test_engine(
     project_views.insert("product-view".into(), ProjectViewConfig { instances });
     let projects = Arc::new(CountingProjectStore::new(vec![Project {
         id: "proj-1".into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: project_views,
     }]));
 

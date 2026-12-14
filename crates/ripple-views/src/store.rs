@@ -215,9 +215,70 @@ pub trait EntityStateStore<K, E>: Send + Sync {
     ) -> Result<Vec<PendingEntry<K>>, StoreError>;
 }
 
-pub trait SourceEntityStore: EntityStateStore<EntityRef, SourceEntityState> {}
+#[async_trait]
+pub trait SourceEntityStore: EntityStateStore<EntityRef, SourceEntityState> {
+    /// Delete up to `limit` source entity rows belonging to `project_id`.
+    async fn delete_project_batch(
+        &self,
+        _project_id: &str,
+        _limit: usize,
+    ) -> Result<usize, StoreError> {
+        Err(StoreError::new(
+            "delete_project_batch is not supported by this source entity store",
+        ))
+    }
 
-pub trait ViewEntityStore: EntityStateStore<ViewEntityRef, ViewEntityState> {}
+    /// Scan up to `limit` failed source entities (`failed = 1`), optionally filtered by `project_id`.
+    async fn scan_failed(
+        &self,
+        _project_id: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<PendingEntry<EntityRef>>, StoreError> {
+        Err(StoreError::new(
+            "scan_failed is not supported by this source entity store",
+        ))
+    }
+}
+
+#[async_trait]
+pub trait ViewEntityStore: EntityStateStore<ViewEntityRef, ViewEntityState> {
+    /// Delete up to `limit` view entity rows belonging to a retired view incarnation.
+    async fn delete_incarnation_batch(
+        &self,
+        _project_id: &str,
+        _view_id: &str,
+        _instance_id: &str,
+        _incarnation: &str,
+        _limit: usize,
+    ) -> Result<usize, StoreError> {
+        Err(StoreError::new(
+            "delete_incarnation_batch is not supported by this view entity store",
+        ))
+    }
+
+    /// Delete up to `limit` view entity rows belonging to `project_id`.
+    async fn delete_project_batch(
+        &self,
+        _project_id: &str,
+        _limit: usize,
+    ) -> Result<usize, StoreError> {
+        Err(StoreError::new(
+            "delete_project_batch is not supported by this view entity store",
+        ))
+    }
+
+    /// Scan up to `limit` failed view entities (`failed = 1`), optionally filtered by `project_id` and `view_id`.
+    async fn scan_failed(
+        &self,
+        _project_id: Option<&str>,
+        _view_id: Option<&str>,
+        _limit: usize,
+    ) -> Result<Vec<PendingEntry<ViewEntityRef>>, StoreError> {
+        Err(StoreError::new(
+            "scan_failed is not supported by this view entity store",
+        ))
+    }
+}
 
 /// Durable, single-record CAS store for `LifecycleTaskRecord`s.
 #[async_trait]

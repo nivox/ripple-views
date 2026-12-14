@@ -66,25 +66,21 @@ pub(super) enum CoordinatorCommand {
     ReleaseRefreshNeutral {
         items: Vec<ReleaseItem<ViewEntityRef, ViewGroupKey>>,
     },
-    CompleteResolution {
+    SettleResolution {
         group: SourceGroupKey,
         items: Vec<ReleaseItem<EntityRef, SourceGroupKey>>,
-    },
-    FailResolution {
-        group: SourceGroupKey,
-        items: Vec<ReleaseItem<EntityRef, SourceGroupKey>>,
+        has_completions: bool,
+        has_failures: bool,
     },
     StoreErrorResolution {
         group: SourceGroupKey,
         items: Vec<ReleaseItem<EntityRef, SourceGroupKey>>,
     },
-    CompleteRefresh {
+    SettleRefresh {
         group: ViewGroupKey,
         items: Vec<ReleaseItem<ViewEntityRef, ViewGroupKey>>,
-    },
-    FailRefresh {
-        group: ViewGroupKey,
-        items: Vec<ReleaseItem<ViewEntityRef, ViewGroupKey>>,
+        has_completions: bool,
+        has_failures: bool,
     },
     StoreErrorRefresh {
         group: ViewGroupKey,
@@ -153,30 +149,29 @@ impl<K: Clone + Ord + Hash + std::fmt::Debug, G: Clone + Ord + Hash + std::fmt::
         }
     }
 
-    fn complete(
-        &mut self,
-        group: &G,
-        items: Vec<ReleaseItem<K, G>>,
-        metrics: &BoundedHorizonMetrics,
-    ) {
-        self.breakers.record_success(group);
-        self.completed += 1;
-        metrics.record_lease(self.kind, LeaseOutcome::Completed);
-        self.release_neutral(items);
-    }
-
-    fn fail(
+    fn settle(
         &mut self,
         group: G,
         items: Vec<ReleaseItem<K, G>>,
+        has_completions: bool,
+        has_failures: bool,
         now: Instant,
         metrics: &BoundedHorizonMetrics,
     ) {
-        if self.breakers.record_failure(group, now) {
-            metrics.record_breaker_trip(self.kind);
+        if has_failures {
+            if self.breakers.record_failure(group, now) {
+                metrics.record_breaker_trip(self.kind);
+            }
+            self.failed += 1;
+            metrics.record_lease(self.kind, LeaseOutcome::Failed);
+        } else if has_completions {
+            self.breakers.record_success(&group);
+            self.completed += 1;
+            metrics.record_lease(self.kind, LeaseOutcome::Completed);
+        } else {
+            self.abandoned += 1;
+            metrics.record_lease(self.kind, LeaseOutcome::Abandoned);
         }
-        self.failed += 1;
-        metrics.record_lease(self.kind, LeaseOutcome::Failed);
         self.release_neutral(items);
     }
 
@@ -318,7 +313,11 @@ impl<K: Clone + Ord + Hash + std::fmt::Debug, G: Clone + Ord + Hash + std::fmt::
                 now_src,
                 now_inst,
             ) {
-                let _ = waiter.reply.send(batch);
+                if let Err((_, keys)) = waiter.reply.send(batch) {
+                    for key in keys {
+                        self.index.abandon_in_flight(&key);
+                    }
+                }
             } else {
                 remaining.push(waiter);
             }
@@ -539,22 +538,39 @@ impl CoordinatorActor {
             CoordinatorCommand::ReleaseRefreshNeutral { items } => {
                 self.views.release_neutral(items);
             }
-            CoordinatorCommand::CompleteResolution { group, items } => {
-                self.sources.complete(&group, items, &self.metrics);
-            }
-            CoordinatorCommand::FailResolution { group, items } => {
-                self.sources
-                    .fail(group, items, Instant::now(), &self.metrics);
+            CoordinatorCommand::SettleResolution {
+                group,
+                items,
+                has_completions,
+                has_failures,
+            } => {
+                self.sources.settle(
+                    group,
+                    items,
+                    has_completions,
+                    has_failures,
+                    Instant::now(),
+                    &self.metrics,
+                );
             }
             CoordinatorCommand::StoreErrorResolution { group, items } => {
                 self.sources
                     .store_error(group, items, Instant::now(), &self.metrics);
             }
-            CoordinatorCommand::CompleteRefresh { group, items } => {
-                self.views.complete(&group, items, &self.metrics);
-            }
-            CoordinatorCommand::FailRefresh { group, items } => {
-                self.views.fail(group, items, Instant::now(), &self.metrics);
+            CoordinatorCommand::SettleRefresh {
+                group,
+                items,
+                has_completions,
+                has_failures,
+            } => {
+                self.views.settle(
+                    group,
+                    items,
+                    has_completions,
+                    has_failures,
+                    Instant::now(),
+                    &self.metrics,
+                );
             }
             CoordinatorCommand::StoreErrorRefresh { group, items } => {
                 self.views

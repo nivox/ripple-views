@@ -7,7 +7,7 @@ pub mod observer;
 
 use crate::{
     config::{CompiledCatalogHandle, ConfigStoreError, ProjectStore},
-    entities::EntityManager,
+    entities::{EntityManager, GcCandidateObserver},
     model::{SourceClock, SystemWallClock, WallClockSourceClock},
     store::{SourceEntityStore, StoreError, ViewEntityStore},
 };
@@ -24,6 +24,7 @@ pub struct DemandTaskCoordinatorDeps {
     pub sources: Arc<dyn SourceEntityStore>,
     pub views: Arc<dyn ViewEntityStore>,
     pub source_clock: Arc<dyn SourceClock>,
+    pub gc_observer: Arc<dyn GcCandidateObserver>,
     #[cfg(feature = "opentelemetry")]
     pub meter: Option<opentelemetry::metrics::Meter>,
 }
@@ -36,6 +37,7 @@ impl DemandTaskCoordinatorDeps {
         sources: Arc<dyn SourceEntityStore>,
         views: Arc<dyn ViewEntityStore>,
     ) -> Self {
+        let gc_observer = entities.gc_observer();
         Self {
             entities,
             catalog,
@@ -43,6 +45,7 @@ impl DemandTaskCoordinatorDeps {
             sources,
             views,
             source_clock: Arc::new(WallClockSourceClock::millis(Arc::new(SystemWallClock))),
+            gc_observer,
             #[cfg(feature = "opentelemetry")]
             meter: None,
         }
@@ -50,6 +53,11 @@ impl DemandTaskCoordinatorDeps {
 
     pub fn with_source_clock(mut self, clock: Arc<dyn SourceClock>) -> Self {
         self.source_clock = clock;
+        self
+    }
+
+    pub fn with_gc_observer(mut self, gc_observer: Arc<dyn GcCandidateObserver>) -> Self {
+        self.gc_observer = gc_observer;
         self
     }
 

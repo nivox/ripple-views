@@ -81,6 +81,8 @@ pub enum ResolveError {
     },
     #[error("failed to settle source resolutions: {0}")]
     SettleStore(DemandWriteError<EntityRef>),
+    #[error("invalid resolution settle input: {0}")]
+    InvalidSettleInput(String),
 }
 
 /// Coordinates target-before-source impact propagation and source coverage settlement.

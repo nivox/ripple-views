@@ -399,14 +399,25 @@ impl CompiledCatalog {
 
             let mut tracked_for_view = Vec::new();
             for (instance_id, state) in &view_cfg.instances {
-                if let ViewInstanceState::Migrating { current, target } = state
-                    && current.incarnation == target.incarnation
-                {
+                let duplicate_incarnation = match state {
+                    ViewInstanceState::Migrating { current, target }
+                        if current.incarnation == target.incarnation =>
+                    {
+                        Some(&current.incarnation)
+                    }
+                    ViewInstanceState::FinalizingMigration { current, retired }
+                        if current.incarnation == retired.incarnation =>
+                    {
+                        Some(&current.incarnation)
+                    }
+                    _ => None,
+                };
+                if let Some(incarnation) = duplicate_incarnation {
                     errors.push(ProjectViewError::InvalidMigrationIncarnations {
                         project_id: project.id.clone(),
                         view_id: catalog_view.id.clone(),
                         instance_id: instance_id.clone(),
-                        incarnation: current.incarnation.clone(),
+                        incarnation: incarnation.clone(),
                     });
                     continue;
                 }

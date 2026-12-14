@@ -141,4 +141,23 @@ impl EntityStateStore<EntityRef, SourceEntityState> for SqliteSourceEntityStore 
     }
 }
 
-impl SourceEntityStore for SqliteSourceEntityStore {}
+#[async_trait]
+impl SourceEntityStore for SqliteSourceEntityStore {
+    async fn delete_project_batch(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        self.db
+            .delete_prefix_batch(TABLE.name, &[("project_id", project_id)], limit)
+            .await
+    }
+
+    async fn scan_failed(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PendingEntry<EntityRef>>, StoreError> {
+        SqliteSourceEntityStore::scan_failed(self, project_id, limit).await
+    }
+}

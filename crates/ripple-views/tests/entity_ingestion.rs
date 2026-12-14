@@ -181,6 +181,7 @@ async fn setup_catalog() -> CatalogManager {
 fn default_project() -> Project {
     Project {
         id: "shop".into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: BTreeMap::from([
             (
                 "products-everything".into(),
@@ -351,6 +352,7 @@ async fn lifecycle_states_migration_dual_tracking_and_disabled_views() {
 
     let project = Project {
         id: "shop".into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: BTreeMap::from([
             (
                 "products-everything".into(),

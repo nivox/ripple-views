@@ -154,6 +154,7 @@ fn active_project(id: &str, view_ids: &[&str]) -> Project {
     }
     Project {
         id: Arc::from(id),
+        status: ripple_views::model::ProjectStatus::Active,
         views,
     }
 }
@@ -747,6 +748,7 @@ async fn diagnostics_reactive_gc_candidates_and_background_loop() {
     );
     h.projects.upsert(Project {
         id: Arc::from("shop"),
+        status: ripple_views::model::ProjectStatus::Active,
         views: disabled_views,
     });
 

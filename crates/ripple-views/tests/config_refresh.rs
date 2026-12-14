@@ -195,6 +195,7 @@ fn project_with_state(
 ) -> Project {
     Project {
         id: id.into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: BTreeMap::from([(
             view_id.into(),
             ProjectViewConfig {
@@ -298,6 +299,7 @@ async fn catalog_refresh_adds_new_types_relationships_and_views() {
     });
     projects.upsert(Project {
         id: "shop-a".into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: BTreeMap::from([
             (
                 "products-price".into(),
@@ -508,6 +510,7 @@ async fn view_instance_seven_state_lifecycle_and_partial_error_isolation() {
     //    report errors without failing valid views/instances on the same project.
     let p = Project {
         id: "shop-a".into(),
+        status: ripple_views::model::ProjectStatus::Active,
         views: BTreeMap::from([
             (
                 "products-price".into(),

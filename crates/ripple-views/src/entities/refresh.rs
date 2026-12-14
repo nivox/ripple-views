@@ -50,8 +50,12 @@ pub enum ViewRefreshSettleOutcome {
 
 /// Errors encountered while settling view refreshes.
 #[derive(Debug, thiserror::Error)]
-#[error("failed to settle view refreshes: {0}")]
-pub struct RefreshError(#[from] pub DemandWriteError<ViewEntityRef>);
+pub enum RefreshError {
+    #[error("failed to settle view refreshes: {0}")]
+    Store(#[from] DemandWriteError<ViewEntityRef>),
+    #[error("invalid view refresh settle input: {0}")]
+    InvalidSettleInput(String),
+}
 
 /// Coordinates CAS-guarded view refresh coverage settlement.
 #[async_trait]

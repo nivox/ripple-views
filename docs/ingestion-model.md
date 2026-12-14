@@ -139,6 +139,7 @@ configurations:
 ```rust
 let project = Project {
     id: "shop".into(),
+    status: ProjectStatus::Active,
     views: std::collections::BTreeMap::from([(
         "products-everything".into(),
         ProjectViewConfig {
@@ -158,18 +159,28 @@ let project = Project {
 };
 ```
 
-Projects reference global view IDs and configure one or more named instances
-(`instance_id`) per view via `ProjectViewConfig` and `ViewInstanceState`
-(`Active { current }`, `Migrating { current, target }`, or `Disabled`). Each
-`IncarnationState` pairs a logical `incarnation` identifier with an
+Projects carry a `ProjectStatus` (`Active` by default, or `Deleting` while
+`CleanupProjectEntities` purges remaining source/view rows before hard-deletion;
+read-only `ProjectStore::get_project` and `get_projects` hide `Deleting`
+projects immediately). Projects reference global view IDs and configure one or
+more named instances (`instance_id`) per view via `ProjectViewConfig` and
+`ViewInstanceState`:
+- `Active { current }`
+- `Migrating { current, target }`
+- `FinalizingMigration { current, retired }` (tracks `current` only while `retired` is reclaimed and cleaned up)
+- `Disabling { incarnations: Vec<DisablingIncarnation> }` (untracked cleanup state holding `CancellingInit { incarnation }` or `Reclaiming { incarnation, destination }` entries until all cleanup completes)
+- `Disabled`
+
+Each `IncarnationState` pairs a logical `incarnation` identifier with an
 `IncarnationPhase`: `Initializing`, `Refreshing { destination }`, or
 `Ready { destination }`.
 
 `ViewInstanceState::tracked_incarnations()` determines which incarnations
 receive live change tracking and `ViewEntityState` demand: `Refreshing` and
-`Ready` incarnations are tracked (so `Migrating` dual-tracks both `current` and
-`target` once `target` leaves `Initializing`), while `Initializing` and
-`Disabled` receive no demand. Logical `incarnation` scopes `ViewEntityRef` and
+`Ready` incarnations in `Active`, `Migrating` (dual-tracking both `current` and
+`target` once `target` leaves `Initializing`), and `FinalizingMigration`
+(`current` only) are tracked, while `Initializing`, `Disabling`, and `Disabled`
+receive no demand. Logical `incarnation` scopes `ViewEntityRef` and
 `covered_through` watermarks, whereas physical `destination` lives on
 `IncarnationPhase` in `ProjectStore` and is surfaced on `RefreshLease` rather
 than stored on `ViewEntityRef` or `ViewEntityState`.

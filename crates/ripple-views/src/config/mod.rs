@@ -13,6 +13,6 @@ pub use manager::{CatalogChanged, CatalogManager, CompiledCatalogHandle};
 pub use store::{
     CatalogStores, ConfigStoreError, ConfigStoreErrorKind, FileProjectStore, FileRelationshipStore,
     FileSourceTypeStore, FileViewDefinitionStore, InMemoryProjectStore, InMemoryRelationshipStore,
-    InMemorySourceTypeStore, InMemoryViewDefinitionStore, ProjectStore, RelationshipStore,
-    SourceTypeStore, ViewDefinitionStore,
+    InMemorySourceTypeStore, InMemoryViewDefinitionStore, MutableProjectStore, ProjectStore,
+    RelationshipStore, SourceTypeStore, ViewDefinitionStore,
 };

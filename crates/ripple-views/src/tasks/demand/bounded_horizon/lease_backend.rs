@@ -13,8 +13,8 @@ use crate::{
     model::{EntityRef, Timestamp, ViewEntityRef},
     tasks::{
         demand::lease::{
-            EntityLeaseDriver, RefreshLeaseBackend, RefreshWorkItem, ResolutionLeaseBackend,
-            ResolutionWorkItem,
+            EntityLeaseDriver, RefreshBatchSettleOutcome, RefreshLeaseBackend, RefreshWorkItem,
+            ResolutionBatchSettleOutcome, ResolutionLeaseBackend, ResolutionWorkItem,
         },
         retry::LeaseFailure,
     },
@@ -67,6 +67,65 @@ impl BoundedHorizonResolutionBackend {
             })
             .collect()
     }
+    fn release_item_for_resolution(
+        &self,
+        item: &ResolutionWorkItem,
+        settled: &std::collections::BTreeMap<EntityRef, ResolutionSettleOutcome>,
+        failed: &std::collections::BTreeMap<EntityRef, RecordFailureOutcome>,
+    ) -> ReleaseItem<EntityRef, SourceGroupKey> {
+        let meta = &self.item_meta[&item.entity];
+        let requeue = if let Some(outcome) = settled.get(&item.entity) {
+            match outcome {
+                ResolutionSettleOutcome::PartiallyCovered {
+                    remaining_pending_since,
+                } => {
+                    let sk = SortKey {
+                        eligible_at: *remaining_pending_since,
+                        pending_since: *remaining_pending_since,
+                    };
+                    Some((
+                        self.group.clone(),
+                        meta.effective_sort_key(sk),
+                        Some(meta.known_relationships.clone()),
+                    ))
+                }
+                _ => meta.next_other_sk.map(|sk| {
+                    let remaining: Vec<Arc<str>> = meta
+                        .known_relationships
+                        .iter()
+                        .filter(|r| *r != &self.relationship_id)
+                        .cloned()
+                        .collect();
+                    (self.group.clone(), sk, Some(remaining))
+                }),
+            }
+        } else if let Some(outcome) = failed.get(&item.entity) {
+            match outcome {
+                RecordFailureOutcome::Recorded { retry_after, .. } => {
+                    let sk = SortKey {
+                        eligible_at: meta.original_sk.pending_since.max(*retry_after),
+                        pending_since: meta.original_sk.pending_since,
+                    };
+                    Some((
+                        self.group.clone(),
+                        meta.effective_sort_key(sk),
+                        Some(meta.known_relationships.clone()),
+                    ))
+                }
+                _ => None,
+            }
+        } else {
+            Some((
+                self.group.clone(),
+                meta.effective_sort_key(meta.original_sk),
+                Some(meta.known_relationships.clone()),
+            ))
+        };
+        ReleaseItem {
+            key: item.entity.clone(),
+            requeue,
+        }
+    }
 }
 
 #[async_trait]
@@ -75,126 +134,89 @@ impl ResolutionLeaseBackend for BoundedHorizonResolutionBackend {
         self.driver.apply_resolution_targets(pages).await
     }
 
-    async fn complete(
+    async fn settle(
         self: Box<Self>,
         items: &[ResolutionWorkItem],
         covered_through_by_entity: &[(EntityRef, Timestamp)],
-    ) -> Result<Vec<ResolutionSettleOutcome>, ResolveError> {
-        match self
-            .driver
-            .complete_resolutions(&self.relationship_id, items, covered_through_by_entity)
-            .await
-        {
-            Ok(settled) => {
-                let mut release_items = Vec::with_capacity(items.len());
-                for item in items {
-                    let meta = &self.item_meta[&item.entity];
-                    let requeue = match settled.by_entity.get(&item.entity) {
-                        Some(ResolutionSettleOutcome::PartiallyCovered {
-                            remaining_pending_since,
-                        }) => {
-                            let sk = SortKey {
-                                eligible_at: *remaining_pending_since,
-                                pending_since: *remaining_pending_since,
-                            };
-                            let effective = meta.effective_sort_key(sk);
-                            Some((
-                                self.group.clone(),
-                                effective,
-                                Some(meta.known_relationships.clone()),
-                            ))
-                        }
-                        Some(_) => meta.next_other_sk.map(|sk| {
-                            let remaining: Vec<Arc<str>> = meta
-                                .known_relationships
-                                .iter()
-                                .filter(|r| *r != &self.relationship_id)
-                                .cloned()
-                                .collect();
-                            (self.group.clone(), sk, Some(remaining))
-                        }),
-                        None => Some((
-                            self.group.clone(),
-                            meta.effective_sort_key(meta.original_sk),
-                            Some(meta.known_relationships.clone()),
-                        )),
-                    };
-                    release_items.push(ReleaseItem {
-                        key: item.entity.clone(),
-                        requeue,
-                    });
-                }
-                let _ = self.cmd_tx.send(CoordinatorCommand::CompleteResolution {
-                    group: self.group,
-                    items: release_items,
-                });
-                Ok(settled.outcomes)
-            }
-            Err(err) => {
-                let release_items = self.fallback_requeue_items(items);
-                let _ = self.cmd_tx.send(CoordinatorCommand::StoreErrorResolution {
-                    group: self.group,
-                    items: release_items,
-                });
-                Err(err)
-            }
-        }
-    }
-
-    async fn fail(
-        self: Box<Self>,
-        items: &[ResolutionWorkItem],
         failures: &[LeaseFailure<EntityRef>],
-    ) -> Result<Vec<RecordFailureOutcome>, ResolveError> {
-        match self
-            .driver
-            .fail_resolutions(&self.relationship_id, items, failures)
-            .await
-        {
-            Ok(failed) => {
-                let mut release_items = Vec::with_capacity(items.len());
-                for item in items {
-                    let meta = &self.item_meta[&item.entity];
-                    let requeue = match failed.by_entity.get(&item.entity) {
-                        Some(RecordFailureOutcome::Recorded { retry_after, .. }) => {
-                            let sk = SortKey {
-                                eligible_at: meta.original_sk.pending_since.max(*retry_after),
-                                pending_since: meta.original_sk.pending_since,
-                            };
-                            let effective = meta.effective_sort_key(sk);
-                            Some((
-                                self.group.clone(),
-                                effective,
-                                Some(meta.known_relationships.clone()),
-                            ))
-                        }
-                        Some(_) => None,
-                        None => Some((
-                            self.group.clone(),
-                            meta.effective_sort_key(meta.original_sk),
-                            Some(meta.known_relationships.clone()),
-                        )),
-                    };
-                    release_items.push(ReleaseItem {
-                        key: item.entity.clone(),
-                        requeue,
+    ) -> Result<ResolutionBatchSettleOutcome, ResolveError> {
+        let settled = if !covered_through_by_entity.is_empty() {
+            match self
+                .driver
+                .complete_resolutions(&self.relationship_id, items, covered_through_by_entity)
+                .await
+            {
+                Ok(s) => s.by_entity,
+                Err(err) => {
+                    let release_items = self.fallback_requeue_items(items);
+                    let _ = self.cmd_tx.send(CoordinatorCommand::StoreErrorResolution {
+                        group: self.group,
+                        items: release_items,
                     });
+                    return Err(err);
                 }
-                let _ = self.cmd_tx.send(CoordinatorCommand::FailResolution {
-                    group: self.group,
-                    items: release_items,
-                });
-                Ok(failed.outcomes)
             }
-            Err(err) => {
-                let release_items = self.fallback_requeue_items(items);
-                let _ = self.cmd_tx.send(CoordinatorCommand::StoreErrorResolution {
-                    group: self.group,
-                    items: release_items,
-                });
-                Err(err)
+        } else {
+            std::collections::BTreeMap::new()
+        };
+
+        let failed = if !failures.is_empty() {
+            match self
+                .driver
+                .fail_resolutions(&self.relationship_id, items, failures)
+                .await
+            {
+                Ok(f) => f.by_entity,
+                Err(err) => {
+                    let release_items = self.fallback_requeue_items(items);
+                    let _ = self.cmd_tx.send(CoordinatorCommand::StoreErrorResolution {
+                        group: self.group,
+                        items: release_items,
+                    });
+                    return Err(err);
+                }
             }
-        }
+        } else {
+            std::collections::BTreeMap::new()
+        };
+
+        let release_items = items
+            .iter()
+            .map(|item| self.release_item_for_resolution(item, &settled, &failed))
+            .collect();
+
+        let has_completions = !settled.is_empty();
+        let has_failures = !failed.is_empty();
+        let _ = self.cmd_tx.send(CoordinatorCommand::SettleResolution {
+            group: self.group,
+            items: release_items,
+            has_completions,
+            has_failures,
+        });
+
+        let completions = items
+            .iter()
+            .filter_map(|item| {
+                settled
+                    .get(&item.entity)
+                    .copied()
+                    .map(|o| (item.entity.clone(), o))
+            })
+            .collect();
+        let failure_outcomes = items
+            .iter()
+            .filter_map(|item| {
+                failed
+                    .get(&item.entity)
+                    .copied()
+                    .map(|o| (item.entity.clone(), o))
+            })
+            .collect();
+
+        Ok(ResolutionBatchSettleOutcome {
+            completions,
+            failures: failure_outcomes,
+        })
     }
 
     fn abandon(self: Box<Self>) {
@@ -229,109 +251,134 @@ impl BoundedHorizonRefreshBackend {
             })
             .collect()
     }
+    fn release_item_for_refresh(
+        &self,
+        item: &RefreshWorkItem,
+        settled: &std::collections::BTreeMap<ViewEntityRef, ViewRefreshSettleOutcome>,
+        failed: &std::collections::BTreeMap<ViewEntityRef, RecordFailureOutcome>,
+    ) -> ReleaseItem<ViewEntityRef, ViewGroupKey> {
+        let requeue = if let Some(outcome) = settled.get(&item.entity) {
+            match outcome {
+                ViewRefreshSettleOutcome::PartiallyCovered {
+                    eligible_at,
+                    remaining_pending_since,
+                } => Some((
+                    self.group.clone(),
+                    SortKey {
+                        eligible_at: *eligible_at,
+                        pending_since: *remaining_pending_since,
+                    },
+                    None,
+                )),
+                _ => None,
+            }
+        } else if let Some(outcome) = failed.get(&item.entity) {
+            match outcome {
+                RecordFailureOutcome::Recorded { retry_after, .. } => Some((
+                    self.group.clone(),
+                    SortKey {
+                        eligible_at: item.demand.eligible_at.max(*retry_after),
+                        pending_since: item.demand.bounds.earliest,
+                    },
+                    None,
+                )),
+                _ => None,
+            }
+        } else {
+            Some((
+                self.group.clone(),
+                self.original_schedules[&item.entity],
+                None,
+            ))
+        };
+        ReleaseItem {
+            key: item.entity.clone(),
+            requeue,
+        }
+    }
 }
 
 #[async_trait]
 impl RefreshLeaseBackend for BoundedHorizonRefreshBackend {
-    async fn complete(
+    async fn settle(
         self: Box<Self>,
         items: &[RefreshWorkItem],
         covered_through_by_entity: &[(ViewEntityRef, Timestamp)],
-    ) -> Result<Vec<ViewRefreshSettleOutcome>, RefreshError> {
-        match self
-            .driver
-            .complete_refreshes(items, covered_through_by_entity)
-            .await
-        {
-            Ok(settled) => {
-                let mut release_items = Vec::with_capacity(items.len());
-                for item in items {
-                    let requeue = match settled.by_entity.get(&item.entity) {
-                        Some(ViewRefreshSettleOutcome::PartiallyCovered {
-                            eligible_at,
-                            remaining_pending_since,
-                        }) => Some((
-                            self.group.clone(),
-                            SortKey {
-                                eligible_at: *eligible_at,
-                                pending_since: *remaining_pending_since,
-                            },
-                            None,
-                        )),
-                        Some(_) => None,
-                        None => Some((
-                            self.group.clone(),
-                            self.original_schedules[&item.entity],
-                            None,
-                        )),
-                    };
-                    release_items.push(ReleaseItem {
-                        key: item.entity.clone(),
-                        requeue,
-                    });
-                }
-                let _ = self.cmd_tx.send(CoordinatorCommand::CompleteRefresh {
-                    group: self.group,
-                    items: release_items,
-                });
-                Ok(settled.outcomes)
-            }
-            Err(err) => {
-                let release_items = self.fallback_requeue_items(items);
-                let _ = self.cmd_tx.send(CoordinatorCommand::StoreErrorRefresh {
-                    group: self.group,
-                    items: release_items,
-                });
-                Err(err)
-            }
-        }
-    }
-
-    async fn fail(
-        self: Box<Self>,
-        items: &[RefreshWorkItem],
         failures: &[LeaseFailure<ViewEntityRef>],
-    ) -> Result<Vec<RecordFailureOutcome>, RefreshError> {
-        match self.driver.fail_refreshes(items, failures).await {
-            Ok(failed) => {
-                let mut release_items = Vec::with_capacity(items.len());
-                for item in items {
-                    let requeue = match failed.by_entity.get(&item.entity) {
-                        Some(RecordFailureOutcome::Recorded { retry_after, .. }) => Some((
-                            self.group.clone(),
-                            SortKey {
-                                eligible_at: item.demand.eligible_at.max(*retry_after),
-                                pending_since: item.demand.bounds.earliest,
-                            },
-                            None,
-                        )),
-                        Some(_) => None,
-                        None => Some((
-                            self.group.clone(),
-                            self.original_schedules[&item.entity],
-                            None,
-                        )),
-                    };
-                    release_items.push(ReleaseItem {
-                        key: item.entity.clone(),
-                        requeue,
+    ) -> Result<RefreshBatchSettleOutcome, RefreshError> {
+        let settled = if !covered_through_by_entity.is_empty() {
+            match self
+                .driver
+                .complete_refreshes(items, covered_through_by_entity)
+                .await
+            {
+                Ok(s) => s.by_entity,
+                Err(err) => {
+                    let release_items = self.fallback_requeue_items(items);
+                    let _ = self.cmd_tx.send(CoordinatorCommand::StoreErrorRefresh {
+                        group: self.group,
+                        items: release_items,
                     });
+                    return Err(err);
                 }
-                let _ = self.cmd_tx.send(CoordinatorCommand::FailRefresh {
-                    group: self.group,
-                    items: release_items,
-                });
-                Ok(failed.outcomes)
             }
-            Err(err) => {
-                let release_items = self.fallback_requeue_items(items);
-                let _ = self.cmd_tx.send(CoordinatorCommand::StoreErrorRefresh {
-                    group: self.group,
-                    items: release_items,
-                });
-                Err(err)
+        } else {
+            std::collections::BTreeMap::new()
+        };
+
+        let failed = if !failures.is_empty() {
+            match self.driver.fail_refreshes(items, failures).await {
+                Ok(f) => f.by_entity,
+                Err(err) => {
+                    let release_items = self.fallback_requeue_items(items);
+                    let _ = self.cmd_tx.send(CoordinatorCommand::StoreErrorRefresh {
+                        group: self.group,
+                        items: release_items,
+                    });
+                    return Err(err);
+                }
             }
-        }
+        } else {
+            std::collections::BTreeMap::new()
+        };
+
+        let release_items = items
+            .iter()
+            .map(|item| self.release_item_for_refresh(item, &settled, &failed))
+            .collect();
+
+        let has_completions = !settled.is_empty();
+        let has_failures = !failed.is_empty();
+        let _ = self.cmd_tx.send(CoordinatorCommand::SettleRefresh {
+            group: self.group,
+            items: release_items,
+            has_completions,
+            has_failures,
+        });
+
+        let completions = items
+            .iter()
+            .filter_map(|item| {
+                settled
+                    .get(&item.entity)
+                    .copied()
+                    .map(|o| (item.entity.clone(), o))
+            })
+            .collect();
+        let failure_outcomes = items
+            .iter()
+            .filter_map(|item| {
+                failed
+                    .get(&item.entity)
+                    .copied()
+                    .map(|o| (item.entity.clone(), o))
+            })
+            .collect();
+
+        Ok(RefreshBatchSettleOutcome {
+            completions,
+            failures: failure_outcomes,
+        })
     }
 
     fn abandon(self: Box<Self>) {

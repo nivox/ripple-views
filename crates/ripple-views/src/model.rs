@@ -640,6 +640,29 @@ pub struct TrackedIncarnation<'a> {
     pub destination: &'a Arc<str>,
 }
 
+/// Cleanup obligation for an incarnation belonging to a `Disabling` view instance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum DisablingIncarnation {
+    CancellingInit {
+        incarnation: Arc<str>,
+    },
+    Reclaiming {
+        incarnation: Arc<str>,
+        destination: Arc<str>,
+    },
+}
+
+impl DisablingIncarnation {
+    pub fn incarnation(&self) -> &Arc<str> {
+        match self {
+            Self::CancellingInit { incarnation } | Self::Reclaiming { incarnation, .. } => {
+                incarnation
+            }
+        }
+    }
+}
+
 /// Lifecycle state of a single view instance within a project.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -651,6 +674,13 @@ pub enum ViewInstanceState {
         current: IncarnationState,
         target: IncarnationState,
     },
+    FinalizingMigration {
+        current: IncarnationState,
+        retired: IncarnationState,
+    },
+    Disabling {
+        incarnations: Vec<DisablingIncarnation>,
+    },
     Disabled,
 }
 
@@ -658,7 +688,9 @@ impl ViewInstanceState {
     /// Incarnation keys and destinations that should receive live change tracking and refresh demand.
     pub fn tracked_incarnations(&self) -> Vec<TrackedIncarnation<'_>> {
         match self {
-            Self::Active { current } => current.tracked().into_iter().collect(),
+            Self::Active { current } | Self::FinalizingMigration { current, .. } => {
+                current.tracked().into_iter().collect()
+            }
             Self::Migrating { current, target } => {
                 let mut out = Vec::with_capacity(2);
                 if let Some(t) = current.tracked() {
@@ -669,9 +701,18 @@ impl ViewInstanceState {
                 }
                 out
             }
-            Self::Disabled => Vec::new(),
+            Self::Disabling { .. } | Self::Disabled => Vec::new(),
         }
     }
+}
+
+/// Lifecycle status of a project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectStatus {
+    #[default]
+    Active,
+    Deleting,
 }
 
 /// Per-view instance configuration owned by a project.
@@ -685,8 +726,20 @@ pub struct ProjectViewConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub id: Arc<str>,
+    #[serde(default)]
+    pub status: ProjectStatus,
     /// Per-view instance configurations enabled or tracked by this project.
     pub views: BTreeMap<Arc<str>, ProjectViewConfig>,
+}
+
+impl Project {
+    pub fn is_active(&self) -> bool {
+        self.status == ProjectStatus::Active
+    }
+
+    pub fn is_deleting(&self) -> bool {
+        self.status == ProjectStatus::Deleting
+    }
 }
 
 /// Static source types, relationships, and views, plus project selections of those views.

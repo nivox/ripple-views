@@ -111,12 +111,14 @@ pub struct BatchingOptions {
     pub writes: Option<BatchLimits>,
 }
 
-pub type BatchedSourceEntityStore = BatchedEntityStore<EntityRef, SourceEntityState>;
-pub type BatchedViewEntityStore = BatchedEntityStore<ViewEntityRef, ViewEntityState>;
+pub type BatchedSourceEntityStore =
+    BatchedEntityStore<EntityRef, SourceEntityState, dyn SourceEntityStore>;
+pub type BatchedViewEntityStore =
+    BatchedEntityStore<ViewEntityRef, ViewEntityState, dyn ViewEntityStore>;
 
 /// Use the source or view alias to construct a wrapper for that role.
-pub struct BatchedEntityStore<K, E> {
-    inner: Arc<dyn EntityStateStore<K, E>>,
+pub struct BatchedEntityStore<K, E, S: ?Sized = dyn EntityStateStore<K, E>> {
+    inner: Arc<S>,
     reads: Option<ReadLane<K, E>>,
     writes: Option<WriteLane<K, E>>,
     state_key: fn(&E) -> &K,
@@ -128,8 +130,10 @@ impl BatchedSourceEntityStore {
         inner: Arc<dyn SourceEntityStore>,
         options: BatchingOptions,
     ) -> Result<Self, StoreError> {
+        let base: Arc<dyn EntityStateStore<EntityRef, SourceEntityState>> = inner.clone();
         Self::wrap(
             inner,
+            base,
             options,
             |state| &state.entity,
             #[cfg(feature = "opentelemetry")]
@@ -146,8 +150,10 @@ impl BatchedSourceEntityStore {
         options: BatchingOptions,
         tracer: BoxedTracer,
     ) -> Result<Self, StoreError> {
+        let base: Arc<dyn EntityStateStore<EntityRef, SourceEntityState>> = inner.clone();
         Self::wrap(
             inner,
+            base,
             options,
             |state| &state.entity,
             BatchTracer::new(Some(tracer), "source"),
@@ -160,8 +166,10 @@ impl BatchedViewEntityStore {
         inner: Arc<dyn ViewEntityStore>,
         options: BatchingOptions,
     ) -> Result<Self, StoreError> {
+        let base: Arc<dyn EntityStateStore<ViewEntityRef, ViewEntityState>> = inner.clone();
         Self::wrap(
             inner,
+            base,
             options,
             |state| &state.entity,
             #[cfg(feature = "opentelemetry")]
@@ -178,8 +186,10 @@ impl BatchedViewEntityStore {
         options: BatchingOptions,
         tracer: BoxedTracer,
     ) -> Result<Self, StoreError> {
+        let base: Arc<dyn EntityStateStore<ViewEntityRef, ViewEntityState>> = inner.clone();
         Self::wrap(
             inner,
+            base,
             options,
             |state| &state.entity,
             BatchTracer::new(Some(tracer), "view"),
@@ -187,16 +197,72 @@ impl BatchedViewEntityStore {
     }
 }
 
-impl SourceEntityStore for BatchedSourceEntityStore {}
-impl ViewEntityStore for BatchedViewEntityStore {}
+#[async_trait]
+impl SourceEntityStore for BatchedSourceEntityStore {
+    async fn delete_project_batch(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        let _guard = self.direct().await?;
+        self.inner.delete_project_batch(project_id, limit).await
+    }
 
-impl<K, E> BatchedEntityStore<K, E>
+    async fn scan_failed(
+        &self,
+        project_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PendingEntry<EntityRef>>, StoreError> {
+        let _guard = self.direct().await?;
+        self.inner.scan_failed(project_id, limit).await
+    }
+}
+
+#[async_trait]
+impl ViewEntityStore for BatchedViewEntityStore {
+    async fn delete_incarnation_batch(
+        &self,
+        project_id: &str,
+        view_id: &str,
+        instance_id: &str,
+        incarnation: &str,
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        let _guard = self.direct().await?;
+        self.inner
+            .delete_incarnation_batch(project_id, view_id, instance_id, incarnation, limit)
+            .await
+    }
+
+    async fn delete_project_batch(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<usize, StoreError> {
+        let _guard = self.direct().await?;
+        self.inner.delete_project_batch(project_id, limit).await
+    }
+
+    async fn scan_failed(
+        &self,
+        project_id: Option<&str>,
+        view_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<PendingEntry<ViewEntityRef>>, StoreError> {
+        let _guard = self.direct().await?;
+        self.inner.scan_failed(project_id, view_id, limit).await
+    }
+}
+
+impl<K, E, S> BatchedEntityStore<K, E, S>
 where
     K: Clone + Ord + Send + Sync + 'static,
     E: Clone + Send + Sync + 'static,
+    S: EntityStateStore<K, E> + ?Sized + 'static,
 {
     fn wrap(
-        inner: Arc<dyn EntityStateStore<K, E>>,
+        inner: Arc<S>,
+        base: Arc<dyn EntityStateStore<K, E>>,
         options: BatchingOptions,
         state_key: fn(&E) -> &K,
         tracer: BatchTracer,
@@ -232,19 +298,14 @@ where
 
         let reads = options.reads.map(|limits| {
             reads::start(
-                inner.clone(),
+                base.clone(),
                 limits,
                 state_key,
                 tracer.for_kind(BatchKind::Read),
             )
         });
         let writes = options.writes.map(|limits| {
-            writes::start(
-                inner.clone(),
-                limits,
-                state_key,
-                tracer.for_kind(BatchKind::Write),
-            )
+            writes::start(base, limits, state_key, tracer.for_kind(BatchKind::Write))
         });
 
         Ok(Self {
@@ -278,10 +339,11 @@ where
 }
 
 #[async_trait]
-impl<K, E> EntityStateStore<K, E> for BatchedEntityStore<K, E>
+impl<K, E, S> EntityStateStore<K, E> for BatchedEntityStore<K, E, S>
 where
     K: Clone + Ord + Send + Sync + 'static,
     E: Clone + Send + Sync + 'static,
+    S: EntityStateStore<K, E> + ?Sized + 'static,
 {
     async fn read(&self, key: &K) -> Result<Option<Versioned<E>>, StoreError> {
         let Some(lane) = &self.reads else {

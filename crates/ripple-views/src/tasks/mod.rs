@@ -16,16 +16,16 @@ pub use demand::{
     },
     hydrator::WorkHydrator,
     lease::{
-        EntityLeaseDriver, RefreshCapabilities, RefreshLease, RefreshLeaseBackend,
-        RefreshLeaseTarget, RefreshWorkItem, ResolutionCapabilities, ResolutionLease,
-        ResolutionLeaseBackend, ResolutionWorkItem,
+        EntityLeaseDriver, RefreshBatchSettleOutcome, RefreshCapabilities, RefreshLease,
+        RefreshLeaseBackend, RefreshLeaseTarget, RefreshWorkItem, ResolutionBatchSettleOutcome,
+        ResolutionCapabilities, ResolutionLease, ResolutionLeaseBackend, ResolutionWorkItem,
     },
     observer::CoordinatorDemandObserver,
 };
 pub use lifecycle::{
     HeartbeatOutcome, LifecycleCapabilities, LifecycleClaim, LifecycleCoordinatorStats,
     LifecycleError, LifecycleLeaseToken, LifecycleTask, LifecycleTaskCoordinator, LifecycleTaskKey,
-    LifecycleTaskKind, LifecycleTaskRecord, LifecycleTaskState, SubmitPolicy,
+    LifecycleTaskKind, LifecycleTaskRecord, LifecycleTaskScope, LifecycleTaskState, SubmitPolicy,
     durable::{DurableLifecycleConfig, DurableLifecycleTaskCoordinator},
     in_memory::{InMemoryLifecycleConfig, InMemoryLifecycleTaskCoordinator},
     lease::LifecycleTaskLease,

@@ -298,6 +298,7 @@ fn global_definitions_round_trip_with_project_selections() {
             .into_iter()
             .map(|id| Project {
                 id: id.into(),
+                status: ripple_views::model::ProjectStatus::Active,
                 views: BTreeMap::from([(
                     "products-price".into(),
                     ProjectViewConfig {
