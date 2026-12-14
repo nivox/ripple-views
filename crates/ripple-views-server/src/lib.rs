@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod error;
+pub mod grpc;
 pub mod http;
 pub mod roles;
 
@@ -10,6 +11,10 @@ pub use config::{CatalogConfig, ServerConfig, StorageMode};
 pub use error::ServerError;
 
 use crate::{
+    grpc::{
+        DemandStreamRegistry, GrpcDemandWorkerService, GrpcLifecycleWorkerService,
+        WorkerAuthInterceptor,
+    },
     http::{
         auth::{BearerAuthState, require_bearer_auth},
         error::ApiError,
@@ -31,9 +36,14 @@ use ripple_views::{
         LifecycleCoordinatorStats,
     },
 };
+use ripple_views_proto::ripple::v1::{
+    demand_worker_service_server::DemandWorkerServiceServer,
+    lifecycle_worker_service_server::LifecycleWorkerServiceServer,
+};
 use serde::Serialize;
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+use tokio_stream::wrappers::TcpListenerStream;
 use tower_http::trace::TraceLayer;
 
 /// Entry point for booting a single-instance four-role Ripple Views server.
@@ -104,8 +114,8 @@ impl RippleServer {
             entities.clone(),
             catalog_handle,
             project_store,
-            sources,
-            views,
+            sources.clone(),
+            views.clone(),
         )
         .with_source_clock(source_clock);
         let scheduler = Arc::new(
@@ -117,7 +127,14 @@ impl RippleServer {
             )
             .await?,
         );
-        let housekeeper = Arc::new(HousekeeperRole::start(&entities, config.gc.to_gc_config()));
+        let housekeeper = Arc::new(HousekeeperRole::start(
+            &entities,
+            config.gc.to_gc_config(),
+            control_plane.lifecycle(),
+            sources,
+            views,
+            config.lifecycle.cleanup_batch_limit,
+        ));
 
         // 5. Compose HTTP router and bind HTTP + gRPC listeners.
         let stats_state = StatsHttpState {
@@ -156,12 +173,42 @@ impl RippleServer {
                 .await;
         });
 
+        let stream_registry = Arc::new(DemandStreamRegistry::new());
+        let demand_svc = GrpcDemandWorkerService::new(
+            scheduler.coordinator(),
+            config.demand,
+            stream_registry.clone(),
+        );
+        let lifecycle_svc =
+            GrpcLifecycleWorkerService::new(control_plane.lifecycle(), config.lifecycle);
+        let worker_auth = WorkerAuthInterceptor::new(config.auth.worker_tokens.clone());
+
+        let (grpc_shutdown_tx, mut grpc_shutdown_rx) = watch::channel(false);
+        let grpc_task = tokio::spawn(async move {
+            let _ = tonic::transport::Server::builder()
+                .add_service(DemandWorkerServiceServer::with_interceptor(
+                    demand_svc,
+                    worker_auth.clone(),
+                ))
+                .add_service(LifecycleWorkerServiceServer::with_interceptor(
+                    lifecycle_svc,
+                    worker_auth,
+                ))
+                .serve_with_incoming_shutdown(TcpListenerStream::new(grpc_listener), async move {
+                    let _ = grpc_shutdown_rx.changed().await;
+                })
+                .await;
+        });
+
         Ok(RunningServer {
             http_addr,
             grpc_addr,
+            drain_grace: Duration::from_millis(config.demand.drain_grace_ms),
             http_shutdown_tx,
             http_task,
-            _grpc_listener: Some(grpc_listener),
+            grpc_shutdown_tx,
+            grpc_task,
+            stream_registry,
             control_plane,
             scheduler,
             housekeeper,
@@ -175,9 +222,12 @@ impl RippleServer {
 pub struct RunningServer {
     http_addr: SocketAddr,
     grpc_addr: SocketAddr,
+    drain_grace: Duration,
     http_shutdown_tx: watch::Sender<bool>,
     http_task: JoinHandle<()>,
-    _grpc_listener: Option<TcpListener>,
+    grpc_shutdown_tx: watch::Sender<bool>,
+    grpc_task: JoinHandle<()>,
+    stream_registry: Arc<DemandStreamRegistry>,
     control_plane: Arc<ControlPlaneRole>,
     scheduler: Arc<SchedulerRole>,
     housekeeper: Arc<HousekeeperRole>,
@@ -195,15 +245,18 @@ impl RunningServer {
     }
 
     /// Ordered graceful shutdown:
-    /// 1. Drain HTTP/gRPC intake.
-    /// 2. Close active demand worker streams.
-    /// 3. Stop scheduler reactive GC, housekeeper TTL sweep, and control-plane reconciler.
-    /// 4. Shut down `BoundedHorizonCoordinator` and `DurableLifecycleTaskCoordinator`.
+    /// 1. Signal HTTP & gRPC shutdown and drain active demand worker streams.
+    /// 2. Wait for HTTP & gRPC servers to finish draining in-flight requests.
+    /// 3. Stop scheduler reactive GC, housekeeper (TTL sweep + cleanup worker), and control-plane reconciler.
+    /// 4. Shut down `BoundedHorizonCoordinator` and `DurableLifecycleTaskCoordinator`
+    ///    (leaving external `Running` lifecycle tasks intact for `Reattach`).
     /// 5. Shut down `BatchedSourceEntityStore` and `BatchedViewEntityStore` last.
-    pub async fn shutdown(mut self) -> Result<(), ServerError> {
+    pub async fn shutdown(self) -> Result<(), ServerError> {
         let _ = self.http_shutdown_tx.send(true);
+        let _ = self.grpc_shutdown_tx.send(true);
+        self.stream_registry.drain_and_wait(self.drain_grace).await;
         let _ = self.http_task.await;
-        self._grpc_listener.take();
+        let _ = self.grpc_task.await;
 
         self.scheduler.shutdown_reactive_gc().await;
         self.housekeeper.shutdown().await;

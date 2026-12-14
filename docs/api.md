@@ -117,3 +117,11 @@ All REST errors return a uniform JSON envelope: `{ "error": { "code": "<string>"
   - Returns `200 OK` `{ "accepted": N }` **strictly after** all valid active routes are durably persisted in `SourceEntityStore` / `ViewEntityStore` (immediately notifying `scheduler` via `DemandObserver`).
   - Unknown projects, inactive/disabled views, and non-contributing entity types succeed cleanly (`200 OK`, no-op) while non-fatal diagnostics are emitted out-of-band via `EntityDiagnosticReporter`.
   - Store/config-store durability failures return `503 Service Unavailable` so upstream callers retry.
+
+---
+
+## 5. End-to-End Workflow Summary
+
+1. **Onboard view instance:** `POST /v1/projects` → `POST /v1/projects/{id}/views/{view}/instances/{inst}/enable` → external lifecycle worker runs `Acquire` → `Heartbeat({"destination": "..."})` → `Complete({"destination": "..."})` (`Initialize`) → `Acquire` → `Complete` (`Backfill`) → instance reaches `Ready`.
+2. **Ingest & materialize:** `POST /v1/changes` (epoch-ms `changed_at`) → resolver opens `ResolveStream` (`Configure`, `PullWork`, `ApplyResolutionTargets` → `TargetsApplied`, `SettleResolution`) → materializer opens `RefreshStream` (`Configure`, `PullWork`, `SettleRefresh`) → `housekeeper` evicts expired settled rows via TTL sweep.
+3. **Migrate, disable & delete:** `migrate` → `Initialize`/`Backfill` target → `FinalizingMigration` runs external `Reclaim` in parallel with `housekeeper` `CleanupViewIncarnationEntities` → `Active(Ready, target)`. `disable` runs `Reclaim` + `CleanupViewIncarnationEntities` and removes the instance from `Project.views`. `DELETE /v1/projects/{id}` runs `housekeeper` `CleanupProjectEntities` and hard-deletes the project.
