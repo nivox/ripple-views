@@ -2,14 +2,16 @@
 
 pub mod compiled;
 pub mod manager;
+pub mod provider;
 pub mod store;
 
 pub use compiled::{
-    ActiveViewIncarnation, CatalogDirectView, CompiledCatalog, CompiledExpansion, CompiledProgress,
-    CompiledView, ConfigError, DirectViewRoute, InitialImpactRoute, ProjectViewError,
-    ResolvedProject,
+    ActiveViewIncarnation, CatalogDirectView, CatalogSnapshot, CompiledCatalog, CompiledExpansion,
+    CompiledProgress, CompiledView, ConfigError, DirectViewRoute, InitialImpactRoute,
+    ProjectViewError, ResolvedProject,
 };
 pub use manager::{CatalogChanged, CatalogManager, CompiledCatalogHandle};
+pub use provider::{CatalogProvider, LocalCatalogProvider};
 pub use store::{
     CatalogStores, ConfigStoreError, ConfigStoreErrorKind, FileProjectStore, FileRelationshipStore,
     FileSourceTypeStore, FileViewDefinitionStore, InMemoryProjectStore, InMemoryRelationshipStore,

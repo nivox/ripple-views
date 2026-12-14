@@ -6,6 +6,7 @@ use crate::model::{
     DependencyError, ImpactContinuation, ImpactProgress, Project, RefreshTiming, SourceEntityType,
     SourceRelationship, ViewDefinition, ViewDependency, ViewDependencyBuilder, ViewInstanceState,
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -88,6 +89,18 @@ pub struct CompiledView {
     expansions: HashMap<Arc<str>, HashMap<Arc<str>, CompiledExpansion>>,
 }
 
+impl CompiledView {
+    pub fn to_view_definition(&self) -> ViewDefinition {
+        ViewDefinition {
+            id: self.id.clone(),
+            root_entity_type: self.root_entity_type.clone(),
+            dependencies: self.dependencies.values().cloned().collect(),
+            stability_period: self.timing.stability_period,
+            max_latency: self.timing.max_latency,
+        }
+    }
+}
+
 /// Global direct-view entry indexed by `root_entity_type`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogDirectView {
@@ -119,6 +132,15 @@ pub struct ActiveViewIncarnation {
 pub struct InitialImpactRoute {
     pub relationship_id: Arc<str>,
     pub continuations: Vec<ImpactContinuation>,
+}
+
+/// Serializable snapshot of the authoritative compiled catalog for inspection and sync.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogSnapshot {
+    pub epoch: u64,
+    pub source_types: Vec<SourceEntityType>,
+    pub relationships: Vec<SourceRelationship>,
+    pub views: Vec<ViewDefinition>,
 }
 
 /// Global compiled catalog of source types, relationships, and view definitions.
@@ -345,6 +367,35 @@ impl CompiledCatalog {
 
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Build a deterministically sorted serializable snapshot of this compiled catalog.
+    pub fn to_snapshot(&self) -> CatalogSnapshot {
+        let mut source_types: Vec<SourceEntityType> = self
+            .source_types
+            .iter()
+            .cloned()
+            .map(|id| SourceEntityType { id })
+            .collect();
+        source_types.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let mut relationships: Vec<SourceRelationship> =
+            self.relationships.values().cloned().collect();
+        relationships.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let mut views: Vec<ViewDefinition> = self
+            .views
+            .values()
+            .map(CompiledView::to_view_definition)
+            .collect();
+        views.sort_by(|a, b| a.id.cmp(&b.id));
+
+        CatalogSnapshot {
+            epoch: self.epoch,
+            source_types,
+            relationships,
+            views,
+        }
     }
 
     pub fn view(&self, view_id: &str) -> Option<&CompiledView> {
