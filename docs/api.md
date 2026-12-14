@@ -92,6 +92,28 @@ All REST errors return a uniform JSON envelope: `{ "error": { "code": "<string>"
 
 ---
 
-## 4. Change Ingestion REST API
+## 4. Change Ingestion REST API (`ingestor` sub-router, `ingest_tokens`)
 
-*(Documented when `POST /v1/changes` is implemented.)*
+- **`POST /v1/changes`** — Ingest a single- or multi-project batch of upstream source changes:
+  ```json
+  {
+    "changes": [
+      {
+        "project_id": "shop",
+        "entity_type": "Price",
+        "entity_id": "price-7",
+        "changed_at": 1734115200000,
+        "metadata": { "region": "eu" }
+      }
+    ]
+  }
+  ```
+- **Validation & auth:**
+  - Protected by optional `ingest_tokens` (`401 Unauthorized` when configured and missing/invalid; independent of `admin_tokens`).
+  - `changed_at` is **required** (`u64` epoch milliseconds); missing/invalid `changed_at`, malformed JSON, or empty `project_id` / `entity_type` / `entity_id` return `400 Bad Request`.
+  - `metadata` is optional (defaults to empty object).
+  - Batches exceeding `ingest.max_batch_size` return `413 Payload Too Large`.
+- **Two-signal durability semantics:**
+  - Returns `200 OK` `{ "accepted": N }` **strictly after** all valid active routes are durably persisted in `SourceEntityStore` / `ViewEntityStore` (immediately notifying `scheduler` via `DemandObserver`).
+  - Unknown projects, inactive/disabled views, and non-contributing entity types succeed cleanly (`200 OK`, no-op) while non-fatal diagnostics are emitted out-of-band via `EntityDiagnosticReporter`.
+  - Store/config-store durability failures return `503 Service Unavailable` so upstream callers retry.
