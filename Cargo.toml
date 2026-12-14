@@ -1,24 +1,17 @@
-[package]
-name = "ripple-views"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["benchmarks"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "Materialized view coordination"
 
-[features]
-opentelemetry = ["dep:opentelemetry"]
-
-[dependencies]
+[workspace.dependencies]
 async-trait = "0.1"
-crc32fast = "1"
-fs2 = "0.4"
-opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"], optional = true }
-rusqlite = { version = "0.38", features = ["bundled"] }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-
-[dev-dependencies]
-tempfile = "3"
-plotters = { version = "0.3", default-features = false, features = ["svg_backend", "line_series", "point_series"] }

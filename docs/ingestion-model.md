@@ -1,11 +1,11 @@
 # Ingestion data model
 
-The models in [`src/model.rs`](../src/model.rs) separate source relationships,
+The models in [`crates/ripple-views/src/model.rs`](../crates/ripple-views/src/model.rs) separate source relationships,
 static view dependency paths, source impact demand, and view refresh demand.
 The library implements dependency building, path advancement, serializable
 records, and [entity state storage](storage.md) (with SQLite and optional
-opportunistic batching). See [`design.md`](design.md), [`src/config/`](../src/config/mod.rs),
-[`src/entities/`](../src/entities/mod.rs), and [`src/tasks/`](../src/tasks/mod.rs)
+opportunistic batching). See [`design.md`](design.md), [`crates/ripple-views/src/config/`](../crates/ripple-views/src/config/mod.rs),
+[`crates/ripple-views/src/entities/`](../crates/ripple-views/src/entities/mod.rs), and [`crates/ripple-views/src/tasks/`](../crates/ripple-views/src/tasks/mod.rs)
 for route compilation, ingestion execution, demand scheduling, and lifecycle
 task coordination.
 
@@ -174,7 +174,7 @@ receive live change tracking and `ViewEntityState` demand: `Refreshing` and
 `IncarnationPhase` in `ProjectStore` and is surfaced on `RefreshLease` rather
 than stored on `ViewEntityRef` or `ViewEntityState`.
 
-[`CatalogManager`](../src/config/manager.rs) and `ProjectStore` compile and
+[`CatalogManager`](../crates/ripple-views/src/config/manager.rs) and `ProjectStore` compile and
 validate routes (`CompiledCatalog` / `ResolvedProject`), reporting per-project
 view errors via `ProjectViewError` without failing unrelated views.
 
@@ -281,7 +281,7 @@ the first view's bounds to `[10,14]` without changing the price-only view's boun
 Multiple source types can converge on the same view identity.
 
 The test `shared_price_variant_product_snapshots_preserve_scope_and_independent_bounds`
-in [`tests/ingestion_model.rs`](../tests/ingestion_model.rs) constructs source and
+in [`crates/ripple-views/tests/ingestion_model.rs`](../crates/ripple-views/tests/ingestion_model.rs) constructs source and
 view snapshots and checks independent bounds and serialization. It demonstrates
 the model; it does not implement or exercise a runtime ingestion executor.
 
@@ -418,5 +418,5 @@ and project reuse need explicit policies before those use cases are supported.
 with associative/commutative/idempotent out-of-order merging and opportunistic
 pruning. Correctness never depends on a hint being present. For system-level
 scheduling and task coordination, see [`design.md`](design.md) and
-[`src/tasks/`](../src/tasks/mod.rs) (`DemandTaskCoordinator` and
+[`crates/ripple-views/src/tasks/`](../crates/ripple-views/src/tasks/mod.rs) (`DemandTaskCoordinator` and
 `LifecycleTaskCoordinator`).

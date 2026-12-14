@@ -422,7 +422,7 @@ impl GarbageCollector for DefaultGarbageCollector {
             self.metrics.record_gc_error(&err);
             return Err(err);
         }
-        self.metrics.record_gc_report("source", "settled", &report);
+        self.metrics.record_gc_report("view", "settled", &report);
         Ok(report)
     }
 

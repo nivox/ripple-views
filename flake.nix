@@ -34,6 +34,7 @@
               clippy
               rust-analyzer
               pkg-config
+              protobuf
               python3
               jq
               time

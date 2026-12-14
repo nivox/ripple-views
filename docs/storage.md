@@ -8,7 +8,7 @@ records stored here.
 
 ## Entity state stores
 
-[`EntityStateStore<K, E>`](../src/store.rs) defines the shared storage contract.
+[`EntityStateStore<K, E>`](../crates/ripple-views/src/store.rs) defines the shared storage contract.
 `SourceEntityStore` uses `EntityRef` and `SourceEntityState`.
 `ViewEntityStore` uses `ViewEntityRef` and `ViewEntityState`. The ingestion
 controller can use separate backends or one backend that implements both traits.
@@ -48,7 +48,7 @@ associates unresolved keys with their errors. Atomicity applies per record.
 
 ## SQLite targets
 
-[`SqliteEntityStore`](../src/sqlite/mod.rs) opens one database target. Build a
+[`SqliteEntityStore`](../crates/ripple-views/src/sqlite/mod.rs) opens one database target. Build a
 source store, a view store, and a lifecycle task store from the same handle to
 share a database, or open a handle for each role to select separate files or
 in-memory databases. Each builder initializes its own table and indexes. For
@@ -103,11 +103,11 @@ partial index on `settled_at` (`WHERE settled_at IS NOT NULL`) to power `scan_se
 
 ## Lifecycle task storage
 
-[`LifecycleTaskStore`](../src/store.rs) provides durable single-record CAS storage (`read`, `write`, `list_all`) for `LifecycleTaskRecord`s keyed by `LifecycleTaskKey` (`(kind, project_id, view_id, instance_id, incarnation)`). [`SqliteLifecycleTaskStore`](../src/sqlite/lifecycle.rs), built via `SqliteEntityStore::lifecycle_builder()`, persists records in the `lifecycle_tasks` table using the same 8-byte `StoreRevision` CAS scheme as `source_entities` and `view_entities`.
+[`LifecycleTaskStore`](../crates/ripple-views/src/store.rs) provides durable single-record CAS storage (`read`, `write`, `list_all`) for `LifecycleTaskRecord`s keyed by `LifecycleTaskKey` (`(kind, project_id, view_id, instance_id, incarnation)`). [`SqliteLifecycleTaskStore`](../crates/ripple-views/src/sqlite/lifecycle.rs), built via `SqliteEntityStore::lifecycle_builder()`, persists records in the `lifecycle_tasks` table using the same 8-byte `StoreRevision` CAS scheme as `source_entities` and `view_entities`.
 
 ## Opportunistic batching
 
-[`BatchedSourceEntityStore` and `BatchedViewEntityStore`](../src/batching/mod.rs)
+[`BatchedSourceEntityStore` and `BatchedViewEntityStore`](../crates/ripple-views/src/batching/mod.rs)
 wrap any implementation of the corresponding role. Read and write combining can
 be enabled independently via `BatchingOptions`.
 

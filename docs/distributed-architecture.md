@@ -45,7 +45,7 @@ flowchart LR
 | **`scheduler`** | None (reads/settles `SourceEntityStore` & `ViewEntityStore` via CAS) | `BoundedHorizonCoordinator` (`PendingIndex` per owned partition, `InFlight` set, group circuit breakers), active `ResolutionLease` / `RefreshLease` map, in-process `GcCandidate` channel | **In:** `DemandWorkerService` gRPC bidi streams (`ResolveStream`, `RefreshStream`), `DemandObserver` / wakeup hints, and diagnostics REST sub-router (`GET /v1/projects/{project_id}/failed` via store traits + demand stats). **Out:** `ProjectStore` reads, entity-store hydration/target-apply/settlement, in-process reactive `GcCandidate` pruning. | Horizontally scalable by partition ownership; single owner per partition | **Single:** In-process module owning all keys. **Multi:** Partitioned StatefulSet or Deployment; each instance owns a disjoint set of virtual partitions. |
 | **`housekeeper`** | None (deletes expired/retired rows in `SourceEntityStore` & `ViewEntityStore`) | Periodic sweep timers, active cleanup task leases/checkpoints | **In:** Periodic timers; internal lifecycle task claims (`LifecycleCapabilities::Internal`: `CleanupViewIncarnationEntities`, `CleanupProjectEntities`). **Out:** `scan_settled` CAS deletes, bounded `delete_incarnation_batch` / `delete_project_batch` deletes on both stores. | Periodic DB sweeps (singleton or partitioned) + horizontally scalable cleanup workers via `LifecycleTaskCoordinator::acquire` | **Single:** In-process loops using `LifecycleTaskCoordinator` directly. **Multi:** 1–K replicas connecting to `control-plane` over a dedicated internal node-to-node gRPC endpoint for cleanup tasks; TTL sweeps singleton/CronJob or partition-scoped. |
 
-> **Note on `EntityManager` bundling in single-instance mode:** Today, [`EntityManager`](../src/entities/mod.rs) bundles `DefaultChangeIngestor`, `DefaultResolutionCoordinator`, `DefaultRefreshCoordinator`, and `DefaultGarbageCollector` behind one shared `DemandWriter`, `DemandObserverHub`, and `GcCandidate` channel. In single-instance mode, sharing `DemandWriter` between `ingestor` and `scheduler` is an intentional in-process optimization (coalescing concurrent `ingest_changes` and `apply_resolution_targets` on hot keys). In multi-instance mode, `ingestor`, `scheduler`, and `housekeeper` instantiate only their own role's components and communicate solely across durable stores and explicit network seams.
+> **Note on `EntityManager` bundling in single-instance mode:** Today, [`EntityManager`](../crates/ripple-views/src/entities/mod.rs) bundles `DefaultChangeIngestor`, `DefaultResolutionCoordinator`, `DefaultRefreshCoordinator`, and `DefaultGarbageCollector` behind one shared `DemandWriter`, `DemandObserverHub`, and `GcCandidate` channel. In single-instance mode, sharing `DemandWriter` between `ingestor` and `scheduler` is an intentional in-process optimization (coalescing concurrent `ingest_changes` and `apply_resolution_targets` on hot keys). In multi-instance mode, `ingestor`, `scheduler`, and `housekeeper` instantiate only their own role's components and communicate solely across durable stores and explicit network seams.
 
 ---
 
@@ -54,10 +54,10 @@ flowchart LR
 ### 2.1 Partitioning & Sharding Model
 
 - **Current Codebase State:**
-  - [`EntityStateStore::scan_pending`](../src/store.rs) and [`EntityStateStore::scan_settled`](../src/store.rs) are global (no partition or project filter).
-  - [`BoundedHorizonCoordinator::start`](../src/tasks/demand/bounded_horizon/mod.rs) populates one global `PendingIndex` for sources and one for views at startup and has no dynamic partition acquire/evict lifecycle.
-  - SQLite already defines per-project eligibility indexes (`source_entities_by_project_eligibility` in [`src/sqlite/source.rs`](../src/sqlite/source.rs) and `view_entities_by_project_eligibility` in [`src/sqlite/view.rs`](../src/sqlite/view.rs)), while `source_entities_by_settled_at` and `view_entities_by_settled_at` are global `(settled_at)` partial indexes.
-  - [`LifecycleTaskStore::list_all`](../src/store.rs) loads all lifecycle task records globally (acceptable for a single-leader `control-plane`).
+  - [`EntityStateStore::scan_pending`](../crates/ripple-views/src/store.rs) and [`EntityStateStore::scan_settled`](../crates/ripple-views/src/store.rs) are global (no partition or project filter).
+  - [`BoundedHorizonCoordinator::start`](../crates/ripple-views/src/tasks/demand/bounded_horizon/mod.rs) populates one global `PendingIndex` for sources and one for views at startup and has no dynamic partition acquire/evict lifecycle.
+  - SQLite already defines per-project eligibility indexes (`source_entities_by_project_eligibility` in [`crates/ripple-views/src/sqlite/source.rs`](../crates/ripple-views/src/sqlite/source.rs) and `view_entities_by_project_eligibility` in [`crates/ripple-views/src/sqlite/view.rs`](../crates/ripple-views/src/sqlite/view.rs)), while `source_entities_by_settled_at` and `view_entities_by_settled_at` are global `(settled_at)` partial indexes.
+  - [`LifecycleTaskStore::list_all`](../crates/ripple-views/src/store.rs) loads all lifecycle task records globally (acceptable for a single-leader `control-plane`).
 - **Why It Matters for Multi-Instance Mode:**
   - Multiple `scheduler` instances must own disjoint entity sets so `InFlight` exclusivity and `PendingIndex` horizons do not overlap or waste work.
   - A `scheduler` owning hundreds or thousands of projects cannot efficiently run `WHERE project_id IN (...) ORDER BY eligible_at, pending_since` as a single index range scan using `*_by_project_eligibility`.
@@ -78,8 +78,8 @@ flowchart LR
 ### 2.2 Cluster Membership, Partition Assignment & Control-Plane HA
 
 - **Current Codebase State:**
-  - [`DurableLifecycleTaskCoordinator`](../src/tasks/lifecycle/durable.rs) loads all records once via `LifecycleTaskStore::list_all()` at startup and maintains an in-memory mirror (`records`, `last_revisions`, `breakers`) updated only on local `cas_update` calls. It is strictly **single-writer** today.
-  - `ProjectStore` ([`src/config/store.rs`](../src/config/store.rs)) is currently read-only; Phase 2 introduces CAS-guarded `MutableProjectStore` and intermediate cleanup states (`ViewInstanceState::FinalizingMigration`, `ViewInstanceState::Disabling`, `ProjectStatus::Deleting`).
+  - [`DurableLifecycleTaskCoordinator`](../crates/ripple-views/src/tasks/lifecycle/durable.rs) loads all records once via `LifecycleTaskStore::list_all()` at startup and maintains an in-memory mirror (`records`, `last_revisions`, `breakers`) updated only on local `cas_update` calls. It is strictly **single-writer** today.
+  - `ProjectStore` ([`crates/ripple-views/src/config/store.rs`](../crates/ripple-views/src/config/store.rs)) is currently read-only; Phase 2 introduces CAS-guarded `MutableProjectStore` and intermediate cleanup states (`ViewInstanceState::FinalizingMigration`, `ViewInstanceState::Disabling`, `ProjectStatus::Deleting`).
 - **Why It Matters for Multi-Instance Mode:**
   - Two `control-plane` pods running `DurableLifecycleTaskCoordinator` concurrently would diverge in memory and race on `acquire`/`heartbeat`/`ack_terminal`.
   - `scheduler` pods need a consistent, non-overlapping assignment of virtual partitions.
@@ -98,9 +98,9 @@ flowchart LR
 ### 2.3 Cross-Node Demand Discovery (`ingestor` → `scheduler` and `scheduler` → `scheduler`)
 
 - **Current Codebase State:**
-  - [`EntityManager::attach_demand_observer`](../src/entities/mod.rs) wires [`BoundedHorizonCoordinator`](../src/tasks/demand/bounded_horizon/mod.rs) to an in-process [`DemandObserverHub`](../src/entities/observer.rs).
+  - [`EntityManager::attach_demand_observer`](../crates/ripple-views/src/entities/mod.rs) wires [`BoundedHorizonCoordinator`](../crates/ripple-views/src/tasks/demand/bounded_horizon/mod.rs) to an in-process [`DemandObserverHub`](../crates/ripple-views/src/entities/observer.rs).
   - `SourceDemandUpdate` and `ViewDemandUpdate` already carry `StoreRevision` to fence out-of-order observer updates.
-  - [`BoundedHorizonConfig::periodic_reconcile_interval`](../src/tasks/demand/bounded_horizon/mod.rs) (default `30s`) already provides a periodic DB `scan_pending` safety net.
+  - [`BoundedHorizonConfig::periodic_reconcile_interval`](../crates/ripple-views/src/tasks/demand/bounded_horizon/mod.rs) (default `30s`) already provides a periodic DB `scan_pending` safety net.
 - **Why It Matters for Multi-Instance Mode:**
   - When `ingestor` runs in a separate process from `scheduler`, `DemandObserver` notifications do not cross process boundaries.
   - Under `project_id` virtual partitions, `apply_resolution_targets` stays intra-partition, so cross-node discovery is **only `ingestor → scheduler`**. Under `(project_id, shard)` partitioning, cross-node discovery is required for **both `ingestor → scheduler` and `scheduler → scheduler`**, and `DemandWriter` coalescing becomes node-local (relying on CAS retries across nodes).
@@ -115,8 +115,8 @@ flowchart LR
 ### 2.4 Authoritative Catalog & Project Config Propagation (`control-plane` → All Roles)
 
 - **Current Codebase State:**
-  - [`CatalogManager`](../src/config/manager.rs) compiles static `CatalogStores` (`SourceTypeStore`, `RelationshipStore`, `ViewDefinitionStore`) into monotonic-epoch `Arc<CompiledCatalog>` snapshots exposed via [`CompiledCatalogHandle`](../src/config/manager.rs), failing closed on validation errors.
-  - `DefaultChangeIngestor`, [`WorkHydrator`](../src/tasks/demand/hydrator.rs), and `DefaultGarbageCollector` read `ProjectStore::get_projects` directly without a local cache (already amortized by Layer-1 `DefaultChangeIngestor` coalescing and per-batch hydration).
+  - [`CatalogManager`](../crates/ripple-views/src/config/manager.rs) compiles static `CatalogStores` (`SourceTypeStore`, `RelationshipStore`, `ViewDefinitionStore`) into monotonic-epoch `Arc<CompiledCatalog>` snapshots exposed via [`CompiledCatalogHandle`](../crates/ripple-views/src/config/manager.rs), failing closed on validation errors.
+  - `DefaultChangeIngestor`, [`WorkHydrator`](../crates/ripple-views/src/tasks/demand/hydrator.rs), and `DefaultGarbageCollector` read `ProjectStore::get_projects` directly without a local cache (already amortized by Layer-1 `DefaultChangeIngestor` coalescing and per-batch hydration).
 - **Why It Matters for Multi-Instance Mode:**
   - Only `control-plane` should load authoritative catalog definitions so sibling roles never drift on stale local files.
   - Adding a local TTL cache on `ProjectStore` inside `scheduler` introduces a consistency race: a stale cache entry can dispatch a `RefreshLease` for a retired incarnation *after* `control-plane` transitioned it to `Disabling` / `FinalizingMigration` and started `ReclaimViewIncarnation`.
@@ -130,8 +130,8 @@ flowchart LR
 ### 2.5 External Worker Routing, Stream Stickiness & Rebalancing
 
 - **Current Codebase State:**
-  - Demand workers pull typed [`ResolutionLease`](../src/tasks/demand/lease.rs) / [`RefreshLease`](../src/tasks/demand/lease.rs) batches via `DemandTaskCoordinator` (`acquire_resolution` / `acquire_refresh`), where the server holds the Rust lease in memory and abandons on drop.
-  - Lifecycle workers use serializable [`LifecycleLeaseToken`](../src/tasks/lifecycle/mod.rs) fencing tokens with unary `acquire` / `reattach` / `heartbeat` / `complete` / `fail` / `abandon` backed by `DurableLifecycleTaskCoordinator`.
+  - Demand workers pull typed [`ResolutionLease`](../crates/ripple-views/src/tasks/demand/lease.rs) / [`RefreshLease`](../crates/ripple-views/src/tasks/demand/lease.rs) batches via `DemandTaskCoordinator` (`acquire_resolution` / `acquire_refresh`), where the server holds the Rust lease in memory and abandons on drop.
+  - Lifecycle workers use serializable [`LifecycleLeaseToken`](../crates/ripple-views/src/tasks/lifecycle/mod.rs) fencing tokens with unary `acquire` / `reattach` / `heartbeat` / `complete` / `fail` / `abandon` backed by `DurableLifecycleTaskCoordinator`.
 - **Why It Matters for Multi-Instance Mode:**
   - Demand leases are stateful in-memory objects tied to the `scheduler` owning that partition; partition handovers must drain or cleanly abandon in-flight batches.
   - Lifecycle workers (and remote `housekeeper` cleanup workers) must reach the active `control-plane` and survive restarts/failover without losing long-running `Backfill` or `Cleanup` checkpoints.
@@ -145,8 +145,8 @@ flowchart LR
 ### 2.6 Distributed Storage & Clock Prerequisites (SQLite → Distributed DB)
 
 - **Current Codebase State:**
-  - [`StoreRevision::initial()`](../src/store.rs) seeds new 8-byte revisions from local `SystemTime::now().duration_since(UNIX_EPOCH).as_nanos()`, and `StoreRevision::next()` increments `rev + 1`.
-  - [`SourceClock`](../src/model.rs) / [`WallClockSourceClock`](../src/model.rs) drive `eligible_at` scheduling and exclusive coverage (`covered_through > latest`), while [`WallClock`](../src/model.rs) (`SystemWallClock`) drives `settled_at`, GC TTL horizons, and `DurableLifecycleTaskCoordinator` `lease_expires_at` / `reattach_grace`.
+  - [`StoreRevision::initial()`](../crates/ripple-views/src/store.rs) seeds new 8-byte revisions from local `SystemTime::now().duration_since(UNIX_EPOCH).as_nanos()`, and `StoreRevision::next()` increments `rev + 1`.
+  - [`SourceClock`](../crates/ripple-views/src/model.rs) / [`WallClockSourceClock`](../crates/ripple-views/src/model.rs) drive `eligible_at` scheduling and exclusive coverage (`covered_through > latest`), while [`WallClock`](../crates/ripple-views/src/model.rs) (`SystemWallClock`) drives `settled_at`, GC TTL horizons, and `DurableLifecycleTaskCoordinator` `lease_expires_at` / `reattach_grace`.
 - **Why It Matters for Multi-Instance Mode:**
   - Across multiple nodes writing to a shared DB (e.g., MongoDB), wall-clock skew between Node A and Node B can violate `StoreRevision`'s strict monotonicity across delete/recreate cycles (`Node A deletes at t=100; Node B with clock behind recreates at t=90`).
   - Cross-node `WallClock` skew affects `lease_expires_at` persisted by an old `control-plane` leader and checked by a new leader after failover.
@@ -161,8 +161,8 @@ flowchart LR
 ### 2.7 GC & Maintenance Split (`scheduler` ↔ `housekeeper` ↔ `control-plane`)
 
 - **Current Codebase State:**
-  - [`DefaultGarbageCollector`](../src/entities/gc.rs) and [`start_gc_background`](../src/entities/gc.rs) currently bundle **both** reactive `GcCandidateReceiver` pruning (`wait_and_prune_candidates`) and periodic TTL sweeps (`sweep_settled_sources` / `sweep_settled_views`) into one background loop.
-  - [`WorkHydrator`](../src/tasks/demand/hydrator.rs) does **not** currently hold a `GcCandidateObserver`: `hydrate_refresh_batch` drops retired view rows (`destination.is_none()`) from `PendingIndex` without emitting `GcCandidate::View`, and `evaluate_source_entity` returns `Deferred` with `eligible_at <= now` when all pending continuations belong to disabled views (risking a hot spin-loop).
+  - [`DefaultGarbageCollector`](../crates/ripple-views/src/entities/gc.rs) and [`start_gc_background`](../crates/ripple-views/src/entities/gc.rs) currently bundle **both** reactive `GcCandidateReceiver` pruning (`wait_and_prune_candidates`) and periodic TTL sweeps (`sweep_settled_sources` / `sweep_settled_views`) into one background loop.
+  - [`WorkHydrator`](../crates/ripple-views/src/tasks/demand/hydrator.rs) does **not** currently hold a `GcCandidateObserver`: `hydrate_refresh_batch` drops retired view rows (`destination.is_none()`) from `PendingIndex` without emitting `GcCandidate::View`, and `evaluate_source_entity` returns `Deferred` with `eligible_at <= now` when all pending continuations belong to disabled views (risking a hot spin-loop).
   - `source_entities_by_settled_at` and `view_entities_by_settled_at` are global `(settled_at)` indexes.
 - **Why It Matters for Multi-Instance Mode:**
   - `GcCandidate` hints are produced solely inside `scheduler` (`WorkHydrator`, `DefaultResolutionCoordinator`, `DefaultRefreshCoordinator`) over an in-process channel and emit `DemandObserver` clears back to the local `PendingIndex`. Shipping them over the network to `housekeeper` adds unnecessary coupling.
@@ -179,7 +179,7 @@ flowchart LR
 
 - **Current Codebase State:**
   - Optional `opentelemetry` feature hooks already exist on `EntityManagerDeps::with_meter`, `DemandTaskCoordinatorDeps::with_meter`, and `BatchedSourceEntityStore::new_with_tracer` / `BatchedViewEntityStore::new_with_tracer`.
-  - `EntityDiagnosticReporter` ([`src/entities/observer.rs`](../src/entities/observer.rs)) surfaces non-fatal routing/config diagnostics out-of-band.
+  - `EntityDiagnosticReporter` ([`crates/ripple-views/src/entities/observer.rs`](../crates/ripple-views/src/entities/observer.rs)) surfaces non-fatal routing/config diagnostics out-of-band.
 - **Why It Matters for Multi-Instance Mode:**
   - Debugging latency, CAS contention, or stuck partitions across separate `control-plane`, `ingestor`, `scheduler`, `housekeeper`, and worker pods requires consistent correlation attributes.
 - **Candidate Options & Tradeoffs:**

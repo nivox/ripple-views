@@ -1,0 +1,24 @@
+[package]
+name = "ripple-views"
+version.workspace = true
+edition.workspace = true
+description = "Materialized view coordination"
+
+[features]
+opentelemetry = ["dep:opentelemetry"]
+
+[dependencies]
+async-trait.workspace = true
+crc32fast = "1"
+fs2 = "0.4"
+opentelemetry = { workspace = true, optional = true }
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+plotters = { version = "0.3", default-features = false, features = ["svg_backend", "line_series", "point_series"] }
