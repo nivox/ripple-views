@@ -1,0 +1,20 @@
+# LuaJIT worker configuration for the zero-Docker Coinbase -> local JSON files example.
+# Run from the repository root:
+#   nix develop --command cargo run -p ripple-views-lua-worker -- --config examples/coinbase-files/worker.toml
+
+[worker]
+script = "./examples/coinbase-files/worker.lua"
+demand_endpoints = ["http://127.0.0.1:50051"]
+lifecycle_endpoint = "http://127.0.0.1:50051"
+worker_id = "coinbase-files-lua-worker-1"
+default_max_batch_size = 32
+default_concurrency = 2
+shutdown_grace_ms = 5000
+pull_wait_timeout_ms = 2000
+lifecycle_acquire_wait_ms = 2000
+
+[http]
+timeout_ms = 10000
+connect_timeout_ms = 5000
+user_agent = "ripple-views-coinbase-example/0.1"
+default_batch_concurrency = 4

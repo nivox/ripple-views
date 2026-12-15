@@ -1,0 +1,8 @@
+{
+  "source_types": {
+    "TradingPair": {},
+    "AnchorPair": {},
+    "QuoteCurrency": {},
+    "Asset": {}
+  }
+}

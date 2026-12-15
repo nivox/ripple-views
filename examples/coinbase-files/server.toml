@@ -1,0 +1,41 @@
+# Ripple Views server configuration for the zero-Docker Coinbase -> local JSON files example.
+# Run from the repository root:
+#   nix develop --command cargo run -p ripple-views-server -- --config examples/coinbase-files/server.toml
+
+[storage]
+mode = "sqlite"
+data_dir = "./examples/coinbase-files/data"
+read_pool_size = 4
+
+[catalog]
+source_types = "./examples/coinbase-files/catalog/source_types.json"
+relationships = "./examples/coinbase-files/catalog/relationships.json"
+views = "./examples/coinbase-files/catalog/views.json"
+
+[network]
+http_addr = "127.0.0.1:8080"
+grpc_addr = "127.0.0.1:50051"
+
+[ingest]
+max_batch_size = 1000
+
+[demand]
+lease_timeout_ms = 30000
+drain_grace_ms = 5000
+max_pull_wait_ms = 30000
+max_in_flight_pulls_per_stream = 16
+max_active_leases_per_stream = 64
+
+[lifecycle]
+default_acquire_wait_ms = 2000
+max_acquire_wait_ms = 10000
+reconciler_drift_ms = 200
+cleanup_batch_limit = 500
+lease_ttl_ms = 60000
+reattach_grace_ms = 30000
+max_cas_retries = 16
+
+[gc]
+retention_ttl_secs = 3600
+sweep_interval_secs = 60
+batch_limit = 256

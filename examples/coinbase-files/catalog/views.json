@@ -1,0 +1,19 @@
+{
+  "views": {
+    "asset-market-summary": {
+      "root_entity_type": "Asset",
+      "stability_period": 3000,
+      "max_latency": 8000,
+      "dependencies": {
+        "direct-pair": {
+          "input_type": "TradingPair",
+          "path": ["asset-pairs"]
+        },
+        "quote-fx": {
+          "input_type": "AnchorPair",
+          "path": ["quote-anchor-pair", "pair-quote-currency", "asset-pairs"]
+        }
+      }
+    }
+  }
+}

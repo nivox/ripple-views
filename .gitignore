@@ -9,3 +9,5 @@
 /benchmarks/scripts/__pycache__
 /examples/mongo-es/lib/
 /examples/mongo-es/data/
+/examples/coinbase-files/data/
+/examples/coinbase-files/views/

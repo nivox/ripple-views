@@ -41,7 +41,7 @@
               cyrus_sasl
               zlib
               luajit
-              (python3.withPackages (ps: [ ps.pymongo ]))
+              (python3.withPackages (ps: [ ps.pymongo ps.websockets ]))
               jq
               time
               stdenv.cc

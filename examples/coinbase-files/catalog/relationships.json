@@ -1,0 +1,19 @@
+{
+  "relationships": {
+    "quote-anchor-pair": {
+      "owner_type": "QuoteCurrency",
+      "related_type": "AnchorPair",
+      "recursive": false
+    },
+    "pair-quote-currency": {
+      "owner_type": "TradingPair",
+      "related_type": "QuoteCurrency",
+      "recursive": false
+    },
+    "asset-pairs": {
+      "owner_type": "Asset",
+      "related_type": "TradingPair",
+      "recursive": false
+    }
+  }
+}
