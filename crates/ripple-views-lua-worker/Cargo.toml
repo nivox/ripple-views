@@ -1,0 +1,32 @@
+[package]
+name = "ripple-views-lua-worker"
+version.workspace = true
+edition.workspace = true
+description = "LuaJIT-powered Ripple Views worker built on ripple-views-worker-sdk"
+
+[[bin]]
+name = "ripple-views-lua-worker"
+path = "src/main.rs"
+
+[dependencies]
+async-trait.workspace = true
+clap = { version = "4", features = ["derive", "env"] }
+futures-util = "0.3"
+mlua = { version = "0.10", features = ["luajit", "vendored", "serialize"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ripple-views-worker-sdk = { path = "../ripple-views-worker-sdk" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-util = "0.7"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "registry"] }
+uuid.workspace = true
+
+[dev-dependencies]
+axum = "0.8"
+ripple-views = { path = "../ripple-views" }
+ripple-views-server = { path = "../ripple-views-server" }
+tempfile = "3"
