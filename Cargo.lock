@@ -1358,6 +1358,7 @@ dependencies = [
  "fs2",
  "opentelemetry",
  "plotters",
+ "ripple-views-types",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1402,6 +1403,14 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "ripple-views-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

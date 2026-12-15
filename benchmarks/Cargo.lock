@@ -454,6 +454,7 @@ dependencies = [
  "crc32fast",
  "fs2",
  "opentelemetry",
+ "ripple-views-types",
  "rusqlite",
  "serde",
  "serde_json",
@@ -476,6 +477,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "ripple-views-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
