@@ -1,0 +1,25 @@
+[package]
+name = "ripple-views-worker-sdk"
+version.workspace = true
+edition.workspace = true
+description = "Rust SDK for building custom Ripple Views demand and lifecycle workers"
+
+[dependencies]
+async-trait.workspace = true
+ripple-views-proto = { path = "../ripple-views-proto" }
+ripple-views-types = { path = "../ripple-views-types" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-stream = "0.1"
+tokio-util = "0.7"
+tonic.workspace = true
+tracing = "0.1"
+uuid.workspace = true
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+ripple-views = { path = "../ripple-views" }
+ripple-views-server = { path = "../ripple-views-server" }
+tempfile = "3"
