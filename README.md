@@ -1,86 +1,105 @@
 # Ripple Views
 
-Ripple Views is a Rust workspace for coordinating materialized views, containing:
+**Ripple Views** is a lightweight coordination engine for keeping **materialized views**—such as search indexes, denormalized documents, caches, or local JSON files—fresh as upstream data changes across connected entities.
 
-- [`crates/ripple-views`](crates/ripple-views/src/lib.rs): core coordination library (ingestion data model, SQLite/batched entity stores, change ingestion, dependency resolution, view refresh, garbage collection, demand & lifecycle task coordinators, and control-plane reconciler).
-- [`crates/ripple-views-types`](crates/ripple-views-types/src/lib.rs): minimal transport-neutral value types shared between the engine and the worker SDK.
-- [`crates/ripple-views-proto`](crates/ripple-views-proto/src/lib.rs): gRPC protobuf wire contracts for external demand and lifecycle workers.
-- [`crates/ripple-views-server`](crates/ripple-views-server/src/lib.rs): single-instance four-role server executable (`control-plane`, `ingestor`, `scheduler`, `housekeeper`) exposing REST and gRPC APIs.
-- [`crates/ripple-views-worker-sdk`](crates/ripple-views-worker-sdk/src/lib.rs): Rust SDK for building custom demand and lifecycle workers over gRPC.
-- [`crates/ripple-views-lua-worker`](crates/ripple-views-lua-worker/src/lib.rs): LuaJIT-powered worker executable built on `ripple-views-worker-sdk`.
+Instead of mirroring your business data or locking you into a specific database, Ripple Views accepts lightweight change notifications, traces how updates ripple across entity relationships (for example, `Price -> Variant -> Product`), coalesces bursts of edits, and dispatches batched refresh jobs to your own workers—guaranteeing freshness without redundant recomputation. You bring your own data-fetching and materialization logic using either a ready-to-run **LuaJIT script worker** or the **Rust Worker SDK**.
 
-See the [system design](docs/design.md) for the overall architecture and invariants:
+## Why
 
-- [Ingestion data model](docs/ingestion-model.md) ([`crates/ripple-views/src/model.rs`](crates/ripple-views/src/model.rs)):
-  source relationships, validated view dependency paths, project view
-  selections, and separate source impact and view refresh demand.
-- [Entity state stores](docs/storage.md) ([`crates/ripple-views/src/store.rs`](crates/ripple-views/src/store.rs),
-  [`crates/ripple-views/src/sqlite/`](crates/ripple-views/src/sqlite/mod.rs), [`crates/ripple-views/src/batching/`](crates/ripple-views/src/batching/mod.rs)):
-  SQLite-backed durable state with CAS updates and optional opportunistic batching.
-- [API specification](docs/api.md): REST control-plane, change ingestion, diagnostics, and gRPC worker contracts.
-- [Workers: Rust SDK & LuaJIT worker](docs/workers.md): building custom Rust workers and running LuaJIT script workers.
-- [Distributed architecture](docs/distributed-architecture.md):
-  target four-role multi-instance topology, open design points, and single-instance guardrails.
-- [Benchmarks](benchmarks/README.md): standalone crate for store, ingestion, and
-  end-to-end pipeline benchmarks.
+Modern applications rarely serve reads directly from normalized source tables or multiple microservices. Instead, they rely on denormalized read views—like an e-commerce search index joining products, variants, and prices, or live market summaries—so reads stay fast and decoupled.
 
-Current design decisions belong in [`docs/`](docs/README.md).
+Keeping those views accurate incrementally is deceptively hard:
 
-## Quick Start & End-to-End Examples
+- **Multi-hop fan-out ("the ripple effect"):** A single edit to a leaf entity—or to a node in a recursive hierarchy like nested categories—can affect many parent views several relationships away.
+- **Update storms and diamond paths:** Bursts of rapid edits, or a change reaching the same view through multiple paths, waste compute and overload destination stores when every event triggers an immediate rebuild.
+- **Out-of-order and concurrent changes:** Notifications arrive late, out of order, or while a refresh is already running. Naive job queues risk dropping recent edits or overwriting fresh outputs with stale data.
+- **View lifecycle operations:** Onboarding new projects, backfilling a view from scratch, migrating to a new destination index without downtime, and cleaning up retired views all require careful orchestration.
+- **Heavyweight alternatives:** Traditional CDC and streaming engines often mirror full source tables inside the sync layer and couple you to specific databases or query languages.
 
-Two complete runnable examples are included under `examples/`:
+Ripple Views focuses strictly on **coordination**. It stores only compact change-tracking and freshness metadata—never your business records—leaving you free to read from any upstream source and write to any destination.
 
-- [`examples/coinbase-files/`](examples/coinbase-files/README.md) — **zero-Docker** live Coinbase Exchange WebSocket/REST → Ripple Views → atomic local JSON files.
-- [`examples/mongo-es/`](examples/mongo-es/README.md) — **Docker Compose** MongoDB (`Product -> Variant -> Price`) → LuaJIT worker (`lua-mongo`) → Elasticsearch with a multi-project simulation and consistency verifier.
+## What
 
-To start a standalone local server using the `examples/mongo-es` catalog:
+From a user's perspective, a Ripple Views deployment consists of five pieces:
 
-```sh
-nix develop --command cargo run -p ripple-views-server -- --config examples/mongo-es/server.toml
+```mermaid
+flowchart LR
+    Catalog["Catalog Config (Types, Relationships, Views)"] -.->|Loaded at startup| Server
+    Producers["Upstream Change Producers"] -->|HTTP: Change notifications| Server
+    Operator["Operator / Admin"] -->|HTTP: Projects & view lifecycle| Server
+
+    Server["Ripple Views Server"]
+
+    Server <-->|gRPC: Resolve & Refresh batches| DemandWorkers["Demand Workers (Resolvers & Materializers)"]
+    Server <-->|gRPC: Init, Backfill & Reclaim| LifecycleWorkers["Lifecycle Workers"]
+
+    DemandWorkers -->|Query links & source data| Sources[("Upstream Sources (DBs, APIs)")]
+    DemandWorkers -->|Write updated views| Destinations[("View Destinations (Search, Caches, Files)")]
+    LifecycleWorkers -.->|Read for backfill| Sources
+    LifecycleWorkers -->|Provision, backfill & reclaim| Destinations
 ```
 
-To enable OpenTelemetry OTLP trace and metric export, build with `--features opentelemetry` and pass `--otlp-endpoint` (or set `observability.otlp_endpoint` in `server.toml`):
+1. **Catalog Configuration:** Static JSON files declaring your source entity types, relationships (including optional recursive self-relationships), and views (root entity type, contributing dependency paths, and refresh timing controls).
+2. **Upstream Change Producers:** Your services, database change streams, or webhooks sending lightweight change notifications (`project_id`, `entity_type`, `entity_id`, and source `changed_at` timestamp) over HTTP.
+3. **Ripple Views Server (`ripple-views-server`):** The central coordinator. It durably tracks pending work, propagates impact along configured paths, coalesces bursts, manages multi-tenant projects and view lifecycles via HTTP, and dispatches batched tasks to workers over gRPC.
+4. **External Workers:** Stateless processes you run—either with the built-in **LuaJIT worker** (`ripple-views-lua-worker`) or a custom binary using the **Rust Worker SDK**—implementing up to three focused jobs:
+   - **Resolvers:** Given changed entities and a relationship, return which owner entities are affected.
+   - **Materializers (Refreshers):** Given root entity IDs that need updating, fetch the latest upstream data and write the updated view to the destination.
+   - **Lifecycle Workers:** Handle one-off setup, initial backfills, and teardown when view instances are enabled, migrated, or disabled.
+5. **Your Sources & Destinations:** Your existing databases, APIs, search engines, caches, or files. Ripple Views never connects to them directly—only your workers do.
 
-```sh
-nix develop --command cargo run -p ripple-views-server --features opentelemetry -- \
-  --config examples/mongo-es/server.toml \
-  --otlp-endpoint http://127.0.0.1:4317
-```
+### How a change flows through the system
 
-With the server running on `127.0.0.1:8080` (HTTP) and `127.0.0.1:50051` (gRPC):
+1. **Notify:** A `Price` changes in your upstream database, and your producer sends a lightweight change notification to the server with the change's original timestamp.
+2. **Resolve:** The server dispatches a batched lookup to a **Resolver** worker to find which `Variant`s reference that `Price`, and then which `Product`s own those `Variant`s.
+3. **Coalesce:** The server records refresh demand on each affected `Product`, coalescing rapid bursts of edits into a single scheduled refresh.
+4. **Materialize:** A **Materializer** worker fetches the latest data for the affected `Product`s from your upstream sources, writes the updated documents to your destination, and reports the freshness boundary it observed.
 
-```sh
-# 1. Health check and compiled catalog
-curl -s http://127.0.0.1:8080/healthz
-curl -s http://127.0.0.1:8080/v1/catalog
+## How
 
-# 2. Create a project and enable a view instance
-curl -s -X POST http://127.0.0.1:8080/v1/projects \
-  -H 'content-type: application/json' \
-  -d '{"project_id":"shop"}'
+Ripple Views is built on a small set of principles and explicit contracts that guarantee correctness and efficiency without mirroring your data.
 
-curl -s -X POST http://127.0.0.1:8080/v1/projects/shop/views/product-catalog/instances/main/enable
+### Core principles
 
-# 3. Inspect queued lifecycle tasks (e.g. InitializeViewIncarnation)
-curl -s 'http://127.0.0.1:8080/v1/lifecycle/tasks?project_id=shop'
+- **Metadata-only coordination:** The server stores only compact demand bounds and freshness watermarks—never business payloads. Optional event metadata is strictly a performance hint; workers must always be able to produce complete results from upstream sources alone.
+- **Event-time tracking & exclusive freshness:** Original upstream timestamps travel unchanged across every propagation hop. A change at time `T` is settled only once a worker confirms its reads observed a state strictly newer than `T` (`covered_through > T`), preventing missed concurrent updates even with coarse timestamps and converging safely under out-of-order delivery.
+- **Burst coalescing with bounded staleness:** Impact resolution runs immediately so changes propagate without artificial delay, while view refreshes wait briefly to batch rapid bursts (`stability_period`) without exceeding a maximum staleness budget (`max_latency`). Shared relationship lookups also serve multiple dependent views in one worker call.
+- **No lost work, deduplication & cycle termination:** Incoming changes are persisted before acknowledging callers, and downstream targets are saved before settling an upstream lookup. Retaining recent freshness watermarks suppresses redundant work from duplicate or late events, diamond dependency paths, and accidental cycles in recursive relationships.
+- **Zero-downtime view lifecycles:** Each project can run named view instances (such as `main` or `ab-test`). Live migrations provision a new destination, backfill it while tracking live changes, cut over, and reclaim the old destination without dropping updates.
+- **Resilience & bounded memory:** Per-entity optimistic concurrency avoids cross-entity locks, failing relationships or views back off independently with circuit breakers so they cannot stall healthy work, and a bounded in-memory scheduling horizon keeps large backlogs safely on disk without starving older updates.
 
-# 4. Ingest source entity changes (epoch milliseconds)
-curl -s -X POST http://127.0.0.1:8080/v1/changes \
-  -H 'content-type: application/json' \
-  -d '{"changes":[{"project_id":"shop","entity_type":"Price","entity_id":"price-1","changed_at":1700000000000}]}'
+### Key assumptions
 
-# 5. Inspect coordinator and index statistics
-curl -s http://127.0.0.1:8080/v1/stats
-```
+- **Read-after-event visibility:** Once a mutation is emitted at timestamp `T` (and source time advances past `T`), upstream queries from workers can already observe it.
+- **Complete unlink visibility:** When a link between entities is removed or moved, the upstream source either exposes soft-deleted/historical links or emits a change event for the affected owner so live-state resolvers never miss removals.
+- **Conservative freshness & ordered writes:** Workers report `covered_through` as the earliest read boundary across all contributing queries and use conditional/versioned writes at the destination so a delayed worker cannot overwrite fresher output.
+- **Idempotent lifecycle hooks & unique project IDs:** Lifecycle tasks (`Initialize`, `Backfill`, `Reclaim`) are safe to retry, and retired project IDs are not reused.
 
-## Development & Verification
+### Further reading
 
-Run from the repository root:
+- [System Design, Assumptions & Invariants](docs/design.md) — freshness semantics, cycle termination, coalescing, and scheduling invariants.
+- [Ingestion & Domain Model](docs/ingestion-model.md) — relationships, recursive paths, view definitions, and project selections.
+- [Workers: Rust SDK & LuaJIT Worker](docs/workers.md) — building resolvers, materializers, and lifecycle handlers.
+- [API & Wire Contracts](docs/api.md) — HTTP ingestion/control-plane endpoints and gRPC worker protocols.
+- [Entity State Storage](docs/storage.md) — durable SQLite storage, optimistic concurrency, and opportunistic batching.
+- [Distributed Architecture](docs/distributed-architecture.md) — single-instance design today and the target multi-instance topology.
+
+## Examples
+
+Two complete, runnable end-to-end examples are included in `examples/`:
+
+- **Coinbase Exchange → Local JSON Files ([`examples/coinbase-files/`](examples/coinbase-files/README.md))** — **Zero Docker, zero databases.** Streams live Coinbase Exchange market ticks through multi-hop dependencies (`AnchorPair -> QuoteCurrency -> TradingPair -> Asset`), coalesces high-frequency bursts, and writes version-checked atomic JSON files using the LuaJIT worker. Fastest way to see Ripple Views in action.
+- **MongoDB → Elasticsearch ([`examples/mongo-es/`](examples/mongo-es/README.md))** — **Full Docker Compose stack.** Maintains an e-commerce `Product -> Variant -> Price` catalog from MongoDB to Elasticsearch using a LuaJIT worker (`lua-mongo`), complete with a multi-project load simulator and an end-to-end consistency verifier.
+
+## Development
+
+Run workspace checks and tests through the Nix development shell:
 
 ```sh
 nix develop --command cargo check --workspace --locked
 nix develop --command cargo test --workspace --locked
-nix develop --command cargo test --workspace --features opentelemetry --locked
 nix develop --command cargo fmt --all -- --check
 nix develop --command cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
+
+See the [Documentation Index](docs/README.md) for architecture notes and [Benchmarks](benchmarks/README.md) for performance suites.
