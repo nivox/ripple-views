@@ -7,3 +7,5 @@
 *.sqlite-shm
 /prototype/docs/benchmarks/sustained-mixed/**/backend/
 /benchmarks/scripts/__pycache__
+/examples/mongo-es/lib/
+/examples/mongo-es/data/

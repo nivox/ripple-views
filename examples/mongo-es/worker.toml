@@ -1,0 +1,22 @@
+# LuaJIT worker configuration for the MongoDB + Elasticsearch example.
+# Build lua-mongo first:
+#   nix develop --command ./examples/mongo-es/build-lua-mongo.sh
+# Then run from the repository root:
+#   nix develop --command cargo run -p ripple-views-lua-worker -- --config examples/mongo-es/worker.toml
+
+[worker]
+script = "./examples/mongo-es/worker.lua"
+lua_cpath = "./examples/mongo-es/lib/?.so"
+demand_endpoints = ["http://127.0.0.1:50051"]
+lifecycle_endpoint = "http://127.0.0.1:50051"
+worker_id = "mongo-es-lua-worker-1"
+default_max_batch_size = 64
+default_concurrency = 4
+shutdown_grace_ms = 5000
+pull_wait_timeout_ms = 2000
+lifecycle_acquire_wait_ms = 2000
+
+[http]
+timeout_ms = 15000
+connect_timeout_ms = 5000
+default_batch_concurrency = 8

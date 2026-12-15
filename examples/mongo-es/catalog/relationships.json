@@ -1,0 +1,14 @@
+{
+  "relationships": {
+    "variant-prices": {
+      "owner_type": "Variant",
+      "related_type": "Price",
+      "recursive": false
+    },
+    "product-variants": {
+      "owner_type": "Product",
+      "related_type": "Variant",
+      "recursive": false
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "views": {
+    "product-catalog": {
+      "root_entity_type": "Product",
+      "stability_period": 500,
+      "max_latency": 3000,
+      "dependencies": {
+        "variants": {
+          "input_type": "Variant",
+          "path": ["product-variants"]
+        },
+        "prices": {
+          "input_type": "Price",
+          "path": ["variant-prices", "product-variants"]
+        }
+      }
+    }
+  }
+}

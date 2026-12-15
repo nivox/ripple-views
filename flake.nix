@@ -35,7 +35,13 @@
               rust-analyzer
               pkg-config
               protobuf
-              python3
+              cmake
+              mongoc
+              openssl
+              cyrus_sasl
+              zlib
+              luajit
+              (python3.withPackages (ps: [ ps.pymongo ]))
               jq
               time
               stdenv.cc
