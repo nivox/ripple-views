@@ -26,15 +26,15 @@ fn free_addr() -> String {
 #[tokio::test]
 async fn example_catalog_and_binary_sigint_smoke_test() {
     let root = repo_root();
-    let examples_dir = root.join("examples");
-    let config_path = examples_dir.join("server.toml");
+    let example_dir = root.join("examples/mongo-es");
+    let catalog_dir = example_dir.join("catalog");
+    let config_path = example_dir.join("server.toml");
 
-    // 1. Verify checked-in examples/server.toml parses and validates.
+    // 1. Verify checked-in examples/mongo-es/server.toml parses and validates.
     let parsed = ServerConfig::from_toml_file(&config_path).unwrap();
     assert_eq!(parsed.observability.service_name, "ripple-views-server");
-    assert_eq!(parsed.observability.node_id.as_deref(), Some("local-1"));
 
-    // 2. Boot the compiled binary against examples/ and a temporary SQLite data_dir.
+    // 2. Boot the compiled binary against examples/mongo-es/catalog and a temporary SQLite data_dir.
     let data_dir = tempdir().unwrap();
     let http_addr = free_addr();
     let grpc_addr = free_addr();
@@ -46,7 +46,7 @@ async fn example_catalog_and_binary_sigint_smoke_test() {
             "--data-dir",
             data_dir.path().to_str().unwrap(),
             "--catalog-dir",
-            examples_dir.to_str().unwrap(),
+            catalog_dir.to_str().unwrap(),
             "--http-addr",
             &http_addr,
             "--grpc-addr",
@@ -85,15 +85,13 @@ async fn example_catalog_and_binary_sigint_smoke_test() {
     assert!(
         views
             .iter()
-            .any(|v| v["id"] == "products-everything" && v["root_entity_type"] == "Product")
+            .any(|v| v["id"] == "product-catalog" && v["root_entity_type"] == "Product")
     );
     let rels = catalog["relationships"].as_array().unwrap();
-    assert!(
-        rels.iter()
-            .any(|r| r["id"] == "category-parent" && r["recursive"] == true)
-    );
+    assert!(rels.iter().any(|r| r["id"] == "variant-prices"));
+    assert!(rels.iter().any(|r| r["id"] == "product-variants"));
     let source_types = catalog["source_types"].as_array().unwrap();
-    for ty in ["Price", "Variant", "Product", "Store", "Category"] {
+    for ty in ["Price", "Variant", "Product"] {
         assert!(
             source_types
                 .iter()
@@ -256,7 +254,7 @@ mod otel_tests {
             max_deferred: None,
             direct_threshold: None,
         });
-        cfg.catalog = CatalogConfig::from_dir(repo_root().join("examples"));
+        cfg.catalog = CatalogConfig::from_dir(repo_root().join("examples/mongo-es/catalog"));
         cfg.network.http_addr = "127.0.0.1:0".parse().unwrap();
         cfg.network.grpc_addr = "127.0.0.1:0".parse().unwrap();
         cfg.lifecycle.reconciler_drift_ms = 50;
@@ -283,7 +281,7 @@ mod otel_tests {
         );
         assert_eq!(
             http.post(format!(
-                "{base}/v1/projects/shop/views/products-everything/instances/main/enable"
+                "{base}/v1/projects/shop/views/product-catalog/instances/main/enable"
             ))
             .send()
             .await
@@ -298,7 +296,7 @@ mod otel_tests {
             .acquire(proto::AcquireLifecycleRequest {
                 worker_id: "otel-test-worker".into(),
                 project_ids: vec!["shop".into()],
-                view_ids: vec!["products-everything".into()],
+                view_ids: vec!["product-catalog".into()],
                 allow_initialize: true,
                 allow_backfill: false,
                 allow_reclaim: false,
@@ -326,7 +324,7 @@ mod otel_tests {
                 .json()
                 .await
                 .unwrap();
-            if p["project"]["views"]["products-everything"]["instances"]["main"]["current"]["phase"]
+            if p["project"]["views"]["product-catalog"]["instances"]["main"]["current"]["phase"]
                 ["Backfilling"]
                 .is_object()
             {

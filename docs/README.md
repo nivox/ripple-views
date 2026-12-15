@@ -18,6 +18,9 @@ This directory is authoritative for the fresh implementation.
 - [API & wire contracts](api.md) ([`crates/ripple-views-proto/`](../crates/ripple-views-proto/)):
   external worker gRPC services (`DemandWorkerService`, `LifecycleWorkerService`)
   and REST endpoints.
+- [Workers: Rust SDK & LuaJIT worker](workers.md) ([`crates/ripple-views-worker-sdk/`](../crates/ripple-views-worker-sdk/),
+  [`crates/ripple-views-lua-worker/`](../crates/ripple-views-lua-worker/)):
+  custom Rust worker SDK, shared-stream routing, and LuaJIT script worker.
 
 The entity manager ([`crates/ripple-views/src/entities/`](../crates/ripple-views/src/entities/mod.rs)), configuration
 ([`crates/ripple-views/src/config/`](../crates/ripple-views/src/config/mod.rs)), and task coordination
